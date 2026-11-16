@@ -1,0 +1,394 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The core driven through its public interface, one step at a time: opening
+//! files, viewing them, and the jobs and notices along the way.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the lint guards code that handles input; a test that panics has simply failed"
+)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use photolith_app::{
+    App, Change, Command, DocumentId, FileToken, Files, JobState, Position, Setup, Step, Stepper,
+    Topic, ZoomChange,
+};
+
+/// Files held in memory, named by their tokens.
+struct Memory(HashMap<String, Vec<u8>>);
+
+impl Files for Memory {
+    fn read(&self, file: &FileToken) -> Result<Vec<u8>, String> {
+        self.0
+            .get(&file.0)
+            .cloned()
+            .ok_or_else(|| format!("no file `{}`", file.0))
+    }
+
+    fn name(&self, file: &FileToken) -> String {
+        file.0.rsplit('/').next().unwrap_or_default().to_owned()
+    }
+}
+
+/// A gray PNG of `width` by `height` pixels.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels: Vec<u8> = (0..width * height)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+struct Scenario {
+    app: App,
+    stepper: Stepper,
+    changes: Arc<Mutex<Vec<Change>>>,
+}
+
+impl Scenario {
+    fn new() -> Self {
+        let mut files = HashMap::new();
+        files.insert("/pictures/wide.png".to_owned(), png(700, 300));
+        files.insert("/pictures/small.png".to_owned(), png(20, 10));
+        let mut damaged = png(20, 10);
+        damaged.truncate(damaged.len() - 30);
+        files.insert("/pictures/damaged.png".to_owned(), damaged);
+        files.insert("/pictures/notes.txt".to_owned(), b"not an image".to_vec());
+
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&changes);
+        let (app, stepper) = App::stepped(Setup {
+            files: Arc::new(Memory(files)),
+            languages: vec!["en".to_owned()],
+            log: "/logs/photolith.log".to_owned(),
+            signal: Arc::new(move |change| seen.lock().unwrap().push(change)),
+        });
+        Self {
+            app,
+            stepper,
+            changes,
+        }
+    }
+
+    fn send(&self, command: Command) {
+        self.app.send(command).unwrap();
+    }
+
+    /// Steps until nothing is left to do.
+    fn settle(&mut self) {
+        while self.stepper.step() == Step::Worked {}
+    }
+
+    fn open(&mut self, path: &str) {
+        self.send(Command::DocumentOpen {
+            file: FileToken(path.to_owned()),
+        });
+        self.settle();
+    }
+
+    fn active(&self) -> DocumentId {
+        self.app.board().documents().state.active.unwrap()
+    }
+
+    fn last_job(&self) -> JobState {
+        self.app
+            .board()
+            .jobs()
+            .state
+            .jobs
+            .last()
+            .unwrap()
+            .state
+            .clone()
+    }
+
+    fn notice_ids(&self) -> Vec<String> {
+        let notices = self.app.board().notices().state;
+        notices
+            .notices
+            .iter()
+            .map(|notice| notice.text.id().to_owned())
+            .collect()
+    }
+
+    fn zoom(&self) -> f64 {
+        self.app
+            .board()
+            .view()
+            .state
+            .views
+            .iter()
+            .find(|view| view.document == self.active())
+            .unwrap()
+            .zoom
+    }
+}
+
+#[test]
+fn an_opened_image_becomes_the_active_document_and_fills_its_view() {
+    let mut scenario = Scenario::new();
+    let document = DocumentId(0);
+    assert!(scenario.app.board().frame(document).is_none());
+    scenario.open("/pictures/wide.png");
+
+    let documents = scenario.app.board().documents().state;
+    assert_eq!(documents.documents.len(), 1);
+    let entry = &documents.documents[0];
+    assert_eq!(
+        (entry.name.as_str(), entry.width, entry.height),
+        ("wide.png", 700, 300)
+    );
+    assert_eq!(documents.active, Some(entry.id));
+    assert_eq!(scenario.last_job(), JobState::Done);
+
+    scenario.send(Command::ViewResize {
+        document: entry.id,
+        width: 500,
+        height: 400,
+    });
+    scenario.settle();
+    // 700 pixels fit into 500 at five sevenths; the view needs two tiles
+    // across and one down.
+    let frame = scenario.app.board().frame(entry.id).unwrap();
+    assert!(frame.stale.is_empty());
+    assert_eq!(frame.tiles.len(), 2);
+    let changes = scenario.changes.lock().unwrap();
+    assert!(changes.contains(&Change::Topic(Topic::Documents)));
+    assert!(changes.contains(&Change::Frame(entry.id)));
+}
+
+#[test]
+fn the_commands_that_need_a_document_are_enabled_once_one_is_open() {
+    let mut scenario = Scenario::new();
+    let enabled = |scenario: &Scenario, id: &str| {
+        let commands = scenario.app.board().commands().state;
+        commands
+            .commands
+            .iter()
+            .find(|command| command.id == id)
+            .unwrap()
+            .enabled
+    };
+    assert!(enabled(&scenario, "document.open"));
+    assert!(!enabled(&scenario, "view.fit"));
+    scenario.open("/pictures/small.png");
+    assert!(enabled(&scenario, "view.fit"));
+    assert!(!enabled(&scenario, "job.cancel"));
+
+    let commands = scenario.app.board().commands().state;
+    let fit = commands
+        .commands
+        .iter()
+        .find(|command| command.id == "view.fit")
+        .unwrap();
+    assert_eq!(fit.name.as_str(), "Fit on Screen");
+}
+
+#[test]
+fn a_damaged_file_fails_with_a_notice_and_opens_nothing() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/damaged.png");
+    assert!(scenario.app.board().documents().state.documents.is_empty());
+    assert!(matches!(scenario.last_job(), JobState::Failed { .. }));
+    assert_eq!(scenario.notice_ids(), ["error-damaged"]);
+}
+
+#[test]
+fn a_file_that_is_not_an_image_or_cannot_be_read_says_so() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/notes.txt");
+    scenario.open("/pictures/missing.png");
+    assert_eq!(
+        scenario.notice_ids(),
+        ["error-unrecognized", "error-unreadable"]
+    );
+    let notices = scenario.app.board().notices().state;
+    assert!(notices.notices[0].text.as_str().contains("notes.txt"));
+}
+
+#[test]
+fn a_cancelled_open_leaves_no_trace() {
+    let mut scenario = Scenario::new();
+    scenario.send(Command::DocumentOpen {
+        file: FileToken("/pictures/wide.png".to_owned()),
+    });
+    // A step with a command waiting handles only the command: the open is
+    // queued and has not started.
+    scenario.stepper.step();
+    let job = scenario.app.board().jobs().state.jobs[0].clone();
+    assert!(job.cancellable);
+    scenario.send(Command::JobCancel { job: job.id });
+    scenario.settle();
+
+    assert_eq!(scenario.last_job(), JobState::Cancelled);
+    assert!(scenario.app.board().documents().state.documents.is_empty());
+    assert!(scenario.notice_ids().is_empty());
+}
+
+#[test]
+fn opening_an_open_file_again_switches_to_its_tab() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let first = scenario.active();
+    scenario.open("/pictures/wide.png");
+    assert_ne!(scenario.active(), first);
+    scenario.open("/pictures/small.png");
+    assert_eq!(scenario.active(), first);
+    assert_eq!(scenario.app.board().documents().state.documents.len(), 2);
+}
+
+#[test]
+fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 500,
+        height: 400,
+    });
+    scenario.settle();
+    let before = scenario.app.board().frame(document).unwrap();
+
+    scenario.send(Command::ViewZoom {
+        document,
+        change: ZoomChange::StepIn,
+        anchor: Some(Position { x: 250.0, y: 200.0 }),
+    });
+    scenario.stepper.step();
+    let during = scenario.app.board().frame(document).unwrap();
+    assert_ne!(during.grid, before.grid);
+    assert!(during.tiles.is_empty());
+    assert_eq!(during.stale.len(), before.tiles.len());
+    assert!(during.stale.iter().all(|tile| tile.grid == before.grid));
+
+    scenario.settle();
+    let after = scenario.app.board().frame(document).unwrap();
+    assert!(after.stale.is_empty());
+    assert!(!after.tiles.is_empty());
+    assert!(scenario.zoom() > 5.0 / 7.0);
+}
+
+#[test]
+fn fit_and_actual_size_set_the_zoom() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 400,
+        height: 400,
+    });
+    scenario.send(Command::ViewFit { document });
+    scenario.settle();
+    assert!((scenario.zoom() - 20.0).abs() < 1e-9);
+    scenario.send(Command::ViewActualSize { document });
+    scenario.settle();
+    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn closing_the_active_document_shows_the_next_one() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let first = scenario.active();
+    scenario.open("/pictures/wide.png");
+    let second = scenario.active();
+    scenario.send(Command::DocumentActivate { document: first });
+    scenario.send(Command::DocumentClose { document: first });
+    scenario.settle();
+
+    assert_eq!(scenario.active(), second);
+    assert!(scenario.app.board().frame(first).is_none());
+    scenario.send(Command::DocumentClose { document: second });
+    scenario.settle();
+    assert_eq!(scenario.app.board().documents().state.active, None);
+}
+
+#[test]
+fn a_command_for_something_that_does_not_exist_changes_nothing() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let documents = scenario.app.board().documents();
+    let view = scenario.app.board().view();
+    for command in [
+        Command::DocumentClose {
+            document: DocumentId(999),
+        },
+        Command::ViewFit {
+            document: DocumentId(999),
+        },
+        Command::ViewPan {
+            document: scenario.active(),
+            right: f64::NAN,
+            down: 0.0,
+        },
+        Command::ViewZoom {
+            document: scenario.active(),
+            change: ZoomChange::Scale { factor: -2.0 },
+            anchor: None,
+        },
+    ] {
+        scenario.send(command);
+    }
+    scenario.settle();
+    assert_eq!(scenario.app.board().documents().version, documents.version);
+    assert_eq!(scenario.app.board().view().version, view.version);
+}
+
+#[test]
+fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
+    let (changes, received) = std::sync::mpsc::channel();
+    let mut files = HashMap::new();
+    files.insert("/pictures/small.png".to_owned(), png(20, 10));
+    let app = App::start(Setup {
+        files: Arc::new(Memory(files)),
+        languages: Vec::new(),
+        log: "/logs/photolith.log".to_owned(),
+        signal: Arc::new(move |change| {
+            // The test may have finished and dropped the receiver.
+            let _ = changes.send(change);
+        }),
+    });
+    app.send(Command::DocumentOpen {
+        file: FileToken("/pictures/small.png".to_owned()),
+    })
+    .unwrap();
+
+    let deadline = std::time::Duration::from_secs(10);
+    loop {
+        let change = received.recv_timeout(deadline).unwrap();
+        if change == Change::Topic(Topic::Documents)
+            && app.board().documents().state.active.is_some()
+        {
+            break;
+        }
+    }
+    let document = app.board().documents().state.active.unwrap();
+    app.send(Command::ViewResize {
+        document,
+        width: 100,
+        height: 100,
+    })
+    .unwrap();
+    loop {
+        received.recv_timeout(deadline).unwrap();
+        if app
+            .board()
+            .frame(document)
+            .is_some_and(|frame| frame.tiles.len() == 1)
+        {
+            break;
+        }
+    }
+    drop(app);
+}

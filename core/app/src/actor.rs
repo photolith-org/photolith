@@ -39,9 +39,9 @@ pub(crate) enum Flow {
     Stop,
 }
 
-/// What one call of [`Actor::step`] did.
+/// What one call of a stepped core's `step` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     /// There was nothing to do.
     Idle,
     /// Inputs were handled or a task was run; there may be more.
@@ -50,9 +50,9 @@ pub(crate) enum Step {
     Stopped,
 }
 
-/// Why an input was not accepted.
+/// Why a command was not accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
+pub enum Refused {
     /// Too many inputs from outside are waiting already.
     Full,
     /// The actor has stopped.
@@ -122,9 +122,15 @@ pub(crate) struct Actor<M: Machine> {
 }
 
 impl<M: Machine> Actor<M> {
-    /// An actor for `machine` and the mailbox that reaches it. At most
-    /// `capacity` inputs from outside wait at a time.
-    pub(crate) fn new(machine: M, pool: Arc<Pool>, capacity: usize) -> (Self, Mailbox<M::Input>) {
+    /// An actor for the machine that `build` makes and the mailbox that
+    /// reaches it. `build` gets a mailbox of its own, through which the
+    /// machine's slow work reports back. At most `capacity` inputs from
+    /// outside wait at a time.
+    pub(crate) fn new(
+        pool: Arc<Pool>,
+        capacity: usize,
+        build: impl FnOnce(Mailbox<M::Input>) -> M,
+    ) -> (Self, Mailbox<M::Input>) {
         let (sender, inbox) = mpsc::channel();
         let waiting = Arc::new(AtomicUsize::new(0));
         let mailbox = Mailbox {
@@ -132,6 +138,7 @@ impl<M: Machine> Actor<M> {
             waiting: Arc::clone(&waiting),
             capacity,
         };
+        let machine = build(mailbox.clone());
         let actor = Self {
             machine,
             inbox,
@@ -160,9 +167,10 @@ impl<M: Machine> Actor<M> {
         }
     }
 
-    /// Handles every input that is waiting, without blocking. When the pool
-    /// has no threads it also runs one of its tasks, so that a host that
-    /// only ever calls this still gets the slow work done, in slices.
+    /// Handles every input that is waiting, without blocking. When there was
+    /// none and the pool has no threads, it runs one of the pool's tasks
+    /// instead, so that a host that only ever calls this still gets the slow
+    /// work done, in slices, and inputs always come first.
     pub(crate) fn step(&mut self) -> Step {
         let mut worked = false;
         while !self.stopped {
@@ -178,7 +186,7 @@ impl<M: Machine> Actor<M> {
         if self.stopped {
             return Step::Stopped;
         }
-        if !self.pool.has_threads() && self.pool.run_next() {
+        if !worked && !self.pool.has_threads() && self.pool.run_next() {
             worked = true;
         }
         if worked { Step::Worked } else { Step::Idle }
@@ -238,7 +246,7 @@ mod tests {
         let machine = Recorder {
             seen: Arc::clone(&seen),
         };
-        let (actor, mailbox) = Actor::new(machine, Arc::clone(&pool), capacity);
+        let (actor, mailbox) = Actor::new(Arc::clone(&pool), capacity, |_| machine);
         (actor, mailbox, seen, pool)
     }
 
@@ -297,14 +305,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stepped_actor_runs_the_pool_one_task_a_step() {
+    fn a_stepped_actor_runs_the_pool_one_task_a_step_when_no_input_waits() {
         let (mut actor, mailbox, record, pool) = recorder(0, 8);
         for word in ["tile 1", "tile 2"] {
             let mailbox = mailbox.clone();
             pool.submit(Urgency::Interactive, move || mailbox.deliver(word));
         }
+        // A step runs a task only when no input waits.
         assert_eq!(actor.step(), Step::Worked);
         assert_eq!(seen(&record), Vec::<String>::new());
+        assert_eq!(actor.step(), Step::Worked);
+        assert_eq!(seen(&record), ["tile 1"]);
         assert_eq!(actor.step(), Step::Worked);
         assert_eq!(seen(&record), ["tile 1"]);
         assert_eq!(actor.step(), Step::Worked);

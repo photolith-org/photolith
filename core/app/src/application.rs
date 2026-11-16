@@ -1,0 +1,688 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The application's state and what each input does to it. Everything here
+//! runs on the actor; anything slow is handed to the pool.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use photolith_document::Document;
+use photolith_render::{
+    Checker, Frame, FrameTile, GridId, Pyramid, RenderError, ScreenGrid, ScreenTile,
+    ScreenTileCoord, Spot, StaleTile, View, ViewportSize, Zoom, produce,
+};
+
+use crate::actor::{Flow, Machine, Mailbox};
+use crate::board::Board;
+use crate::catalog::Catalog;
+use crate::command::{
+    COMMANDS, Command, DocumentId, FileToken, JobId, Needs, Position, ZoomChange,
+};
+use crate::error::Error;
+use crate::open::{self, Ending, Loaded, Stage, render_error};
+use crate::pool::{Pool, Urgency};
+use crate::services::Files;
+use crate::text::Message;
+use crate::topics::{
+    CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
+    JobsState, NoticeEntry, NoticeId, NoticesState, ViewEntry, ViewState,
+};
+
+/// How many ended jobs stay on the board, so that a user interface that
+/// looks late still sees how they ended. Chosen; nothing depends on it.
+const ENDED_JOBS_KEPT: usize = 8;
+
+/// How many notices stay on the board. Chosen; nothing depends on it.
+const NOTICES_KEPT: usize = 8;
+
+/// The transparency checkerboard. Fixed until the appearance tokens exist
+/// (task K1-28), which will supply it.
+const CHECKER: Checker = Checker {
+    light: [255, 255, 255],
+    dark: [204, 204, 204],
+    square: match NonZeroU32::new(8) {
+        Some(square) => square,
+        None => NonZeroU32::MIN,
+    },
+};
+
+/// What the actor is sent.
+pub(crate) enum Input {
+    /// A command from outside the core.
+    Command(Command),
+    /// An open job reached a stage or advanced within it.
+    JobAdvanced {
+        job: JobId,
+        stage: Stage,
+        progress: Option<f64>,
+    },
+    /// An open job ended.
+    Opened { job: JobId, ending: Ending },
+    /// A screen tile was made, or could not be.
+    TileMade {
+        document: DocumentId,
+        grid: GridId,
+        coord: ScreenTileCoord,
+        tile: Result<ScreenTile, RenderError>,
+    },
+    /// The app is closing.
+    Stop,
+}
+
+/// Why a command could not be carried out. These are mistakes of the
+/// sender, not of the user.
+#[derive(Debug)]
+enum Rejected {
+    UnknownDocument(DocumentId),
+    UnknownJob(JobId),
+    NotANumber(&'static str),
+}
+
+impl fmt::Display for Rejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownDocument(document) => write!(f, "there is no document {}", document.0),
+            Self::UnknownJob(job) => write!(f, "there is no job {}", job.0),
+            Self::NotANumber(field) => write!(f, "`{field}` must be a finite number above zero"),
+        }
+    }
+}
+
+/// The screen tiles of one grid that the actor knows about.
+struct Screen {
+    id: GridId,
+    shape: ScreenGrid,
+    made: BTreeMap<ScreenTileCoord, ScreenTile>,
+    asked: Vec<ScreenTileCoord>,
+}
+
+/// One open document and its tab.
+struct Open {
+    id: DocumentId,
+    file: FileToken,
+    name: String,
+    document: Document,
+    pyramid: Arc<Pyramid>,
+    view: View,
+    screen: Screen,
+    /// The grid before the last change of zoom, shown stretched until the
+    /// current one covers the view.
+    stale: Option<Screen>,
+}
+
+struct Job {
+    entry: JobEntry,
+    file: FileToken,
+    cancel: Arc<AtomicBool>,
+}
+
+/// The parts of the core the application is connected to.
+pub(crate) struct Wiring {
+    pub(crate) board: Arc<Board>,
+    pub(crate) pool: Arc<Pool>,
+    pub(crate) mailbox: Mailbox<Input>,
+}
+
+pub(crate) struct Application {
+    board: Arc<Board>,
+    pool: Arc<Pool>,
+    mailbox: Mailbox<Input>,
+    files: Arc<dyn Files>,
+    catalog: Catalog,
+    log: String,
+    next_id: u64,
+    documents: Vec<Open>,
+    active: Option<DocumentId>,
+    jobs: Vec<Job>,
+    notices: VecDeque<NoticeEntry>,
+    /// The size of the last view the user interface reported, for the next
+    /// document to fit into.
+    viewport: ViewportSize,
+}
+
+impl Application {
+    /// `log` is where the log is written, to tell the user after a defect.
+    pub(crate) fn new(
+        wiring: Wiring,
+        files: Arc<dyn Files>,
+        catalog: Catalog,
+        log: String,
+    ) -> Self {
+        let application = Self {
+            board: wiring.board,
+            pool: wiring.pool,
+            mailbox: wiring.mailbox,
+            files,
+            catalog,
+            log,
+            next_id: 1,
+            documents: Vec::new(),
+            active: None,
+            jobs: Vec::new(),
+            notices: VecDeque::new(),
+            viewport: ViewportSize {
+                width: 0,
+                height: 0,
+            },
+        };
+        application.publish_commands();
+        application
+    }
+
+    fn new_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn command(&mut self, command: Command) -> Result<(), Rejected> {
+        match command {
+            Command::DocumentOpen { file } => {
+                self.open(file);
+                Ok(())
+            }
+            Command::DocumentClose { document } => self.close(document),
+            Command::DocumentActivate { document } => {
+                self.find(document)?;
+                self.activate(document);
+                Ok(())
+            }
+            Command::ViewZoom {
+                document,
+                change,
+                anchor,
+            } => {
+                let view = self.find(document)?.view;
+                let zoom = match change {
+                    ZoomChange::StepIn => view.zoom().stepped_in(),
+                    ZoomChange::StepOut => view.zoom().stepped_out(),
+                    ZoomChange::Scale { factor } if factor > 0.0 => {
+                        Zoom::clamped(view.zoom().factor() * factor)
+                            .ok_or(Rejected::NotANumber("factor"))?
+                    }
+                    ZoomChange::Scale { .. } => return Err(Rejected::NotANumber("factor")),
+                };
+                let anchor =
+                    anchor.map_or_else(|| view.center(), |Position { x, y }| Spot { x, y });
+                if !(anchor.x.is_finite() && anchor.y.is_finite()) {
+                    return Err(Rejected::NotANumber("anchor"));
+                }
+                self.change_view(document, view.zoomed(zoom, anchor))
+            }
+            Command::ViewPan {
+                document,
+                right,
+                down,
+            } => {
+                if !(right.is_finite() && down.is_finite()) {
+                    return Err(Rejected::NotANumber("right, down"));
+                }
+                let view = self.find(document)?.view;
+                self.change_view(document, view.panned(right, down))
+            }
+            Command::ViewFit { document } => {
+                let open = self.find(document)?;
+                let fitted = View::fit(open.document.canvas(), open.view.viewport());
+                self.change_view(document, fitted)
+            }
+            Command::ViewActualSize { document } => {
+                let view = self.find(document)?.view;
+                self.change_view(document, view.zoomed(Zoom::ACTUAL, view.center()))
+            }
+            Command::ViewResize {
+                document,
+                width,
+                height,
+            } => {
+                let open = self.find(document)?;
+                let size = ViewportSize { width, height };
+                // A document opened before its view had a size was fitted
+                // to nothing; the first real size fits it again.
+                let never_sized = open.view.viewport()
+                    == ViewportSize {
+                        width: 0,
+                        height: 0,
+                    };
+                let view = if never_sized {
+                    View::fit(open.document.canvas(), size)
+                } else {
+                    open.view.resized(size)
+                };
+                self.viewport = size;
+                self.change_view(document, view)
+            }
+            Command::JobCancel { job } => self.cancel(job),
+        }
+    }
+
+    fn find(&self, document: DocumentId) -> Result<&Open, Rejected> {
+        let open = self.documents.iter().find(|open| open.id == document);
+        open.ok_or(Rejected::UnknownDocument(document))
+    }
+
+    fn find_mut(&mut self, document: DocumentId) -> Option<&mut Open> {
+        self.documents.iter_mut().find(|open| open.id == document)
+    }
+
+    fn open(&mut self, file: FileToken) {
+        if let Some(open) = self.documents.iter().find(|open| open.file == file) {
+            let document = open.id;
+            self.activate(document);
+            return;
+        }
+        let job = JobId(self.new_id());
+        let name = self.files.name(&file);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.jobs.push(Job {
+            entry: JobEntry {
+                id: job,
+                kind: JobKind::Open,
+                label: self.catalog.text(&Message::JobOpen { name }),
+                state: JobState::Queued,
+                document: None,
+                cancellable: true,
+            },
+            file: file.clone(),
+            cancel: Arc::clone(&cancel),
+        });
+        self.publish_jobs();
+
+        let files = Arc::clone(&self.files);
+        let mailbox = self.mailbox.clone();
+        self.pool.submit(Urgency::Background, move || {
+            let mut report = |stage, progress| {
+                mailbox.deliver(Input::JobAdvanced {
+                    job,
+                    stage,
+                    progress,
+                });
+            };
+            let ending = open::open(&*files, &file, &cancel, &mut report);
+            mailbox.deliver(Input::Opened { job, ending });
+        });
+    }
+
+    fn job_advanced(&mut self, job: JobId, stage: Stage, progress: Option<f64>) {
+        let message = match stage {
+            Stage::Reading => Message::JobStageReading {},
+            Stage::Decoding => Message::JobStageDecoding {},
+            Stage::Preparing => Message::JobStagePreparing {},
+        };
+        let stage = self.catalog.text(&message);
+        let Some(job) = self.jobs.iter_mut().find(|known| known.entry.id == job) else {
+            return;
+        };
+        if job.entry.state.ended() || job.entry.state == JobState::Cancelling {
+            return;
+        }
+        job.entry.state = match progress {
+            None => JobState::Preparing { stage },
+            Some(progress) => JobState::Running {
+                stage,
+                progress: Some(progress),
+            },
+        };
+        self.publish_jobs();
+    }
+
+    fn opened(&mut self, job: JobId, ending: Ending) {
+        let Some(index) = self.jobs.iter().position(|known| known.entry.id == job) else {
+            return;
+        };
+        let cancelled = self.jobs[index].cancel.load(Ordering::Relaxed);
+        let state = match ending {
+            Ending::Loaded(loaded) if cancelled => {
+                self.free(loaded);
+                JobState::Cancelled
+            }
+            Ending::Loaded(loaded) => {
+                let file = self.jobs[index].file.clone();
+                let document = self.add(file, *loaded);
+                self.jobs[index].entry.document = Some(document);
+                JobState::Done
+            }
+            Ending::Cancelled => JobState::Cancelled,
+            Ending::Failed(error) => {
+                log::warn!("opening failed: {error}");
+                let reason = self.catalog.text(&error.message(&self.log));
+                self.notify(&error);
+                JobState::Failed { reason }
+            }
+        };
+        let job = &mut self.jobs[index].entry;
+        job.state = state;
+        job.cancellable = false;
+        self.trim_jobs();
+        self.publish_jobs();
+        self.publish_commands();
+    }
+
+    fn cancel(&mut self, job: JobId) -> Result<(), Rejected> {
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|known| known.entry.id == job)
+            .ok_or(Rejected::UnknownJob(job))?;
+        if job.entry.cancellable {
+            job.cancel.store(true, Ordering::Relaxed);
+            job.entry.state = JobState::Cancelling;
+            job.entry.cancellable = false;
+            self.publish_jobs();
+            self.publish_commands();
+        }
+        Ok(())
+    }
+
+    /// Lets go of a large value on a worker: freeing gigabytes takes time
+    /// the actor does not have.
+    fn free<T: Send + 'static>(&self, value: T) {
+        self.pool.submit(Urgency::Background, move || drop(value));
+    }
+
+    fn add(&mut self, file: FileToken, loaded: Loaded) -> DocumentId {
+        let id = DocumentId(self.new_id());
+        let view = View::fit(loaded.document.canvas(), self.viewport);
+        let screen = Screen {
+            id: GridId(self.new_id()),
+            shape: view.grid(),
+            made: BTreeMap::new(),
+            asked: Vec::new(),
+        };
+        self.documents.push(Open {
+            id,
+            name: self.files.name(&file),
+            file,
+            document: loaded.document,
+            pyramid: loaded.pyramid,
+            view,
+            screen,
+            stale: None,
+        });
+        self.publish_view();
+        self.activate(id);
+        id
+    }
+
+    fn activate(&mut self, document: DocumentId) {
+        self.active = Some(document);
+        self.publish_documents();
+        self.publish_commands();
+        self.refresh(document);
+    }
+
+    fn close(&mut self, document: DocumentId) -> Result<(), Rejected> {
+        let index = self
+            .documents
+            .iter()
+            .position(|open| open.id == document)
+            .ok_or(Rejected::UnknownDocument(document))?;
+        let closed = self.documents.remove(index);
+        self.free(closed);
+        self.board.publish_frame(document, None);
+        if self.active == Some(document) {
+            // The tab that takes the closed one's place, or else the one
+            // before it.
+            let next = self.documents.get(index).or_else(|| self.documents.last());
+            self.active = next.map(|open| open.id);
+        }
+        self.publish_documents();
+        self.publish_view();
+        self.publish_commands();
+        if let Some(active) = self.active {
+            self.refresh(active);
+        }
+        Ok(())
+    }
+
+    fn change_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejected> {
+        let open = self
+            .find_mut(document)
+            .ok_or(Rejected::UnknownDocument(document))?;
+        let zoomed = open.view.zoom() != view.zoom();
+        open.view = view;
+        if zoomed {
+            self.publish_view();
+        }
+        self.refresh(document);
+        Ok(())
+    }
+
+    /// Asks for the visible tiles that are missing and publishes what can be
+    /// shown now. Only the active document's view is shown.
+    fn refresh(&mut self, document: DocumentId) {
+        if self.active != Some(document) {
+            return;
+        }
+        let new_grid = GridId(self.next_id);
+        let Some(open) = self.documents.iter_mut().find(|open| open.id == document) else {
+            return;
+        };
+        let shape = open.view.grid();
+        let mut used_id = false;
+        if open.screen.shape != shape {
+            let replaced = std::mem::replace(
+                &mut open.screen,
+                Screen {
+                    id: new_grid,
+                    shape,
+                    made: BTreeMap::new(),
+                    asked: Vec::new(),
+                },
+            );
+            // The tiles shown so far stay under the new ones until those
+            // cover the view; a grid that never showed anything is no help.
+            if !replaced.made.is_empty() {
+                open.stale = Some(replaced);
+            }
+            used_id = true;
+        }
+        let visible = open.view.visible();
+        // Only what is in view is kept; panning back makes tiles again.
+        open.screen.made.retain(|coord, _| visible.contains(coord));
+        open.screen.asked.retain(|coord| visible.contains(coord));
+        for &coord in &visible {
+            if open.screen.made.contains_key(&coord) || open.screen.asked.contains(&coord) {
+                continue;
+            }
+            open.screen.asked.push(coord);
+            let pyramid = Arc::clone(&open.pyramid);
+            let mailbox = self.mailbox.clone();
+            let grid = open.screen.id;
+            self.pool.submit(Urgency::Interactive, move || {
+                let tile = produce(&*pyramid, &shape, coord, CHECKER);
+                mailbox.deliver(Input::TileMade {
+                    document,
+                    grid,
+                    coord,
+                    tile,
+                });
+            });
+        }
+        if visible
+            .iter()
+            .all(|coord| open.screen.made.contains_key(coord))
+        {
+            open.stale = None;
+        }
+        let frame = frame(open, &visible);
+        if used_id {
+            self.next_id += 1;
+        }
+        self.board.publish_frame(document, Some(frame));
+    }
+
+    fn tile_made(
+        &mut self,
+        document: DocumentId,
+        grid: GridId,
+        coord: ScreenTileCoord,
+        tile: Result<ScreenTile, RenderError>,
+    ) {
+        let Some(open) = self.find_mut(document) else {
+            return;
+        };
+        if open.screen.id != grid {
+            return;
+        }
+        open.screen.asked.retain(|asked| *asked != coord);
+        match tile {
+            Ok(tile) => {
+                open.screen.made.insert(coord, tile);
+                self.refresh(document);
+            }
+            Err(error) => {
+                log::error!("a screen tile could not be made: {error}");
+                if let Some(error) = render_error(error) {
+                    self.notify(&error);
+                }
+            }
+        }
+    }
+
+    fn notify(&mut self, error: &Error) {
+        let id = NoticeId(self.new_id());
+        let text = self.catalog.text(&error.message(&self.log));
+        self.notices.push_back(NoticeEntry { id, text });
+        while self.notices.len() > NOTICES_KEPT {
+            self.notices.pop_front();
+        }
+        self.board.publish_notices(NoticesState {
+            notices: self.notices.iter().cloned().collect(),
+        });
+    }
+
+    fn trim_jobs(&mut self) {
+        let ended = self
+            .jobs
+            .iter()
+            .filter(|job| job.entry.state.ended())
+            .count();
+        let mut surplus = ended.saturating_sub(ENDED_JOBS_KEPT);
+        self.jobs.retain(|job| {
+            let dropped = surplus > 0 && job.entry.state.ended();
+            surplus -= usize::from(dropped);
+            !dropped
+        });
+    }
+
+    fn publish_documents(&self) {
+        let documents = self
+            .documents
+            .iter()
+            .map(|open| DocumentEntry {
+                id: open.id,
+                name: open.name.clone(),
+                width: open.document.canvas().width(),
+                height: open.document.canvas().height(),
+            })
+            .collect();
+        self.board.publish_documents(DocumentsState {
+            documents,
+            active: self.active,
+        });
+    }
+
+    fn publish_view(&self) {
+        let views = self
+            .documents
+            .iter()
+            .map(|open| ViewEntry {
+                document: open.id,
+                zoom: open.view.zoom().factor(),
+            })
+            .collect();
+        self.board.publish_view(ViewState { views });
+    }
+
+    fn publish_jobs(&self) {
+        let jobs = self.jobs.iter().map(|job| job.entry.clone()).collect();
+        self.board.publish_jobs(JobsState { jobs });
+    }
+
+    fn publish_commands(&self) {
+        let cancellable = self.jobs.iter().any(|job| job.entry.cancellable);
+        let commands = COMMANDS
+            .iter()
+            .map(|(id, name, needs)| CommandEntry {
+                id: (*id).to_owned(),
+                name: self.catalog.text(name),
+                enabled: match needs {
+                    Needs::Nothing => true,
+                    Needs::Document => self.active.is_some(),
+                    Needs::CancellableJob => cancellable,
+                },
+            })
+            .collect();
+        self.board.publish_commands(CommandsState { commands });
+    }
+}
+
+/// What the presenter draws for `open` now: the tiles of the current grid
+/// that are made, over those of the grid before.
+fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
+    let tiles = visible
+        .iter()
+        .filter_map(|coord| {
+            let tile = open.screen.made.get(coord)?;
+            Some(FrameTile {
+                coord: *coord,
+                version: 0,
+                position: open.view.position(*coord),
+                tile: tile.clone(),
+            })
+        })
+        .collect();
+    let stale = open.stale.iter().flat_map(|stale| {
+        stale.made.iter().map(|(coord, tile)| StaleTile {
+            grid: stale.id,
+            coord: *coord,
+            version: 0,
+            area: open.view.stale_area(&stale.shape, *coord),
+            tile: tile.clone(),
+        })
+    });
+    Frame {
+        grid: open.screen.id,
+        tiles,
+        stale: stale.collect(),
+    }
+}
+
+impl Machine for Application {
+    type Input = Input;
+
+    fn handle(&mut self, input: Input) -> Flow {
+        match input {
+            Input::Command(command) => {
+                let id = command.id();
+                if let Err(rejected) = self.command(command) {
+                    log::warn!("`{id}` rejected: {rejected}");
+                }
+            }
+            Input::JobAdvanced {
+                job,
+                stage,
+                progress,
+            } => self.job_advanced(job, stage, progress),
+            Input::Opened { job, ending } => self.opened(job, ending),
+            Input::TileMade {
+                document,
+                grid,
+                coord,
+                tile,
+            } => self.tile_made(document, grid, coord, tile),
+            Input::Stop => return Flow::Stop,
+        }
+        Flow::Continue
+    }
+
+    fn crashed(&mut self, panic: &str) {
+        self.notify(&Error::Defect {
+            detail: panic.to_owned(),
+        });
+    }
+}

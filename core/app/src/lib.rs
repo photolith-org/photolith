@@ -3,35 +3,30 @@
 
 //! Commands, view state, actor, jobs, settings and translations.
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "nothing sends the actor an input until the commands exist"
-    )
-)]
 mod actor;
+mod app;
+mod application;
+mod board;
 mod catalog;
+mod command;
 mod error;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "nothing catches a panic until the actor and the pool are in use"
-    )
-)]
+mod open;
 mod panics;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "nothing is submitted to the pool until the jobs exist"
-    )
-)]
 mod pool;
+mod services;
 mod text;
+mod topics;
 
+pub use actor::{Refused, Step};
+pub use app::{App, Setup, Stepper};
+pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
+pub use command::{Command, DocumentId, FileToken, JobId, Position, ZoomChange};
 pub use error::Error;
 pub use panics::log_panics;
+pub use services::Files;
 pub use text::{Bytes, Message, Text};
+pub use topics::{
+    CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
+    JobsState, NoticeEntry, NoticeId, NoticesState, Topic, ViewEntry, ViewState,
+};

@@ -85,6 +85,35 @@ macro_rules! messages {
 }
 
 messages! {
+    /// The name of the command that opens a file.
+    CommandDocumentOpen = "command-document-open" {}
+    /// The name of the command that closes a document.
+    CommandDocumentClose = "command-document-close" {}
+    /// The name of the command that shows a document's tab.
+    CommandDocumentActivate = "command-document-activate" {}
+    /// The name of the command that zooms.
+    CommandViewZoom = "command-view-zoom" {}
+    /// The name of the command that moves the view.
+    CommandViewPan = "command-view-pan" {}
+    /// The name of the command that shows the whole canvas.
+    CommandViewFit = "command-view-fit" {}
+    /// The name of the command that shows one pixel per device pixel.
+    CommandViewActualSize = "command-view-actual-size" {}
+    /// The name of the command that reports the size of the view.
+    CommandViewResize = "command-view-resize" {}
+    /// The name of the command that stops a job.
+    CommandJobCancel = "command-job-cancel" {}
+    /// What a job that opens a file does.
+    JobOpen = "job-open" {
+        /// The name of the file.
+        name: String,
+    }
+    /// The stage of reading a file.
+    JobStageReading = "job-stage-reading" {}
+    /// The stage of decoding an image.
+    JobStageDecoding = "job-stage-decoding" {}
+    /// The stage of preparing the view of an image.
+    JobStagePreparing = "job-stage-preparing" {}
     /// A file is not in a format the app reads.
     Unrecognized = "error-unrecognized" {
         /// The name of the file.
@@ -123,7 +152,7 @@ messages! {
 
 /// A finished text in the user's language. It can only come from a message
 /// in the catalog.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Text {
     id: String,
     text: String,

@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Where the published state is kept for anyone to read, each topic with a
+//! version that grows with every change.
+
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use photolith_render::Frame;
+
+use crate::command::DocumentId;
+use crate::topics::{CommandsState, DocumentsState, JobsState, NoticesState, Topic, ViewState};
+
+/// What changed on the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A topic has a new version.
+    Topic(Topic),
+    /// A document's view has a newer frame to draw.
+    Frame(DocumentId),
+}
+
+/// Told of every change, on whichever thread made it. It must return
+/// quickly and must not call back into the core.
+pub type Signal = Arc<dyn Fn(Change) + Send + Sync>;
+
+/// One version of a topic's state. Cloning shares the state.
+#[derive(Debug)]
+pub struct Published<T> {
+    /// Grows by one with every change; 0 before the first.
+    pub version: u64,
+    /// The state.
+    pub state: Arc<T>,
+}
+
+impl<T> Clone for Published<T> {
+    fn clone(&self) -> Self {
+        Self {
+            version: self.version,
+            state: Arc::clone(&self.state),
+        }
+    }
+}
+
+impl<T: Default> Default for Published<T> {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            state: Arc::default(),
+        }
+    }
+}
+
+/// A topic's slot. Writers replace the whole state, so a lock poisoned by a
+/// panic elsewhere still holds a sound value.
+#[derive(Default)]
+struct Slot<T>(RwLock<Published<T>>);
+
+impl<T> Slot<T> {
+    fn read(&self) -> Published<T> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn write(&self, state: T) {
+        let mut slot = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        slot.version += 1;
+        slot.state = Arc::new(state);
+    }
+}
+
+/// The published state of the app.
+pub struct Board {
+    documents: Slot<DocumentsState>,
+    view: Slot<ViewState>,
+    jobs: Slot<JobsState>,
+    notices: Slot<NoticesState>,
+    commands: Slot<CommandsState>,
+    frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
+    signal: Signal,
+}
+
+impl Board {
+    pub(crate) fn new(signal: Signal) -> Self {
+        Self {
+            documents: Slot::default(),
+            view: Slot::default(),
+            jobs: Slot::default(),
+            notices: Slot::default(),
+            commands: Slot::default(),
+            frames: RwLock::default(),
+            signal,
+        }
+    }
+
+    /// The open documents.
+    #[must_use]
+    pub fn documents(&self) -> Published<DocumentsState> {
+        self.documents.read()
+    }
+
+    /// How each document is viewed.
+    #[must_use]
+    pub fn view(&self) -> Published<ViewState> {
+        self.view.read()
+    }
+
+    /// The work in progress.
+    #[must_use]
+    pub fn jobs(&self) -> Published<JobsState> {
+        self.jobs.read()
+    }
+
+    /// What the user must be told.
+    #[must_use]
+    pub fn notices(&self) -> Published<NoticesState> {
+        self.notices.read()
+    }
+
+    /// The commands.
+    #[must_use]
+    pub fn commands(&self) -> Published<CommandsState> {
+        self.commands.read()
+    }
+
+    /// The latest frame of a document's view, when one has been made.
+    #[must_use]
+    pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
+        let frames = self.frames.read().unwrap_or_else(PoisonError::into_inner);
+        frames.get(&document).cloned()
+    }
+
+    pub(crate) fn publish_documents(&self, state: DocumentsState) {
+        self.documents.write(state);
+        (self.signal)(Change::Topic(Topic::Documents));
+    }
+
+    pub(crate) fn publish_view(&self, state: ViewState) {
+        self.view.write(state);
+        (self.signal)(Change::Topic(Topic::View));
+    }
+
+    pub(crate) fn publish_jobs(&self, state: JobsState) {
+        self.jobs.write(state);
+        (self.signal)(Change::Topic(Topic::Jobs));
+    }
+
+    pub(crate) fn publish_notices(&self, state: NoticesState) {
+        self.notices.write(state);
+        (self.signal)(Change::Topic(Topic::Notices));
+    }
+
+    pub(crate) fn publish_commands(&self, state: CommandsState) {
+        self.commands.write(state);
+        (self.signal)(Change::Topic(Topic::Commands));
+    }
+
+    /// Replaces a document's frame, or removes it when there is none.
+    pub(crate) fn publish_frame(&self, document: DocumentId, frame: Option<Frame>) {
+        let mut frames = self.frames.write().unwrap_or_else(PoisonError::into_inner);
+        match frame {
+            Some(frame) => frames.insert(document, Arc::new(frame)),
+            None => frames.remove(&document),
+        };
+        drop(frames);
+        (self.signal)(Change::Frame(document));
+    }
+}

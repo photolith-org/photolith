@@ -15,8 +15,16 @@ workspace = true
 
 [dependencies]
 photolith-codecs.workspace = true
+photolith-document.workspace = true
+photolith-pixels.workspace = true
 photolith-psd-map.workspace = true
+photolith-render.workspace = true
 photolith-tools.workspace = true
+serde.workspace = true
 fluent-bundle.workspace = true
 log.workspace = true
 unic-langid.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+serde_json.workspace = true

@@ -3,6 +3,25 @@
 
 -app-name = Photolith
 
+## Commands, as menus and accessibility name them.
+
+command-document-open = Open
+command-document-close = Close
+command-document-activate = Switch to Document
+command-view-zoom = Zoom
+command-view-pan = Pan
+command-view-fit = Fit on Screen
+command-view-actual-size = Actual Size
+command-view-resize = Resize View
+command-job-cancel = Cancel
+
+## Work in progress. $name is the name of a file as the system shows it.
+
+job-open = Opening “{ $name }”
+job-stage-reading = Reading the file
+job-stage-decoding = Decoding the image
+job-stage-preparing = Preparing the view
+
 ## Sizes of memory and files. $amount is a number, with at most one digit
 ## after the decimal point from kilobytes up.
 
