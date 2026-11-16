@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+unsound = "all"
+
+[licenses]
+# Licenses the Free Software Foundation lists as compatible with version 3 of
+# the GNU GPL without further conditions:
+# https://www.gnu.org/licenses/license-list.html#GPLCompatibleLicenses
+# A license is added here only together with the dependency that needs it,
+# after it has been checked against that list.
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "GPL-3.0-or-later",
+  "ISC",
+  "MIT",
+  "Zlib",
+]
+unused-allowed-license = "allow"
+
+[bans]
+wildcards = "deny"
+# Crates of this workspace refer to each other by path, without a version.
+allow-wildcard-paths = true
+
+[bans.workspace-dependencies]
+duplicates = "deny"
+include-path-dependencies = true
+unused = "deny"
+
+[sources]
+unknown-registry = "deny"
+# The release build has no network access and takes every crate from the
+# lockfile, so git dependencies are not possible.
+unknown-git = "deny"

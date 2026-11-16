@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# More than about five parameters means a missing type.
+too-many-arguments-threshold = 5
+
+# The lints against `unwrap` and `expect` guard code that handles input.
+# A test that panics has simply failed.
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true

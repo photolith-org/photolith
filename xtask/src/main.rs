@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Project commands, run as `cargo xtask <command>`.
+
+#![allow(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a command-line tool: the terminal is its interface"
+)]
+
+mod check;
+mod command;
+mod layering;
+mod names;
+mod setup;
+mod workspace;
+
+use std::process::ExitCode;
+
+use check::{Names, Scope};
+use command::{Failure, Result};
+
+/// Commands that exist, with the line shown by `cargo xtask help`.
+const COMMANDS: [(&str, &str); 6] = [
+    (
+        "setup",
+        "check this machine and install the pinned cargo tools",
+    ),
+    ("check", "everything CI runs, stopping at the first failure"),
+    ("test", "unit, integration and scenario tests"),
+    (
+        "portability",
+        "compile-check the core for Windows, Android and the web",
+    ),
+    ("names", "fail if a file names a product on the banned list"),
+    ("layering", "fail if a crate depends on one it must not"),
+];
+
+/// Options of `check`, with the line shown by `cargo xtask help`.
+const CHECK_OPTIONS: [(&str, &str); 2] = [
+    (
+        "--fast",
+        "leave out the full build, the license audit and portability",
+    ),
+    (
+        "--without-names",
+        "skip the names step where the list is not available",
+    ),
+];
+
+/// Commands reserved for work that has not started.
+const PLANNED: [&str; 6] = ["golden", "fuzz", "bench", "corpus", "ui-shot", "icons"];
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("error: {failure}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(args: &[String]) -> Result<()> {
+    let Some((command, options)) = args.split_first() else {
+        print_help();
+        return Ok(());
+    };
+    match command.as_str() {
+        "help" | "--help" | "-h" => {
+            print_help();
+            Ok(())
+        }
+        "check" => {
+            let (scope, names) = check_options(options)?;
+            check::run(scope, names)
+        }
+        "setup" => without_options(command, options).and_then(|()| setup::run()),
+        "test" => without_options(command, options).and_then(|()| check::tests()),
+        "portability" => without_options(command, options).and_then(|()| check::portability()),
+        "names" => without_options(command, options).and_then(|()| names::check()),
+        "layering" => without_options(command, options).and_then(|()| layering::check()),
+        planned if PLANNED.contains(&planned) => {
+            Err(Failure(format!("`{planned}` is not available yet")))
+        }
+        unknown => Err(Failure(format!(
+            "unknown command `{unknown}`; `cargo xtask help` lists the commands"
+        ))),
+    }
+}
+
+fn check_options(options: &[String]) -> Result<(Scope, Names)> {
+    let mut scope = Scope::Full;
+    let mut names = Names::Checked;
+    for option in options {
+        match option.as_str() {
+            "--fast" => scope = Scope::Fast,
+            "--without-names" => names = Names::Unavailable,
+            unknown => {
+                return Err(Failure(format!(
+                    "`check` has no option `{unknown}`; `cargo xtask help` lists the options"
+                )));
+            }
+        }
+    }
+    Ok((scope, names))
+}
+
+fn without_options(command: &str, options: &[String]) -> Result<()> {
+    match options.first() {
+        None => Ok(()),
+        Some(option) => Err(Failure(format!(
+            "`{command}` takes no options, but got `{option}`"
+        ))),
+    }
+}
+
+fn print_help() {
+    println!("usage: cargo xtask <command>\n");
+    for (name, summary) in COMMANDS {
+        println!("  {name:<13}{summary}");
+        if name == "check" {
+            for (option, meaning) in CHECK_OPTIONS {
+                println!("      {option:<17}{meaning}");
+            }
+        }
+    }
+    println!("\nnot available yet: {}", PLANNED.join(", "));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(words: &[&str]) -> Vec<String> {
+        words.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn check_runs_everything_unless_told_otherwise() {
+        assert_eq!(check_options(&[]).unwrap(), (Scope::Full, Names::Checked));
+        assert_eq!(
+            check_options(&args(&["--fast", "--without-names"])).unwrap(),
+            (Scope::Fast, Names::Unavailable)
+        );
+        assert!(check_options(&args(&["--quick"])).is_err());
+    }
+
+    #[test]
+    fn a_planned_command_fails_and_says_it_is_not_available() {
+        for planned in PLANNED {
+            let failure = dispatch(&args(&[planned])).unwrap_err();
+            assert!(failure.0.contains("not available yet"), "{failure}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_command_or_a_stray_option_fails() {
+        assert!(dispatch(&args(&["frobnicate"])).is_err());
+        assert!(dispatch(&args(&["layering", "--fast"])).is_err());
+    }
+}

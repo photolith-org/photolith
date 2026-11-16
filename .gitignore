@@ -47,3 +47,6 @@ desktop.ini
 /tests/corpus/
 /tests/output/
 *.profraw
+
+# Machine-local cargo settings
+/.cargo/config.local.toml

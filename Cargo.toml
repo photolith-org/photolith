@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+resolver = "3"
+members = [
+  "apps/linux",
+  "core/app",
+  "core/codecs",
+  "core/color",
+  "core/document",
+  "core/facade",
+  "core/pixels",
+  "core/psd",
+  "core/psd-map",
+  "core/render",
+  "core/tools",
+  "xtask",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# Never above the Rust version in the Flatpak SDK; see rust-toolchain.toml.
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/photolith-org/photolith"
+publish = false
+
+# Every dependency is declared here once and inherited by the crates that use
+# it. Outside dependencies are added only after the maintainer agrees.
+[workspace.dependencies]
+photolith = { path = "core/facade" }
+photolith-app = { path = "core/app" }
+photolith-codecs = { path = "core/codecs" }
+photolith-color = { path = "core/color" }
+photolith-document = { path = "core/document" }
+photolith-pixels = { path = "core/pixels" }
+photolith-psd = { path = "core/psd" }
+photolith-psd-map = { path = "core/psd-map" }
+photolith-render = { path = "core/render" }
+photolith-tools = { path = "core/tools" }
+
+[workspace.lints.rust]
+# No crate is designated for unsafe code yet.
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+dbg_macro = "deny"
+expect_used = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+todo = "deny"
+unwrap_used = "deny"
+
+# Unoptimized pixel code is too slow to test or run by hand.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.photolith-pixels]
+opt-level = 3

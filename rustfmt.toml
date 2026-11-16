@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Defaults only. The edition is stated so that formatting a single file gives
+# the same result as `cargo fmt`.
+edition = "2024"

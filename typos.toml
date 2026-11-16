@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[files]
+# Workflows and issue templates live in hidden directories.
+ignore-hidden = false
+extend-exclude = [
+  ".git/",
+  "Cargo.lock",
+  "LICENSE",
+  "LICENSES/",
+]
+
+[default]
+locale = "en-us"
