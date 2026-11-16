@@ -13,5 +13,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["png"]
+png = ["dep:png"]
+
 [dependencies]
 photolith-pixels.workspace = true
+png = { workspace = true, optional = true }

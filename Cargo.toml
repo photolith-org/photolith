@@ -41,6 +41,8 @@ photolith-psd-map = { path = "core/psd-map" }
 photolith-render = { path = "core/render" }
 photolith-tools = { path = "core/tools" }
 
+png = "0.18.1"
+
 [workspace.lints.rust]
 # No crate is designated for unsafe code yet.
 unsafe_code = "forbid"
