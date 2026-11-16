@@ -15,3 +15,4 @@ workspace = true
 
 [dependencies]
 photolith-color.workspace = true
+photolith-pixels.workspace = true

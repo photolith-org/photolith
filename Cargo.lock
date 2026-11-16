@@ -105,6 +105,7 @@ name = "photolith-document"
 version = "0.0.0"
 dependencies = [
  "photolith-color",
+ "photolith-pixels",
 ]
 
 [[package]]
