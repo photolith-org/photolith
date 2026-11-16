@@ -192,7 +192,7 @@ mod tests {
     use super::{TILE, TileCoord, TileGrid, WriteError};
     use crate::buffer::PixelBuffer;
     use crate::format::{ColorModel, Depth, PixelFormat};
-    use crate::geometry::{Document, Rect};
+    use crate::geometry::{Canvas, Rect};
 
     const GRAY: PixelFormat = PixelFormat {
         model: ColorModel::Gray,
@@ -205,13 +205,13 @@ mod tests {
         alpha: true,
     };
 
-    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect<Document> {
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect<Canvas> {
         Rect::from_edges(left, top, right, bottom)
     }
 
     /// A buffer whose every byte differs from its neighbors and is never
     /// zero, so that a misplaced or missing byte shows.
-    fn patterned(format: PixelFormat, rect: Rect<Document>) -> PixelBuffer<Document> {
+    fn patterned(format: PixelFormat, rect: Rect<Canvas>) -> PixelBuffer<Canvas> {
         let mut buffer = PixelBuffer::new(format, rect).unwrap();
         for (position, byte) in buffer.bytes_mut().iter_mut().enumerate() {
             *byte = u8::try_from(position % 251).unwrap() + 1;
@@ -219,13 +219,13 @@ mod tests {
         buffer
     }
 
-    fn read(grid: &TileGrid<Document>, rect: Rect<Document>) -> PixelBuffer<Document> {
+    fn read(grid: &TileGrid<Canvas>, rect: Rect<Canvas>) -> PixelBuffer<Canvas> {
         let mut buffer = PixelBuffer::new(grid.format(), rect).unwrap();
         grid.read_into(&mut buffer).unwrap();
         buffer
     }
 
-    fn tiles(rect: Rect<Document>) -> Vec<(i32, i32)> {
+    fn tiles(rect: Rect<Canvas>) -> Vec<(i32, i32)> {
         TileCoord::covering(rect)
             .map(|coord| (coord.x, coord.y))
             .collect()

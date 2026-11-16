@@ -5,6 +5,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::ops::ControlFlow;
 
 use crate::format::PixelFormat;
 use crate::geometry::{Rect, Space};
@@ -58,6 +59,19 @@ impl FormatMismatch {
     }
 }
 
+/// How far a long operation over pixels has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// Pixels finished so far.
+    pub done: u64,
+    /// Pixels to do in all.
+    pub total: u64,
+}
+
+/// What a long operation calls as it advances. Returning
+/// [`ControlFlow::Break`] stops the operation.
+pub type Watch<'a> = dyn FnMut(Progress) -> ControlFlow<()> + 'a;
+
 /// `bytes` zeroed bytes. Sizes reach this from files and from user input, so
 /// a size that cannot be had is an error and never an abort.
 pub(crate) fn zeroed(bytes: u64) -> Result<Vec<u8>, AllocationError> {
@@ -92,6 +106,18 @@ impl<S: Space> PixelBuffer<S> {
             rect,
             bytes,
         })
+    }
+
+    /// The same pixels declared to lie in the space `T`. An explicit
+    /// conversion for the places where two spaces coincide; it moves and
+    /// copies nothing.
+    #[must_use]
+    pub fn retag<T: Space>(self) -> PixelBuffer<T> {
+        PixelBuffer {
+            format: self.format,
+            rect: self.rect.retag(),
+            bytes: self.bytes,
+        }
     }
 
     /// The layout of each pixel.
@@ -129,7 +155,7 @@ impl<S: Space> PixelBuffer<S> {
 mod tests {
     use super::{PixelBuffer, zeroed};
     use crate::format::{ColorModel, Depth, PixelFormat};
-    use crate::geometry::{Document, Rect};
+    use crate::geometry::{Canvas, Rect};
 
     const RGBA: PixelFormat = PixelFormat {
         model: ColorModel::Rgb,
@@ -139,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_new_buffer_is_zeroed_and_sized_by_its_format() {
-        let buffer = PixelBuffer::<Document>::new(RGBA, Rect::from_edges(-5, 2, 1, 5)).unwrap();
+        let buffer = PixelBuffer::<Canvas>::new(RGBA, Rect::from_edges(-5, 2, 1, 5)).unwrap();
         assert_eq!(buffer.row_bytes(), 24);
         assert_eq!(buffer.bytes().len(), 72);
         assert!(buffer.bytes().iter().all(|&byte| byte == 0));
@@ -147,13 +173,13 @@ mod tests {
 
     #[test]
     fn an_empty_rectangle_gives_an_empty_buffer() {
-        let buffer = PixelBuffer::<Document>::new(RGBA, Rect::from_edges(9, 9, 9, 40)).unwrap();
+        let buffer = PixelBuffer::<Canvas>::new(RGBA, Rect::from_edges(9, 9, 9, 40)).unwrap();
         assert!(buffer.bytes().is_empty());
     }
 
     #[test]
     fn a_size_beyond_memory_is_an_error_with_the_size() {
-        let everything = Rect::<Document>::from_edges(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        let everything = Rect::<Canvas>::from_edges(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
         let error = PixelBuffer::new(RGBA, everything).unwrap_err();
         assert_eq!(error.bytes, everything.area().saturating_mul(4));
         assert_eq!(zeroed(u64::MAX).unwrap_err().bytes, u64::MAX);

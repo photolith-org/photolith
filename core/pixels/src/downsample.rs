@@ -147,7 +147,7 @@ mod tests {
     use super::{DownsampleError, downsample_2x};
     use crate::buffer::PixelBuffer;
     use crate::format::{ColorModel, Depth, PixelFormat};
-    use crate::geometry::{Document, Rect};
+    use crate::geometry::{Canvas, Rect};
 
     const GRAY: PixelFormat = PixelFormat {
         model: ColorModel::Gray,
@@ -170,16 +170,16 @@ mod tests {
         alpha: true,
     };
 
-    fn buffer(format: PixelFormat, width: i32, height: i32, bytes: &[u8]) -> PixelBuffer<Document> {
+    fn buffer(format: PixelFormat, width: i32, height: i32, bytes: &[u8]) -> PixelBuffer<Canvas> {
         let mut buffer = PixelBuffer::new(format, Rect::from_edges(0, 0, width, height)).unwrap();
         buffer.bytes_mut().copy_from_slice(bytes);
         buffer
     }
 
-    fn halved(source: &PixelBuffer<Document>) -> Vec<u8> {
+    fn halved(source: &PixelBuffer<Canvas>) -> Vec<u8> {
         let rect = source.rect();
         let half = Rect::from_edges(40, -40, 40 + rect.right() / 2, -40 + rect.bottom() / 2);
-        let mut target = PixelBuffer::<Document>::new(source.format(), half).unwrap();
+        let mut target = PixelBuffer::<Canvas>::new(source.format(), half).unwrap();
         downsample_2x(source, &mut target).unwrap();
         target.bytes().to_vec()
     }

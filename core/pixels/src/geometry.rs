@@ -11,12 +11,12 @@ use std::marker::PhantomData;
 /// A coordinate space. Implemented by marker types that are never constructed.
 pub trait Space: Copy + Eq + Hash + Debug + 'static {}
 
-/// Document pixels: the origin is the top-left corner of the canvas, x grows
-/// to the right and y grows downward.
+/// Document coordinates, in whole pixels of the canvas: the origin is the
+/// canvas's top-left corner, x grows to the right and y grows downward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Document {}
+pub enum Canvas {}
 
-impl Space for Document {}
+impl Space for Canvas {}
 
 /// The position of one pixel in the space `S`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +73,20 @@ impl<S: Space> Rect<S> {
         let right = origin.x.checked_add_unsigned(width)?;
         let bottom = origin.y.checked_add_unsigned(height)?;
         Some(Self::from_edges(origin.x, origin.y, right, bottom))
+    }
+
+    /// The same rectangle declared to lie in the space `T`. An explicit
+    /// conversion for the places where two spaces coincide; it changes no
+    /// coordinate.
+    #[must_use]
+    pub const fn retag<T: Space>(self) -> Rect<T> {
+        Rect {
+            left: self.left,
+            top: self.top,
+            right: self.right,
+            bottom: self.bottom,
+            space: PhantomData,
+        }
     }
 
     /// The first column inside the rectangle.
@@ -168,9 +182,9 @@ impl<S: Space> Rect<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Document, Point, Rect};
+    use super::{Canvas, Point, Rect};
 
-    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect<Document> {
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> Rect<Canvas> {
         Rect::from_edges(left, top, right, bottom)
     }
 
@@ -201,15 +215,15 @@ mod tests {
     #[test]
     fn a_size_that_leaves_the_coordinate_range_is_refused() {
         assert_eq!(
-            Rect::from_size(Point::<Document>::new(-3, 7), 10, 2),
+            Rect::from_size(Point::<Canvas>::new(-3, 7), 10, 2),
             Some(rect(-3, 7, 7, 9))
         );
         assert_eq!(
-            Rect::from_size(Point::<Document>::new(i32::MAX - 1, 0), 2, 1),
+            Rect::from_size(Point::<Canvas>::new(i32::MAX - 1, 0), 2, 1),
             None
         );
         assert_eq!(
-            Rect::from_size(Point::<Document>::new(0, 1), 1, u32::MAX),
+            Rect::from_size(Point::<Canvas>::new(0, 1), 1, u32::MAX),
             None
         );
     }

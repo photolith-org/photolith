@@ -9,10 +9,10 @@ mod format;
 mod geometry;
 mod grid;
 
-pub use buffer::{AllocationError, FormatMismatch, PixelBuffer};
+pub use buffer::{AllocationError, FormatMismatch, PixelBuffer, Progress, Watch};
 pub use downsample::{DownsampleError, downsample_2x};
 pub use format::{ColorModel, Depth, PixelFormat};
-pub use geometry::{Document, Point, Rect, Space};
+pub use geometry::{Canvas, Point, Rect, Space};
 pub use grid::{TileGrid, WriteError};
 
 /// A count of pixels or bytes as a position in memory. Every target the
