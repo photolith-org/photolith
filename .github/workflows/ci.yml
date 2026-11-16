@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The check runs in an image built from tools/ci/Containerfile. The image is
+  # tagged with a hash of its inputs and built only when no image with that
+  # tag exists yet, so an unchanged definition is never rebuilt.
+  image:
+    name: CI image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ref: ${{ steps.ref.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Name the image after its inputs
+        id: ref
+        run: echo "ref=ghcr.io/${{ github.repository }}/ci:${{ hashFiles('tools/ci/Containerfile', 'rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - name: Build and publish the image if it does not exist
+        env:
+          IMAGE: ${{ steps.ref.outputs.ref }}
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          if docker manifest inspect "$IMAGE" > /dev/null 2>&1; then
+            echo "Using the published image $IMAGE"
+            exit 0
+          fi
+          docker build --file tools/ci/Containerfile --tag "$IMAGE" .
+          docker push "$IMAGE"
+
+  check:
+    name: Check
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ${{ needs.image.outputs.ref }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # A pull request from a fork cannot read the secret that holds the list
+      # of banned names, so the names step is left to the run after merging.
+      FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Check
+        if: env.FROM_FORK != 'true'
+        env:
+          PHOTOLITH_BANNED_TERMS: ${{ secrets.PHOTOLITH_BANNED_TERMS }}
+          PHOTOLITH_ALLOWED_IDENTIFIERS: ${{ secrets.PHOTOLITH_ALLOWED_IDENTIFIERS }}
+        run: cargo xtask check
+      - name: Check without the names step
+        if: env.FROM_FORK == 'true'
+        run: |
+          echo "::notice title=Banned-names check::skipped; runs on merge"
+          cargo xtask check --without-names
