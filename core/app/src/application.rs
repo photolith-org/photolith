@@ -20,7 +20,7 @@ use crate::actor::{Flow, Machine, Mailbox};
 use crate::board::Board;
 use crate::catalog::Catalog;
 use crate::command::{
-    COMMANDS, Command, DocumentId, FileToken, JobId, Needs, Position, ZoomChange,
+    COMMANDS, Command, DocumentId, Environment, FileToken, JobId, Needs, Position, ZoomChange,
 };
 use crate::error::Error;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
@@ -119,6 +119,10 @@ struct Open {
 
 struct Job {
     entry: JobEntry,
+    /// The messages behind the entry's texts, to say them again in another
+    /// language: the label, and the stage or the reason for failing.
+    label: Message,
+    said: Option<Message>,
     file: FileToken,
     cancel: Arc<AtomicBool>,
 }
@@ -136,31 +140,38 @@ pub(crate) struct Application {
     mailbox: Mailbox<Input>,
     files: Arc<dyn Files>,
     catalog: Catalog,
+    /// The languages the catalog was chosen for.
+    languages: Vec<String>,
     log: String,
     next_id: u64,
     documents: Vec<Open>,
     active: Option<DocumentId>,
     jobs: Vec<Job>,
-    notices: VecDeque<NoticeEntry>,
+    /// The notices on the board, each with the message behind its text.
+    notices: VecDeque<(NoticeEntry, Message)>,
     /// The size of the last view the user interface reported, for the next
     /// document to fit into.
     viewport: ViewportSize,
 }
 
 impl Application {
-    /// `log` is where the log is written, to tell the user after a defect.
+    /// `languages` are the user's, the most wanted first; `log` is where the
+    /// log is written, to tell the user after a defect.
     pub(crate) fn new(
         wiring: Wiring,
         files: Arc<dyn Files>,
-        catalog: Catalog,
+        languages: Vec<String>,
         log: String,
     ) -> Self {
+        let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
+        let catalog = Catalog::new(&tags);
         let application = Self {
             board: wiring.board,
             pool: wiring.pool,
             mailbox: wiring.mailbox,
             files,
             catalog,
+            languages,
             log,
             next_id: 1,
             documents: Vec::new(),
@@ -259,6 +270,10 @@ impl Application {
                 self.change_view(document, view)
             }
             Command::JobCancel { job } => self.cancel(job),
+            Command::EnvironmentChange { environment } => {
+                self.environment(&environment);
+                Ok(())
+            }
         }
     }
 
@@ -278,17 +293,21 @@ impl Application {
             return;
         }
         let job = JobId(self.new_id());
-        let name = self.files.name(&file);
+        let label = Message::JobOpen {
+            name: self.files.name(&file),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.jobs.push(Job {
             entry: JobEntry {
                 id: job,
                 kind: JobKind::Open,
-                label: self.catalog.text(&Message::JobOpen { name }),
+                label: self.catalog.text(&label),
                 state: JobState::Queued,
                 document: None,
                 cancellable: true,
             },
+            label,
+            said: None,
             file: file.clone(),
             cancel: Arc::clone(&cancel),
         });
@@ -322,6 +341,7 @@ impl Application {
         if job.entry.state.ended() || job.entry.state == JobState::Cancelling {
             return;
         }
+        job.said = Some(message);
         job.entry.state = match progress {
             None => JobState::Preparing { stage },
             Some(progress) => JobState::Running {
@@ -351,7 +371,9 @@ impl Application {
             Ending::Cancelled => JobState::Cancelled,
             Ending::Failed(error) => {
                 log::warn!("opening failed: {error}");
-                let reason = self.catalog.text(&error.message(&self.log));
+                let message = error.message(&self.log);
+                let reason = self.catalog.text(&message);
+                self.jobs[index].said = Some(message);
                 self.notify(&error);
                 JobState::Failed { reason }
             }
@@ -555,14 +577,50 @@ impl Application {
 
     fn notify(&mut self, error: &Error) {
         let id = NoticeId(self.new_id());
-        let text = self.catalog.text(&error.message(&self.log));
-        self.notices.push_back(NoticeEntry { id, text });
+        let message = error.message(&self.log);
+        let text = self.catalog.text(&message);
+        self.notices.push_back((NoticeEntry { id, text }, message));
         while self.notices.len() > NOTICES_KEPT {
             self.notices.pop_front();
         }
-        self.board.publish_notices(NoticesState {
-            notices: self.notices.iter().cloned().collect(),
-        });
+        self.publish_notices();
+    }
+
+    fn publish_notices(&self) {
+        let notices = self
+            .notices
+            .iter()
+            .map(|(entry, _)| entry.clone())
+            .collect();
+        self.board.publish_notices(NoticesState { notices });
+    }
+
+    /// Takes on the user's settings. A change of language says every
+    /// published text again in the new language.
+    fn environment(&mut self, environment: &Environment) {
+        if environment.languages == self.languages {
+            return;
+        }
+        self.languages.clone_from(&environment.languages);
+        let languages: Vec<&str> = self.languages.iter().map(String::as_str).collect();
+        self.catalog = Catalog::new(&languages);
+        for job in &mut self.jobs {
+            job.entry.label = self.catalog.text(&job.label);
+            let said = job.said.as_ref().map(|message| self.catalog.text(message));
+            match (&mut job.entry.state, said) {
+                (JobState::Preparing { stage } | JobState::Running { stage, .. }, Some(said)) => {
+                    *stage = said;
+                }
+                (JobState::Failed { reason }, Some(said)) => *reason = said,
+                _ => {}
+            }
+        }
+        for (entry, message) in &mut self.notices {
+            entry.text = self.catalog.text(message);
+        }
+        self.publish_jobs();
+        self.publish_notices();
+        self.publish_commands();
     }
 
     fn trim_jobs(&mut self) {

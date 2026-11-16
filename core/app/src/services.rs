@@ -22,6 +22,47 @@ pub trait Files: Send + Sync {
     fn name(&self, file: &FileToken) -> String;
 }
 
+/// Where the app keeps a file of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Place {
+    /// Choices the user made: preferences and shortcuts.
+    Config,
+    /// What describes this machine: window sizes, recent files.
+    State,
+    /// What the app keeps for itself: per-document settings, later presets.
+    Data,
+    /// What can be made again at any time.
+    Cache,
+}
+
+/// The app's own files, by place and name. Names are plain file names
+/// without any directory, chosen by the core.
+pub trait Store: Send + Sync {
+    /// The content of the file, or `None` when there is no such file.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a description for the log when the file exists but
+    /// cannot be read.
+    fn read(&self, place: Place, name: &str) -> Result<Option<Vec<u8>>, String>;
+
+    /// Replaces the file as one step: afterwards it holds either the old
+    /// content or the new, never a mix, even if the app stops midway.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a description for the log; the old content is then
+    /// unchanged.
+    fn replace(&self, place: Place, name: &str, content: &[u8]) -> Result<(), String>;
+}
+
+/// Where the log goes. Lines are kept on this machine and hold no image
+/// content.
+pub trait LogSink: Send + Sync {
+    /// Appends one finished line, without its line ending.
+    fn append(&self, line: &str);
+}
+
 /// A clock that only moves forward.
 pub trait Clock: Send + Sync {
     /// The time since some fixed moment, which never goes back.

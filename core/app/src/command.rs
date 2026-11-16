@@ -119,6 +119,54 @@ pub enum Command {
         /// The job to stop.
         job: JobId,
     },
+    /// Tells the core the user's settings changed.
+    #[serde(rename = "environment.change")]
+    EnvironmentChange {
+        /// The settings now.
+        environment: Environment,
+    },
+}
+
+/// Which way text runs in the user's language.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Direction {
+    /// From left to right.
+    #[default]
+    LeftToRight,
+    /// From right to left.
+    RightToLeft,
+}
+
+/// The user's settings that the app follows: language, writing direction,
+/// light or dark, contrast, motion and text size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Environment {
+    /// Language tags such as `de-AT`, the most wanted first.
+    pub languages: Vec<String>,
+    /// Which way text runs.
+    pub direction: Direction,
+    /// Whether the user prefers dark colors.
+    pub dark: bool,
+    /// Whether the user asked for more contrast.
+    pub high_contrast: bool,
+    /// Whether the user asked for less motion.
+    pub reduced_motion: bool,
+    /// How much larger than normal text is shown; 1 is normal.
+    pub text_scale: f64,
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Self {
+            languages: Vec::new(),
+            direction: Direction::LeftToRight,
+            dark: false,
+            high_contrast: false,
+            reduced_motion: false,
+            text_scale: 1.0,
+        }
+    }
 }
 
 /// When a command can be carried out.
@@ -135,7 +183,7 @@ pub(crate) enum Needs {
 /// Every command: its identifier, its name for the user, and when it can be
 /// carried out. Adding a command means adding its entry here and its variant
 /// to [`Command`]; a test fails while the two disagree.
-pub(crate) const COMMANDS: [(&str, Message, Needs); 9] = [
+pub(crate) const COMMANDS: [(&str, Message, Needs); 10] = [
     (
         "document.open",
         Message::CommandDocumentOpen {},
@@ -169,6 +217,11 @@ pub(crate) const COMMANDS: [(&str, Message, Needs); 9] = [
         Message::CommandJobCancel {},
         Needs::CancellableJob,
     ),
+    (
+        "environment.change",
+        Message::CommandEnvironmentChange {},
+        Needs::Nothing,
+    ),
 ];
 
 impl Command {
@@ -186,6 +239,7 @@ impl Command {
             Self::ViewActualSize { .. } => "view.actual-size",
             Self::ViewResize { .. } => "view.resize",
             Self::JobCancel { .. } => "job.cancel",
+            Self::EnvironmentChange { .. } => "environment.change",
         }
     }
 }
@@ -221,6 +275,9 @@ pub(crate) mod tests {
                 height: 600,
             },
             Command::JobCancel { job: JobId(9) },
+            Command::EnvironmentChange {
+                environment: super::Environment::default(),
+            },
         ]
     }
 

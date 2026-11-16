@@ -9,29 +9,13 @@
     reason = "the lint guards code that handles input; a test that panics has simply failed"
 )]
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use photolith_app::memory::MemoryFiles;
 use photolith_app::{
-    App, Change, Command, DocumentId, FileToken, Files, JobState, Position, Setup, Step, Stepper,
-    SystemClock, Topic, ZoomChange,
+    App, Change, Command, DocumentId, Environment, FileToken, JobState, Position, Setup, Step,
+    Stepper, SystemClock, Topic, ZoomChange,
 };
-
-/// Files held in memory, named by their tokens.
-struct Memory(HashMap<String, Vec<u8>>);
-
-impl Files for Memory {
-    fn read(&self, file: &FileToken) -> Result<Vec<u8>, String> {
-        self.0
-            .get(&file.0)
-            .cloned()
-            .ok_or_else(|| format!("no file `{}`", file.0))
-    }
-
-    fn name(&self, file: &FileToken) -> String {
-        file.0.rsplit('/').next().unwrap_or_default().to_owned()
-    }
-}
 
 /// A gray PNG of `width` by `height` pixels.
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -56,20 +40,20 @@ struct Scenario {
 
 impl Scenario {
     fn new() -> Self {
-        let mut files = HashMap::new();
-        files.insert("/pictures/wide.png".to_owned(), png(700, 300));
-        files.insert("/pictures/small.png".to_owned(), png(20, 10));
+        let files = MemoryFiles::default();
+        files.insert("/pictures/wide.png", png(700, 300));
+        files.insert("/pictures/small.png", png(20, 10));
         let mut damaged = png(20, 10);
         damaged.truncate(damaged.len() - 30);
-        files.insert("/pictures/damaged.png".to_owned(), damaged);
-        files.insert("/pictures/notes.txt".to_owned(), b"not an image".to_vec());
+        files.insert("/pictures/damaged.png", damaged);
+        files.insert("/pictures/notes.txt", b"not an image".to_vec());
 
         let changes = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&changes);
         let (app, stepper) = App::stepped(Setup {
-            files: Arc::new(Memory(files)),
+            files: Arc::new(files),
             clock: Arc::new(SystemClock::new()),
-            languages: vec!["en".to_owned()],
+            environment: Environment::default(),
             log: "/logs/photolith.log".to_owned(),
             signal: Arc::new(move |change| seen.lock().unwrap().push(change)),
         });
@@ -349,12 +333,12 @@ fn a_command_for_something_that_does_not_exist_changes_nothing() {
 #[test]
 fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
     let (changes, received) = std::sync::mpsc::channel();
-    let mut files = HashMap::new();
-    files.insert("/pictures/small.png".to_owned(), png(20, 10));
+    let files = MemoryFiles::default();
+    files.insert("/pictures/small.png", png(20, 10));
     let app = App::start(Setup {
-        files: Arc::new(Memory(files)),
+        files: Arc::new(files),
         clock: Arc::new(SystemClock::new()),
-        languages: Vec::new(),
+        environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),
         signal: Arc::new(move |change| {
             // The test may have finished and dropped the receiver.
@@ -437,4 +421,34 @@ fn pans_that_wait_together_move_the_view_once_by_their_sum() {
             .unwrap()
     };
     assert_eq!(left(&after), left(&before) - 30);
+}
+
+#[test]
+fn a_change_of_language_says_the_published_texts_again() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/damaged.png");
+    let versions = |scenario: &Scenario| {
+        let board = scenario.app.board();
+        (board.commands().version, board.notices().version)
+    };
+    let before = versions(&scenario);
+
+    scenario.send(Command::EnvironmentChange {
+        environment: Environment::default(),
+    });
+    scenario.settle();
+    assert_eq!(versions(&scenario), before);
+
+    let german = Environment {
+        languages: vec!["de".to_owned()],
+        ..Environment::default()
+    };
+    scenario.send(Command::EnvironmentChange {
+        environment: german,
+    });
+    scenario.settle();
+    let after = versions(&scenario);
+    assert!(after.0 > before.0 && after.1 > before.1);
+    // Only English exists, so the texts themselves stay English.
+    assert_eq!(scenario.notice_ids(), ["error-damaged"]);
 }

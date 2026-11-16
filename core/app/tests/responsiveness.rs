@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use photolith_app::{
-    App, Change, Command, DocumentId, FileToken, Files, Setup, SystemClock, Topic,
+    App, Change, Command, DocumentId, Environment, FileToken, Files, Setup, SystemClock, Topic,
 };
 
 /// Files whose reading of `slow.png` waits until the test lets it go, so an
@@ -71,7 +71,7 @@ fn panning_goes_on_while_a_file_is_opening() {
             release: Mutex::new(released),
         }),
         clock: Arc::new(SystemClock::new()),
-        languages: Vec::new(),
+        environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),
         signal: Arc::new(move |change| {
             let _ = changes.send(change);

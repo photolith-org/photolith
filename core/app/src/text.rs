@@ -103,6 +103,8 @@ messages! {
     CommandViewResize = "command-view-resize" {}
     /// The name of the command that stops a job.
     CommandJobCancel = "command-job-cancel" {}
+    /// The name of the command that reports the user's settings.
+    CommandEnvironmentChange = "command-environment-change" {}
     /// What a job that opens a file does.
     JobOpen = "job-open" {
         /// The name of the file.

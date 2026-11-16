@@ -10,6 +10,8 @@ mod board;
 mod catalog;
 mod command;
 mod error;
+mod logging;
+pub mod memory;
 mod open;
 mod panics;
 mod pool;
@@ -21,10 +23,13 @@ pub use actor::{Refused, Step};
 pub use app::{App, Setup, Stepper};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
-pub use command::{Command, DocumentId, FileToken, JobId, Position, ZoomChange};
+pub use command::{
+    Command, Direction, DocumentId, Environment, FileToken, JobId, Position, ZoomChange,
+};
 pub use error::Error;
+pub use logging::log_to;
 pub use panics::log_panics;
-pub use services::{Clock, Files, SystemClock};
+pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
 pub use topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,

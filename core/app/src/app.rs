@@ -10,8 +10,8 @@ use std::thread::{self, JoinHandle};
 use crate::actor::{Actor, Mailbox, Refused, Step};
 use crate::application::{Application, Input, Wiring};
 use crate::board::{Board, Signal};
-use crate::catalog::Catalog;
-use crate::command::Command;
+
+use crate::command::{Command, Environment};
 use crate::pool::Pool;
 use crate::services::{Clock, Files};
 
@@ -25,8 +25,9 @@ pub struct Setup {
     pub files: Arc<dyn Files>,
     /// A monotonic clock.
     pub clock: Arc<dyn Clock>,
-    /// The user's languages as tags such as `de-AT`, the most wanted first.
-    pub languages: Vec<String>,
+    /// The user's settings at start; `environment.change` reports later
+    /// changes.
+    pub environment: Environment,
     /// Where the log is written, to tell the user after a failure.
     pub log: String,
     /// Told of every change to the published state.
@@ -57,8 +58,7 @@ fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
     let report = |panic: String| log::error!("a job failed: {panic}");
     let pool = Arc::new(Pool::new(threads, report));
     let board = Arc::new(Board::new(setup.signal));
-    let languages: Vec<&str> = setup.languages.iter().map(String::as_str).collect();
-    let catalog = Catalog::new(&languages);
+
     let shared = Arc::clone(&board);
     let (actor, mailbox) = Actor::new(Arc::clone(&pool), setup.clock, CAPACITY, |mailbox| {
         let wiring = Wiring {
@@ -66,7 +66,7 @@ fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
             pool,
             mailbox,
         };
-        Application::new(wiring, setup.files, catalog, setup.log)
+        Application::new(wiring, setup.files, setup.environment.languages, setup.log)
     });
     let app = App {
         mailbox,

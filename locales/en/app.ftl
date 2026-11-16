@@ -14,6 +14,7 @@ command-view-fit = Fit on Screen
 command-view-actual-size = Actual Size
 command-view-resize = Resize View
 command-job-cancel = Cancel
+command-environment-change = Follow System Settings
 
 ## Work in progress. $name is the name of a file as the system shows it.
 
