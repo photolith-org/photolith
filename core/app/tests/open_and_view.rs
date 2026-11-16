@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use photolith_app::{
     App, Change, Command, DocumentId, FileToken, Files, JobState, Position, Setup, Step, Stepper,
-    Topic, ZoomChange,
+    SystemClock, Topic, ZoomChange,
 };
 
 /// Files held in memory, named by their tokens.
@@ -68,6 +68,7 @@ impl Scenario {
         let seen = Arc::clone(&changes);
         let (app, stepper) = App::stepped(Setup {
             files: Arc::new(Memory(files)),
+            clock: Arc::new(SystemClock::new()),
             languages: vec!["en".to_owned()],
             log: "/logs/photolith.log".to_owned(),
             signal: Arc::new(move |change| seen.lock().unwrap().push(change)),
@@ -352,6 +353,7 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
     files.insert("/pictures/small.png".to_owned(), png(20, 10));
     let app = App::start(Setup {
         files: Arc::new(Memory(files)),
+        clock: Arc::new(SystemClock::new()),
         languages: Vec::new(),
         log: "/logs/photolith.log".to_owned(),
         signal: Arc::new(move |change| {
@@ -391,4 +393,48 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
         }
     }
     drop(app);
+}
+
+#[test]
+fn pans_that_wait_together_move_the_view_once_by_their_sum() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 300,
+        height: 300,
+    });
+    scenario.send(Command::ViewActualSize { document });
+    scenario.settle();
+    let before = scenario.app.board().frame(document).unwrap();
+    scenario.changes.lock().unwrap().clear();
+
+    for _ in 0..10 {
+        scenario.send(Command::ViewPan {
+            document,
+            right: -3.0,
+            down: 0.0,
+        });
+    }
+    scenario.stepper.step();
+    let frames = scenario
+        .changes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|change| **change == Change::Frame(document))
+        .count();
+    assert_eq!(frames, 1);
+    scenario.settle();
+    let after = scenario.app.board().frame(document).unwrap();
+    let left = |frame: &photolith_render::Frame| {
+        frame
+            .tiles
+            .iter()
+            .map(|tile| tile.position.x)
+            .min()
+            .unwrap()
+    };
+    assert_eq!(left(&after), left(&before) - 30);
 }

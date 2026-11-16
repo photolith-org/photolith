@@ -30,14 +30,34 @@ type Report = Box<dyn Fn(String) + Send + Sync + 'static>;
 struct Queues {
     interactive: VecDeque<Task>,
     background: VecDeque<Task>,
+    /// Background tasks running now.
+    background_running: usize,
+    /// How many background tasks may run at once. One worker less than the
+    /// pool has, when it has two or more, so that interactive work never
+    /// waits for a long background task to end.
+    background_limit: usize,
     closed: bool,
 }
 
 impl Queues {
-    fn next(&mut self) -> Option<Task> {
-        self.interactive
-            .pop_front()
-            .or_else(|| self.background.pop_front())
+    /// The most urgent task that may start now, and whether it is
+    /// background work.
+    fn next(&mut self) -> Option<(Task, Urgency)> {
+        if let Some(task) = self.interactive.pop_front() {
+            return Some((task, Urgency::Interactive));
+        }
+        if self.background_running >= self.background_limit {
+            return None;
+        }
+        let task = self.background.pop_front()?;
+        self.background_running += 1;
+        Some((task, Urgency::Background))
+    }
+
+    fn finished(&mut self, urgency: Urgency) {
+        if urgency == Urgency::Background {
+            self.background_running -= 1;
+        }
     }
 }
 
@@ -65,9 +85,9 @@ impl Shared {
     fn work(&self) {
         loop {
             let mut queues = self.queues();
-            let task = loop {
-                if let Some(task) = queues.next() {
-                    break task;
+            let (task, urgency) = loop {
+                if let Some(next) = queues.next() {
+                    break next;
                 }
                 if queues.closed {
                     return;
@@ -79,6 +99,9 @@ impl Shared {
             };
             drop(queues);
             self.run(task);
+            self.queues().finished(urgency);
+            // A background task may wait for the place this one held.
+            self.wake.notify_one();
         }
     }
 }
@@ -97,8 +120,12 @@ impl Pool {
     /// A pool of `threads` workers. `report` is called, on the worker's
     /// thread, with the message of any panic in a task.
     pub(crate) fn new(threads: usize, report: impl Fn(String) + Send + Sync + 'static) -> Self {
+        let queues = Queues {
+            background_limit: threads.saturating_sub(1).max(1),
+            ..Queues::default()
+        };
         let shared = Arc::new(Shared {
-            queues: Mutex::default(),
+            queues: Mutex::new(queues),
             wake: Condvar::new(),
             report: Box::new(report),
         });
@@ -131,8 +158,12 @@ impl Pool {
     /// Runs the most urgent waiting task on the calling thread. Returns
     /// whether there was one.
     pub(crate) fn run_next(&self) -> bool {
-        let task = self.shared.queues().next();
-        task.map(|task| self.shared.run(task)).is_some()
+        let Some((task, urgency)) = self.shared.queues().next() else {
+            return false;
+        };
+        self.shared.run(task);
+        self.shared.queues().finished(urgency);
+        true
     }
 }
 
@@ -214,6 +245,26 @@ mod tests {
         numbers.sort_unstable();
         assert_eq!(numbers, (0..20).collect::<Vec<_>>());
         assert_eq!(reported.recv().unwrap(), "bad save");
+    }
+
+    #[test]
+    fn one_worker_stays_free_for_interactive_work() {
+        let (release, released) = mpsc::channel::<()>();
+        let released = Arc::new(Mutex::new(released));
+        let pool = Pool::new(2, |_| {});
+        // Two long background tasks: only one may run, the other waits.
+        for _ in 0..2 {
+            let released = Arc::clone(&released);
+            pool.submit(Urgency::Background, move || {
+                released.lock().unwrap().recv().unwrap();
+            });
+        }
+        let (results, finished) = mpsc::channel();
+        pool.submit(Urgency::Interactive, move || results.send("tile").unwrap());
+        let waited = finished.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(waited, Ok("tile"));
+        release.send(()).unwrap();
+        release.send(()).unwrap();
     }
 
     #[test]

@@ -11,9 +11,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
 
 use crate::panics::caught;
 use crate::pool::Pool;
+use crate::services::Clock;
 
 /// The state the actor owns and the inputs that change it.
 pub(crate) trait Machine {
@@ -23,6 +25,13 @@ pub(crate) trait Machine {
     /// Changes the state for one input. Must return quickly: anything slow
     /// is started here and done on the pool.
     fn handle(&mut self, input: Self::Input) -> Flow;
+
+    /// A short name for `input`, for the log.
+    fn label(input: &Self::Input) -> &'static str;
+
+    /// Merges `later` into `earlier` when it supersedes it, as a second pan
+    /// adds to the first. Returns `later` when the two must both be handled.
+    fn merge(earlier: &mut Self::Input, later: Self::Input) -> Option<Self::Input>;
 
     /// Called once when [`Machine::handle`] panicked, with the panic's
     /// message. The state may be half changed and is not used again; this
@@ -118,16 +127,26 @@ pub(crate) struct Actor<M: Machine> {
     inbox: Receiver<(Origin, M::Input)>,
     waiting: Arc<AtomicUsize>,
     pool: Arc<Pool>,
+    clock: Arc<dyn Clock>,
+    /// How many inputs took longer than the budget to handle.
+    over_budget: u64,
     stopped: bool,
 }
+
+/// How long handling one input may take: well under the time of one display
+/// refresh, so that one slow handler cannot hold up the inputs behind it
+/// (`ARCHITECTURE.md`, section 13).
+const HANDLER_BUDGET: Duration = Duration::from_millis(1);
 
 impl<M: Machine> Actor<M> {
     /// An actor for the machine that `build` makes and the mailbox that
     /// reaches it. `build` gets a mailbox of its own, through which the
     /// machine's slow work reports back. At most `capacity` inputs from
-    /// outside wait at a time.
+    /// outside wait at a time. `clock` times the handling of each input in
+    /// development builds.
     pub(crate) fn new(
         pool: Arc<Pool>,
+        clock: Arc<dyn Clock>,
         capacity: usize,
         build: impl FnOnce(Mailbox<M::Input>) -> M,
     ) -> (Self, Mailbox<M::Input>) {
@@ -144,16 +163,16 @@ impl<M: Machine> Actor<M> {
             inbox,
             waiting,
             pool,
+            clock,
+            over_budget: 0,
             stopped: false,
         };
         (actor, mailbox)
     }
 
     /// Handles one input. A panic stops the actor for good.
-    fn take(&mut self, (origin, input): (Origin, M::Input)) {
-        if matches!(origin, Origin::Outside) {
-            self.waiting.fetch_sub(1, Ordering::AcqRel);
-        }
+    fn take(&mut self, input: M::Input) {
+        let timed = cfg!(debug_assertions).then(|| (M::label(&input), self.clock.now()));
         let machine = &mut self.machine;
         match caught(|| machine.handle(input)) {
             Ok(Flow::Continue) => {}
@@ -165,6 +184,55 @@ impl<M: Machine> Actor<M> {
                 }
             }
         }
+        if let Some((label, started)) = timed {
+            let spent = self.clock.now().saturating_sub(started);
+            if spent > HANDLER_BUDGET {
+                self.over_budget += 1;
+                log::warn!(
+                    "handling `{label}` took {} µs, over the budget of {} µs",
+                    spent.as_micros(),
+                    HANDLER_BUDGET.as_micros()
+                );
+            }
+        }
+    }
+
+    /// Takes `first` and everything else waiting from the inbox, merges what
+    /// the machine says supersedes what came before, and handles the rest
+    /// in order.
+    fn take_waiting(&mut self, first: (Origin, M::Input)) {
+        let mut batch = vec![first];
+        // Every mailbox may be gone already; what was sent before still
+        // counts, so the actor stops only after handling it.
+        let mut disconnected = false;
+        loop {
+            match self.inbox.try_recv() {
+                Ok(input) => batch.push(input),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        let mut merged: Vec<M::Input> = Vec::with_capacity(batch.len());
+        for (origin, input) in batch {
+            if matches!(origin, Origin::Outside) {
+                self.waiting.fetch_sub(1, Ordering::AcqRel);
+            }
+            let rest = match merged.last_mut() {
+                Some(earlier) => M::merge(earlier, input),
+                None => Some(input),
+            };
+            merged.extend(rest);
+        }
+        for input in merged {
+            if self.stopped {
+                break;
+            }
+            self.take(input);
+        }
+        self.stopped |= disconnected;
     }
 
     /// Handles every input that is waiting, without blocking. When there was
@@ -172,16 +240,17 @@ impl<M: Machine> Actor<M> {
     /// instead, so that a host that only ever calls this still gets the slow
     /// work done, in slices, and inputs always come first.
     pub(crate) fn step(&mut self) -> Step {
+        if self.stopped {
+            return Step::Stopped;
+        }
         let mut worked = false;
-        while !self.stopped {
-            match self.inbox.try_recv() {
-                Ok(input) => {
-                    self.take(input);
-                    worked = true;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => self.stopped = true,
+        match self.inbox.try_recv() {
+            Ok(first) => {
+                self.take_waiting(first);
+                worked = true;
             }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.stopped = true,
         }
         if self.stopped {
             return Step::Stopped;
@@ -197,10 +266,17 @@ impl<M: Machine> Actor<M> {
     pub(crate) fn run(mut self) {
         while !self.stopped {
             match self.inbox.recv() {
-                Ok(input) => self.take(input),
+                Ok(first) => self.take_waiting(first),
                 Err(_) => self.stopped = true,
             }
         }
+    }
+
+    /// How many inputs took longer than the budget to handle. Counted in
+    /// development builds only.
+    #[cfg(test)]
+    pub(crate) const fn over_budget(&self) -> u64 {
+        self.over_budget
     }
 }
 
@@ -210,8 +286,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
+    use std::time::Duration;
+
     use super::{Actor, Flow, Machine, Mailbox, Refused, Step};
     use crate::pool::{Pool, Urgency};
+    use crate::services::Clock;
 
     /// A machine that records its inputs and obeys three of them.
     struct Recorder {
@@ -230,12 +309,45 @@ mod tests {
             }
         }
 
+        fn label(input: &&'static str) -> &'static str {
+            input
+        }
+
+        /// A pan supersedes a pan right before it.
+        fn merge(earlier: &mut &'static str, later: &'static str) -> Option<&'static str> {
+            (*earlier != "pan" || later != "pan").then_some(later)
+        }
+
         fn crashed(&mut self, panic: &str) {
             self.seen.lock().unwrap().push(format!("crashed: {panic}"));
         }
     }
 
     type Seen = Arc<Mutex<Vec<String>>>;
+
+    /// A clock that moves on by a tenth of a millisecond each time it is
+    /// read: every handler is well within its budget.
+    #[derive(Default)]
+    struct Ticking(Mutex<Duration>);
+
+    impl Clock for Ticking {
+        fn now(&self) -> Duration {
+            let mut now = self.0.lock().unwrap();
+            *now += Duration::from_micros(100);
+            *now
+        }
+    }
+
+    /// A clock that jumps two milliseconds every time it is read.
+    struct Jumping(Mutex<Duration>);
+
+    impl Clock for Jumping {
+        fn now(&self) -> Duration {
+            let mut now = self.0.lock().unwrap();
+            *now += Duration::from_millis(2);
+            *now
+        }
+    }
 
     fn recorder(
         threads: usize,
@@ -246,7 +358,12 @@ mod tests {
         let machine = Recorder {
             seen: Arc::clone(&seen),
         };
-        let (actor, mailbox) = Actor::new(Arc::clone(&pool), capacity, |_| machine);
+        let (actor, mailbox) = Actor::new(
+            Arc::clone(&pool),
+            Arc::new(Ticking::default()),
+            capacity,
+            |_| machine,
+        );
         (actor, mailbox, seen, pool)
     }
 
@@ -279,6 +396,39 @@ mod tests {
         actor.step();
         assert_eq!(seen(&record), ["pan 1", "pan 2", "tile ready"]);
         assert_eq!(mailbox.clone().offer("pan 4"), Ok(()));
+    }
+
+    #[test]
+    fn a_pan_that_waits_behind_a_pan_is_merged_into_it() {
+        let (mut actor, mailbox, record, _pool) = recorder(0, 8);
+        for input in ["pan", "pan", "pan", "zoom", "pan", "pan"] {
+            mailbox.offer(input).unwrap();
+        }
+        actor.step();
+        assert_eq!(seen(&record), ["pan", "zoom", "pan"]);
+        // The merged inputs no longer count against the capacity.
+        for _ in 0..8 {
+            mailbox.offer("zoom").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_handler_over_its_budget_is_counted_in_development_builds() {
+        let seen = Seen::default();
+        let machine = Recorder {
+            seen: Arc::clone(&seen),
+        };
+        let pool = Arc::new(Pool::new(0, |_| {}));
+        let clock = Arc::new(Jumping(Mutex::new(Duration::ZERO)));
+        let (mut actor, mailbox) = Actor::new(pool, clock, 8, |_| machine);
+        mailbox.offer("zoom").unwrap();
+        actor.step();
+        assert_eq!(actor.over_budget(), u64::from(cfg!(debug_assertions)));
+
+        let (mut quick, mailbox, _, _) = recorder(0, 8);
+        mailbox.offer("zoom").unwrap();
+        quick.step();
+        assert_eq!(quick.over_budget(), 0);
     }
 
     #[test]

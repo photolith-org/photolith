@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use photolith_document::Document;
 use photolith_render::{
@@ -102,6 +102,9 @@ struct Screen {
 
 /// One open document and its tab.
 struct Open {
+    /// The grid now shown, read by queued tile tasks so that they skip
+    /// their work once it is no longer wanted.
+    shown: Arc<AtomicU64>,
     id: DocumentId,
     file: FileToken,
     name: String,
@@ -393,6 +396,7 @@ impl Application {
             asked: Vec::new(),
         };
         self.documents.push(Open {
+            shown: Arc::new(AtomicU64::new(screen.id.0)),
             id,
             name: self.files.name(&file),
             file,
@@ -478,6 +482,7 @@ impl Application {
             if !replaced.made.is_empty() {
                 open.stale = Some(replaced);
             }
+            open.shown.store(new_grid.0, Ordering::Relaxed);
             used_id = true;
         }
         let visible = open.view.visible();
@@ -492,7 +497,12 @@ impl Application {
             let pyramid = Arc::clone(&open.pyramid);
             let mailbox = self.mailbox.clone();
             let grid = open.screen.id;
+            let shown = Arc::clone(&open.shown);
             self.pool.submit(Urgency::Interactive, move || {
+                // A newer zoom has made this tile useless.
+                if shown.load(Ordering::Relaxed) != grid.0 {
+                    return;
+                }
                 let tile = produce(&*pyramid, &shape, coord, CHECKER);
                 mailbox.deliver(Input::TileMade {
                     document,
@@ -678,6 +688,75 @@ impl Machine for Application {
             Input::Stop => return Flow::Stop,
         }
         Flow::Continue
+    }
+
+    fn label(input: &Input) -> &'static str {
+        match input {
+            Input::Command(command) => command.id(),
+            Input::JobAdvanced { .. } => "job advanced",
+            Input::Opened { .. } => "opened",
+            Input::TileMade { .. } => "tile made",
+            Input::Stop => "stop",
+        }
+    }
+
+    /// Pans of one view add up, a later size of one view replaces an
+    /// earlier one, and pinch steps about one point multiply. Nothing else
+    /// is merged: every other input means something on its own.
+    fn merge(earlier: &mut Input, later: Input) -> Option<Input> {
+        let (Input::Command(first), Input::Command(second)) = (&mut *earlier, &later) else {
+            return Some(later);
+        };
+        match (first, second) {
+            (
+                Command::ViewPan {
+                    document,
+                    right,
+                    down,
+                },
+                Command::ViewPan {
+                    document: same,
+                    right: more_right,
+                    down: more_down,
+                },
+            ) if document == same => {
+                *right += more_right;
+                *down += more_down;
+                None
+            }
+            (
+                Command::ViewResize {
+                    document,
+                    width,
+                    height,
+                },
+                Command::ViewResize {
+                    document: same,
+                    width: new_width,
+                    height: new_height,
+                },
+            ) if document == same => {
+                *width = *new_width;
+                *height = *new_height;
+                None
+            }
+            (
+                Command::ViewZoom {
+                    document,
+                    change: ZoomChange::Scale { factor },
+                    anchor,
+                },
+                Command::ViewZoom {
+                    document: same,
+                    change: ZoomChange::Scale { factor: more },
+                    anchor: same_anchor,
+                },
+            ) if document == same && anchor == same_anchor => {
+                *factor *= more;
+                None
+            }
+            _ => Some(later),
+        }
     }
 
     fn crashed(&mut self, panic: &str) {

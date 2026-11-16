@@ -24,7 +24,7 @@ pub use catalog::Catalog;
 pub use command::{Command, DocumentId, FileToken, JobId, Position, ZoomChange};
 pub use error::Error;
 pub use panics::log_panics;
-pub use services::Files;
+pub use services::{Clock, Files, SystemClock};
 pub use text::{Bytes, Message, Text};
 pub use topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,

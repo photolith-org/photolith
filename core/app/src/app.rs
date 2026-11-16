@@ -13,7 +13,7 @@ use crate::board::{Board, Signal};
 use crate::catalog::Catalog;
 use crate::command::Command;
 use crate::pool::Pool;
-use crate::services::Files;
+use crate::services::{Clock, Files};
 
 /// How many commands may wait for the core before more are refused. Chosen
 /// to absorb a burst of input events; nothing depends on the exact value.
@@ -23,6 +23,8 @@ const CAPACITY: usize = 256;
 pub struct Setup {
     /// Access to the files the user chooses.
     pub files: Arc<dyn Files>,
+    /// A monotonic clock.
+    pub clock: Arc<dyn Clock>,
     /// The user's languages as tags such as `de-AT`, the most wanted first.
     pub languages: Vec<String>,
     /// Where the log is written, to tell the user after a failure.
@@ -58,7 +60,7 @@ fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
     let languages: Vec<&str> = setup.languages.iter().map(String::as_str).collect();
     let catalog = Catalog::new(&languages);
     let shared = Arc::clone(&board);
-    let (actor, mailbox) = Actor::new(Arc::clone(&pool), CAPACITY, |mailbox| {
+    let (actor, mailbox) = Actor::new(Arc::clone(&pool), setup.clock, CAPACITY, |mailbox| {
         let wiring = Wiring {
             board: shared,
             pool,
@@ -75,12 +77,13 @@ fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
 }
 
 impl App {
-    /// Starts the core on threads of its own: one for the actor and the
-    /// rest, at least one, for the workers.
+    /// Starts the core on threads of its own: one for the actor and one
+    /// fewer than the processor has for the workers, but at least two, so
+    /// that one worker is always free for interactive work.
     #[must_use]
     pub fn start(setup: Setup) -> Self {
         let cores = thread::available_parallelism().map_or(2, NonZeroUsize::get);
-        let (mut app, actor) = build(setup, cores.saturating_sub(1).max(1));
+        let (mut app, actor) = build(setup, cores.saturating_sub(1).max(2));
         app.actor = Some(thread::spawn(move || actor.run()));
         app
     }
