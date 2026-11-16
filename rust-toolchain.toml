@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The version is the one in the Rust extension of the Flatpak SDK that release
+# builds use (freedesktop SDK 26.08, under the GNOME 51 runtime). Raise it only
+# when that extension does.
+[toolchain]
+channel = "1.98.0"
+profile = "minimal"
+components = ["clippy", "rust-analyzer", "rust-src", "rustfmt"]
+# Host target plus the three the core is compile-checked for.
+targets = [
+  "aarch64-linux-android",
+  "wasm32-unknown-unknown",
+  "x86_64-pc-windows-msvc",
+]
