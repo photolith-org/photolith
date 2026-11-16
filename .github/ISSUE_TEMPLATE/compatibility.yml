@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: File compatibility
+description: A document opens wrongly here, or a document saved here is wrong elsewhere
+labels: [compatibility]
+body:
+  - type: dropdown
+    id: direction
+    attributes:
+      label: What goes wrong
+      options:
+        - The file does not open
+        - The file opens but looks different from what it should
+        - Layers or other content are missing or marked unsupported
+        - A file saved by Photolith is wrong or does not open in another program
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: The difference
+      description: What you see and what the file should look like. Screenshots of both help.
+    validations:
+      required: true
+  - type: input
+    id: written-by
+    attributes:
+      label: Program that wrote the file
+      description: Name and version of the program that last saved it.
+    validations:
+      required: true
+  - type: textarea
+    id: contents
+    attributes:
+      label: What the file contains
+      description: >-
+        As far as you know: color mode and bit depth, and the kinds of layers
+        and effects it uses.
+  - type: input
+    id: version
+    attributes:
+      label: Photolith version
+      description: The version in the About window, or the commit you built.
+    validations:
+      required: true
+  - type: textarea
+    id: sample-file
+    attributes:
+      label: Sample file
+      description: >-
+        Attach the file, as small as still shows the problem, or describe how
+        to make one. Do not attach a file with private or confidential content.
+  - type: dropdown
+    id: sample-file-license
+    attributes:
+      label: License of the sample file
+      description: A file can only be kept as a test file when its origin and license are certain.
+      options:
+        - No file attached
+        - I made it from my own content; the project may keep it as a test file under CC0-1.0
+        - I made it from my own content; use it for this issue only
+        - Someone else made it (say who, and under which license, above)
+    validations:
+      required: true

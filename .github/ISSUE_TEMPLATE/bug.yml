@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including the exact text of any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Choose ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Photolith version
+      description: The version in the About window, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Operating system and version; on Linux also the desktop and whether you use the Flatpak.
+    validations:
+      required: true
+  - type: textarea
+    id: sample-file
+    attributes:
+      label: Sample file
+      description: >-
+        If the problem needs a particular file, attach it here, or describe how
+        to make one. Do not attach a file with private or confidential content.
+  - type: dropdown
+    id: sample-file-license
+    attributes:
+      label: License of the sample file
+      description: A file can only be kept as a test file when its origin and license are certain.
+      options:
+        - No file attached
+        - I made it from my own content; the project may keep it as a test file under CC0-1.0
+        - I made it from my own content; use it for this issue only
+        - Someone else made it (say who, and under which license, above)
+    validations:
+      required: true
