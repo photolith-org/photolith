@@ -2,6 +2,10 @@
 
 Photolith is in early development. This file says how to set up a machine, how to check a change, and what a contribution has to respect. The coding standards themselves are in [CLAUDE.md](CLAUDE.md); they apply to everyone, with or without a coding agent.
 
+## Security problems
+
+Report a security problem in private, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
+
 ## Set up a machine
 
 1. Install [rustup](https://rustup.rs/). It reads `rust-toolchain.toml` and installs the pinned Rust version, its components and the extra targets by itself. If rustup comes from Homebrew, add `$(brew --prefix rustup)/bin` to your `PATH`; Homebrew does not do that for you.
