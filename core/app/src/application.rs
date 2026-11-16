@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use photolith_document::Document;
 use photolith_render::{
@@ -17,6 +17,7 @@ use photolith_render::{
 };
 
 use crate::actor::{Flow, Machine, Mailbox};
+use crate::app::Setup;
 use crate::board::Board;
 use crate::catalog::Catalog;
 use crate::command::{
@@ -25,7 +26,9 @@ use crate::command::{
 use crate::error::Error;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
-use crate::services::Files;
+use crate::preferences::{PreferenceValue, Preferences};
+use crate::services::{Files, Store};
+use crate::settings::{self, Found, PREFERENCES_FILE};
 use crate::text::Message;
 use crate::topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
@@ -69,8 +72,19 @@ pub(crate) enum Input {
         coord: ScreenTileCoord,
         tile: Result<ScreenTile, RenderError>,
     },
+    /// Preferences could not be written.
+    NotSaved { detail: String },
     /// The app is closing.
     Stop,
+}
+
+/// Keeps the writes of one file in order.
+#[derive(Default)]
+struct Saves {
+    /// The number of the latest save asked for.
+    latest: AtomicU64,
+    /// Held while a save writes.
+    writing: Mutex<()>,
 }
 
 /// Why a command could not be carried out. These are mistakes of the
@@ -80,6 +94,7 @@ enum Rejected {
     UnknownDocument(DocumentId),
     UnknownJob(JobId),
     NotANumber(&'static str),
+    Preference(String),
 }
 
 impl fmt::Display for Rejected {
@@ -88,6 +103,9 @@ impl fmt::Display for Rejected {
             Self::UnknownDocument(document) => write!(f, "there is no document {}", document.0),
             Self::UnknownJob(job) => write!(f, "there is no job {}", job.0),
             Self::NotANumber(field) => write!(f, "`{field}` must be a finite number above zero"),
+            Self::Preference(key) => {
+                write!(f, "`{key}` is no preference, or the value does not suit it")
+            }
         }
     }
 }
@@ -139,6 +157,12 @@ pub(crate) struct Application {
     pool: Arc<Pool>,
     mailbox: Mailbox<Input>,
     files: Arc<dyn Files>,
+    store: Arc<dyn Store>,
+    preferences: Preferences,
+    /// Whether the preferences file may be written: not when a newer build
+    /// wrote it or it could not be read.
+    preferences_writable: bool,
+    saves: Arc<Saves>,
     catalog: Catalog,
     /// The languages the catalog was chosen for.
     languages: Vec<String>,
@@ -155,24 +179,25 @@ pub(crate) struct Application {
 }
 
 impl Application {
-    /// `languages` are the user's, the most wanted first; `log` is where the
-    /// log is written, to tell the user after a defect.
-    pub(crate) fn new(
-        wiring: Wiring,
-        files: Arc<dyn Files>,
-        languages: Vec<String>,
-        log: String,
-    ) -> Self {
+    /// Reads the preferences from the store on the calling thread: a small
+    /// file, read once, before anything else happens.
+    pub(crate) fn new(wiring: Wiring, setup: Setup) -> Self {
+        let languages = setup.environment.languages;
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let catalog = Catalog::new(&tags);
-        let application = Self {
+        let (table, found) = settings::load(&*setup.store, &PREFERENCES_FILE);
+        let mut application = Self {
             board: wiring.board,
             pool: wiring.pool,
             mailbox: wiring.mailbox,
-            files,
+            files: setup.files,
+            store: setup.store,
+            preferences: Preferences::from_table(table),
+            preferences_writable: found.writable(),
+            saves: Arc::default(),
             catalog,
             languages,
-            log,
+            log: setup.log,
             next_id: 1,
             documents: Vec::new(),
             active: None,
@@ -184,7 +209,53 @@ impl Application {
             },
         };
         application.publish_commands();
+        application.publish_preferences();
+        if let Found::Damaged { kept } = found {
+            application.notify(&Error::SettingsDamaged { kept });
+        }
         application
+    }
+
+    fn set_preference(&mut self, key: &str, value: PreferenceValue) -> Result<(), Rejected> {
+        let changed = self
+            .preferences
+            .set(key, value)
+            .map_err(|_| Rejected::Preference(key.to_owned()))?;
+        if changed {
+            self.publish_preferences();
+            if self.preferences_writable {
+                self.save_preferences();
+            }
+        }
+        Ok(())
+    }
+
+    fn publish_preferences(&self) {
+        self.board
+            .publish_preferences(self.preferences.state(&self.catalog));
+    }
+
+    /// Writes the preferences on a worker. Saves end in the order they were
+    /// asked for: a save that a newer one has overtaken writes nothing.
+    fn save_preferences(&self) {
+        let text = settings::render(&PREFERENCES_FILE, self.preferences.table());
+        let saves = Arc::clone(&self.saves);
+        let ticket = saves.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        let store = Arc::clone(&self.store);
+        let mailbox = self.mailbox.clone();
+        self.pool.submit(Urgency::Background, move || {
+            let _writing = saves.writing.lock().unwrap_or_else(PoisonError::into_inner);
+            if saves.latest.load(Ordering::Acquire) != ticket {
+                return;
+            }
+            if let Err(detail) = store.replace(
+                PREFERENCES_FILE.place,
+                PREFERENCES_FILE.name,
+                text.as_bytes(),
+            ) {
+                mailbox.deliver(Input::NotSaved { detail });
+            }
+        });
     }
 
     fn new_id(&mut self) -> u64 {
@@ -270,6 +341,7 @@ impl Application {
                 self.change_view(document, view)
             }
             Command::JobCancel { job } => self.cancel(job),
+            Command::PreferenceSet { key, value } => self.set_preference(&key, value),
             Command::EnvironmentChange { environment } => {
                 self.environment(&environment);
                 Ok(())
@@ -621,6 +693,7 @@ impl Application {
         self.publish_jobs();
         self.publish_notices();
         self.publish_commands();
+        self.publish_preferences();
     }
 
     fn trim_jobs(&mut self) {
@@ -743,6 +816,10 @@ impl Machine for Application {
                 coord,
                 tile,
             } => self.tile_made(document, grid, coord, tile),
+            Input::NotSaved { detail } => {
+                log::warn!("the preferences could not be saved: {detail}");
+                self.notify(&Error::NotSaved { detail });
+            }
             Input::Stop => return Flow::Stop,
         }
         Flow::Continue
@@ -754,6 +831,7 @@ impl Machine for Application {
             Input::JobAdvanced { .. } => "job advanced",
             Input::Opened { .. } => "opened",
             Input::TileMade { .. } => "tile made",
+            Input::NotSaved { .. } => "not saved",
             Input::Stop => "stop",
         }
     }

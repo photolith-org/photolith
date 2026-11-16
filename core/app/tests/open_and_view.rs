@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use photolith_app::memory::MemoryFiles;
+use photolith_app::memory::{MemoryFiles, MemoryStore};
 use photolith_app::{
     App, Change, Command, DocumentId, Environment, FileToken, JobState, Position, Setup, Step,
     Stepper, SystemClock, Topic, ZoomChange,
@@ -52,6 +52,7 @@ impl Scenario {
         let seen = Arc::clone(&changes);
         let (app, stepper) = App::stepped(Setup {
             files: Arc::new(files),
+            store: Arc::new(MemoryStore::default()),
             clock: Arc::new(SystemClock::new()),
             environment: Environment::default(),
             log: "/logs/photolith.log".to_owned(),
@@ -337,6 +338,7 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
     files.insert("/pictures/small.png", png(20, 10));
     let app = App::start(Setup {
         files: Arc::new(files),
+        store: Arc::new(MemoryStore::default()),
         clock: Arc::new(SystemClock::new()),
         environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),

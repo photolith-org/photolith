@@ -21,6 +21,7 @@ photolith-psd-map.workspace = true
 photolith-render.workspace = true
 photolith-tools.workspace = true
 serde.workspace = true
+toml.workspace = true
 fluent-bundle.workspace = true
 log.workspace = true
 unic-langid.workspace = true

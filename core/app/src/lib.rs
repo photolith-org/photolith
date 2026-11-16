@@ -15,7 +15,9 @@ pub mod memory;
 mod open;
 mod panics;
 mod pool;
+mod preferences;
 mod services;
+mod settings;
 mod text;
 mod topics;
 
@@ -29,9 +31,11 @@ pub use command::{
 pub use error::Error;
 pub use logging::log_to;
 pub use panics::log_panics;
+pub use preferences::PreferenceValue;
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
 pub use topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
-    JobsState, NoticeEntry, NoticeId, NoticesState, Topic, ViewEntry, ViewState,
+    JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry, PreferenceRange,
+    PreferencesState, Topic, ViewEntry, ViewState,
 };

@@ -1,0 +1,296 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The preferences: one table defines each, and only values that differ
+//! from the default are stored.
+
+use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
+
+use crate::catalog::Catalog;
+use crate::text::Message;
+use crate::topics::{PreferenceEntry, PreferenceRange, PreferencesState};
+
+/// A value of a preference, as a command carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PreferenceValue {
+    /// A whole number.
+    Number(i64),
+    /// One of a fixed set of words.
+    Choice(String),
+}
+
+/// What values a preference takes, and its default.
+pub(crate) enum Kind {
+    /// One of `choices`.
+    Choice {
+        choices: &'static [&'static str],
+        default: &'static str,
+    },
+    /// A whole number from `min` to `max`.
+    Number { min: i64, max: i64, default: i64 },
+}
+
+/// One preference.
+pub(crate) struct Preference {
+    /// Its key in the file: the area, a dot, then the name in the area.
+    pub(crate) key: &'static str,
+    pub(crate) kind: Kind,
+    pub(crate) label: Message,
+    pub(crate) description: Message,
+}
+
+/// Every preference. Adding one means adding its entry; the preferences
+/// window and the export are made from this table.
+pub(crate) const PREFERENCES: [Preference; 2] = [
+    Preference {
+        key: "appearance.theme",
+        kind: Kind::Choice {
+            choices: &["system"],
+            default: "system",
+        },
+        label: Message::PreferenceTheme {},
+        description: Message::PreferenceThemeAbout {},
+    },
+    Preference {
+        key: "memory.limit",
+        kind: Kind::Number {
+            min: 10,
+            max: 90,
+            default: 75,
+        },
+        label: Message::PreferenceMemoryLimit {},
+        description: Message::PreferenceMemoryLimitAbout {},
+    },
+];
+
+/// Why a preference could not be set.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    UnknownKey,
+    OutOfRange,
+}
+
+fn find(key: &str) -> Option<&'static Preference> {
+    PREFERENCES.iter().find(|preference| preference.key == key)
+}
+
+/// The area and the name of `key`.
+fn split(key: &str) -> (&str, &str) {
+    key.split_once('.').unwrap_or(("", key))
+}
+
+impl Preference {
+    fn default(&self) -> PreferenceValue {
+        match self.kind {
+            Kind::Choice { default, .. } => PreferenceValue::Choice(default.to_owned()),
+            Kind::Number { default, .. } => PreferenceValue::Number(default),
+        }
+    }
+
+    fn accepts(&self, value: &PreferenceValue) -> bool {
+        match (&self.kind, value) {
+            (Kind::Choice { choices, .. }, PreferenceValue::Choice(choice)) => {
+                choices.contains(&choice.as_str())
+            }
+            (Kind::Number { min, max, .. }, PreferenceValue::Number(number)) => {
+                (min..=max).contains(&number)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn from_toml(value: &Value) -> Option<PreferenceValue> {
+    match value {
+        Value::Integer(number) => Some(PreferenceValue::Number(*number)),
+        Value::String(choice) => Some(PreferenceValue::Choice(choice.clone())),
+        _ => None,
+    }
+}
+
+fn to_toml(value: PreferenceValue) -> Value {
+    match value {
+        PreferenceValue::Number(number) => Value::Integer(number),
+        PreferenceValue::Choice(choice) => Value::String(choice),
+    }
+}
+
+/// The user's preferences, together with every key of the file that this
+/// build does not know.
+#[derive(Debug, Default)]
+pub(crate) struct Preferences {
+    table: Table,
+}
+
+impl Preferences {
+    pub(crate) const fn from_table(table: Table) -> Self {
+        Self { table }
+    }
+
+    /// Everything to write back, unknown keys included.
+    pub(crate) const fn table(&self) -> &Table {
+        &self.table
+    }
+
+    /// The value of `key`: the stored one when it is valid, else the
+    /// default. `None` for a key no preference has.
+    pub(crate) fn value(&self, key: &str) -> Option<PreferenceValue> {
+        let preference = find(key)?;
+        let (area, name) = split(key);
+        let stored = self
+            .table
+            .get(area)
+            .and_then(Value::as_table)
+            .and_then(|area| area.get(name));
+        let valid = stored
+            .and_then(from_toml)
+            .filter(|value| preference.accepts(value));
+        Some(valid.unwrap_or_else(|| preference.default()))
+    }
+
+    /// Every preference with its value, in the words of `catalog`.
+    pub(crate) fn state(&self, catalog: &Catalog) -> PreferencesState {
+        let preferences = PREFERENCES
+            .iter()
+            .map(|preference| PreferenceEntry {
+                key: preference.key.to_owned(),
+                label: catalog.text(&preference.label),
+                description: catalog.text(&preference.description),
+                range: match preference.kind {
+                    Kind::Choice { choices, .. } => PreferenceRange::Choice {
+                        choices: choices.iter().map(|choice| (*choice).to_owned()).collect(),
+                    },
+                    Kind::Number { min, max, .. } => PreferenceRange::Number { min, max },
+                },
+                value: self
+                    .value(preference.key)
+                    .unwrap_or_else(|| preference.default()),
+            })
+            .collect();
+        PreferencesState { preferences }
+    }
+
+    /// Sets `key` to `value`. Returns whether anything changed.
+    pub(crate) fn set(&mut self, key: &str, value: PreferenceValue) -> Result<bool, Refusal> {
+        let preference = find(key).ok_or(Refusal::UnknownKey)?;
+        if !preference.accepts(&value) {
+            return Err(Refusal::OutOfRange);
+        }
+        if self.value(key).as_ref() == Some(&value) {
+            return Ok(false);
+        }
+        let (area, name) = split(key);
+        if value == preference.default() {
+            if let Some(Value::Table(entries)) = self.table.get_mut(area) {
+                entries.remove(name);
+                if entries.is_empty() {
+                    self.table.remove(area);
+                }
+            }
+        } else {
+            let entries = self
+                .table
+                .entry(area)
+                .or_insert_with(|| Value::Table(Table::new()));
+            if !entries.is_table() {
+                *entries = Value::Table(Table::new());
+            }
+            if let Value::Table(entries) = entries {
+                entries.insert(name.to_owned(), to_toml(value));
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PREFERENCES, PreferenceValue, Preferences, Refusal};
+    use crate::settings::{PREFERENCES_FILE, render};
+
+    fn number(value: i64) -> PreferenceValue {
+        PreferenceValue::Number(value)
+    }
+
+    #[test]
+    fn every_key_is_an_area_and_a_name_and_every_default_is_accepted() {
+        for preference in &PREFERENCES {
+            let (area, name) = preference.key.split_once('.').unwrap();
+            assert!(
+                !area.is_empty() && !name.is_empty() && !name.contains('.'),
+                "{}",
+                preference.key
+            );
+            assert!(
+                preference.accepts(&preference.default()),
+                "{}",
+                preference.key
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_stored_means_the_default() {
+        let preferences = Preferences::default();
+        assert_eq!(preferences.value("memory.limit"), Some(number(75)));
+        assert_eq!(
+            preferences.value("appearance.theme"),
+            Some(PreferenceValue::Choice("system".to_owned()))
+        );
+        assert_eq!(preferences.value("memory.nothing"), None);
+    }
+
+    #[test]
+    fn only_a_value_other_than_the_default_is_written() {
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.set("memory.limit", number(60)), Ok(true));
+        assert_eq!(
+            render(&PREFERENCES_FILE, preferences.table()),
+            "version = 1\n\n[memory]\nlimit = 60\n"
+        );
+        assert_eq!(preferences.set("memory.limit", number(60)), Ok(false));
+        assert_eq!(preferences.set("memory.limit", number(75)), Ok(true));
+        assert_eq!(
+            render(&PREFERENCES_FILE, preferences.table()),
+            "version = 1\n"
+        );
+    }
+
+    #[test]
+    fn a_value_out_of_range_or_for_no_preference_is_refused() {
+        let mut preferences = Preferences::default();
+        assert_eq!(
+            preferences.set("memory.limit", number(95)),
+            Err(Refusal::OutOfRange)
+        );
+        assert_eq!(
+            preferences.set("memory.limit", PreferenceValue::Choice("high".to_owned())),
+            Err(Refusal::OutOfRange)
+        );
+        assert_eq!(
+            preferences.set(
+                "appearance.theme",
+                PreferenceValue::Choice("neon".to_owned())
+            ),
+            Err(Refusal::OutOfRange)
+        );
+        assert_eq!(
+            preferences.set("memory.speed", number(1)),
+            Err(Refusal::UnknownKey)
+        );
+    }
+
+    #[test]
+    fn a_stored_value_that_is_not_valid_reads_as_the_default_and_is_kept() {
+        let table = toml::from_str("[memory]\nlimit = 500\nfuture = true\n").unwrap();
+        let mut preferences = Preferences::from_table(table);
+        assert_eq!(preferences.value("memory.limit"), Some(number(75)));
+        preferences.set("memory.limit", number(20)).unwrap();
+        assert_eq!(
+            render(&PREFERENCES_FILE, preferences.table()),
+            "version = 1\n\n[memory]\nfuture = true\nlimit = 20\n"
+        );
+    }
+}

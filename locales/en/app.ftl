@@ -15,6 +15,14 @@ command-view-actual-size = Actual Size
 command-view-resize = Resize View
 command-job-cancel = Cancel
 command-environment-change = Follow System Settings
+command-preference-set = Change Preference
+
+## Preferences: a name, and a sentence saying what it does.
+
+preference-theme = Theme
+preference-theme-about = How { -app-name } looks. “System” follows the look of your desktop.
+preference-memory-limit = Memory limit
+preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 
 ## Work in progress. $name is the name of a file as the system shows it.
 
@@ -45,5 +53,8 @@ error-unreadable = “{ $name }” could not be read. Check that the file still 
 error-too-large = “{ $name }” needs { $needed } of memory and { $limit } is available to { -app-name }. Close other documents and try again.
 # $needed is a size of memory.
 error-out-of-memory = The system could not provide { $needed } of memory. Close other documents or applications and try again.
+# $kept is the name of a file.
+error-settings-damaged = Your preferences could not be read and were reset. The old file was kept as “{ $kept }”.
+error-not-saved = Your preferences could not be saved. They apply until { -app-name } is closed.
 # $log is the location of a file.
 error-defect = { -app-name } ran into a problem it did not expect. The details are in the log at { $log }.

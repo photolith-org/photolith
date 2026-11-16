@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use photolith_app::memory::MemoryStore;
 use photolith_app::{
     App, Change, Command, DocumentId, Environment, FileToken, Files, Setup, SystemClock, Topic,
 };
@@ -70,6 +71,7 @@ fn panning_goes_on_while_a_file_is_opening() {
             image: png(900, 900),
             release: Mutex::new(released),
         }),
+        store: Arc::new(MemoryStore::default()),
         clock: Arc::new(SystemClock::new()),
         environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),

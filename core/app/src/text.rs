@@ -103,6 +103,23 @@ messages! {
     CommandViewResize = "command-view-resize" {}
     /// The name of the command that stops a job.
     CommandJobCancel = "command-job-cancel" {}
+    /// The name of the command that changes a preference.
+    CommandPreferenceSet = "command-preference-set" {}
+    /// The name of the preference for the look of the app.
+    PreferenceTheme = "preference-theme" {}
+    /// What the preference for the look of the app does.
+    PreferenceThemeAbout = "preference-theme-about" {}
+    /// The name of the preference for the memory limit.
+    PreferenceMemoryLimit = "preference-memory-limit" {}
+    /// What the preference for the memory limit does.
+    PreferenceMemoryLimitAbout = "preference-memory-limit-about" {}
+    /// The preferences could not be understood and were reset.
+    SettingsDamaged = "error-settings-damaged" {
+        /// The name under which the old file was kept.
+        kept: String,
+    }
+    /// The preferences could not be written.
+    NotSaved = "error-not-saved" {}
     /// The name of the command that reports the user's settings.
     CommandEnvironmentChange = "command-environment-change" {}
     /// What a job that opens a file does.

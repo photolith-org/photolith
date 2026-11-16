@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::command::{DocumentId, JobId};
+use crate::preferences::PreferenceValue;
 use crate::text::Text;
 
 /// One kind of published state.
@@ -23,6 +24,8 @@ pub enum Topic {
     Notices,
     /// The commands and whether each can be used now: [`CommandsState`].
     Commands,
+    /// The preferences and their values: [`PreferencesState`].
+    Preferences,
 }
 
 /// The open documents, in the order of their tabs.
@@ -172,4 +175,44 @@ pub struct CommandEntry {
     pub name: Text,
     /// Whether it can be used now.
     pub enabled: bool,
+}
+
+/// Every preference, in a fixed order, with its value now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferencesState {
+    /// One entry per preference.
+    pub preferences: Vec<PreferenceEntry>,
+}
+
+/// What values a preference takes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "takes", rename_all = "kebab-case")]
+pub enum PreferenceRange {
+    /// One of these words.
+    Choice {
+        /// The words, in the order to offer them.
+        choices: Vec<String>,
+    },
+    /// A whole number from `min` to `max`.
+    Number {
+        /// The smallest value.
+        min: i64,
+        /// The largest value.
+        max: i64,
+    },
+}
+
+/// One preference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferenceEntry {
+    /// Its key, as `preference.set` takes it.
+    pub key: String,
+    /// Its name.
+    pub label: Text,
+    /// What it does.
+    pub description: Text,
+    /// What values it takes.
+    pub range: PreferenceRange,
+    /// Its value now.
+    pub value: PreferenceValue,
 }

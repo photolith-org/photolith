@@ -10,7 +10,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use photolith_render::Frame;
 
 use crate::command::DocumentId;
-use crate::topics::{CommandsState, DocumentsState, JobsState, NoticesState, Topic, ViewState};
+use crate::topics::{
+    CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, Topic, ViewState,
+};
 
 /// What changed on the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +81,7 @@ pub struct Board {
     jobs: Slot<JobsState>,
     notices: Slot<NoticesState>,
     commands: Slot<CommandsState>,
+    preferences: Slot<PreferencesState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -91,6 +94,7 @@ impl Board {
             jobs: Slot::default(),
             notices: Slot::default(),
             commands: Slot::default(),
+            preferences: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
@@ -126,6 +130,12 @@ impl Board {
         self.commands.read()
     }
 
+    /// The preferences.
+    #[must_use]
+    pub fn preferences(&self) -> Published<PreferencesState> {
+        self.preferences.read()
+    }
+
     /// The latest frame of a document's view, when one has been made.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
@@ -156,6 +166,11 @@ impl Board {
     pub(crate) fn publish_commands(&self, state: CommandsState) {
         self.commands.write(state);
         (self.signal)(Change::Topic(Topic::Commands));
+    }
+
+    pub(crate) fn publish_preferences(&self, state: PreferencesState) {
+        self.preferences.write(state);
+        (self.signal)(Change::Topic(Topic::Preferences));
     }
 
     /// Replaces a document's frame, or removes it when there is none.

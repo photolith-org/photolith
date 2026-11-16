@@ -46,6 +46,16 @@ pub enum Error {
         /// The memory that was asked for.
         needed: Bytes,
     },
+    /// The preferences file could not be understood. Defaults are used.
+    SettingsDamaged {
+        /// The name under which the file was kept.
+        kept: String,
+    },
+    /// The preferences could not be written.
+    NotSaved {
+        /// What the system reported, for the log.
+        detail: String,
+    },
     /// The app contradicted itself.
     Defect {
         /// What happened, for the log.
@@ -72,6 +82,8 @@ impl Error {
                 limit: *limit,
             },
             Self::OutOfMemory { needed } => Message::OutOfMemory { needed: *needed },
+            Self::SettingsDamaged { kept } => Message::SettingsDamaged { kept: kept.clone() },
+            Self::NotSaved { .. } => Message::NotSaved {},
             Self::Defect { .. } => Message::Defect {
                 log: log.to_owned(),
             },
@@ -97,6 +109,10 @@ impl fmt::Display for Error {
             Self::OutOfMemory { needed } => {
                 write!(f, "{} bytes of memory could not be obtained", needed.0)
             }
+            Self::SettingsDamaged { kept } => {
+                write!(f, "the preferences were damaged and kept as `{kept}`")
+            }
+            Self::NotSaved { detail } => write!(f, "the preferences could not be saved: {detail}"),
             Self::Defect { detail } => write!(f, "defect: {detail}"),
         }
     }

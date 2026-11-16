@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::preferences::PreferenceValue;
 use crate::text::Message;
 
 /// Names an open document. Never reused while the app runs.
@@ -119,6 +120,14 @@ pub enum Command {
         /// The job to stop.
         job: JobId,
     },
+    /// Changes a preference.
+    #[serde(rename = "preference.set")]
+    PreferenceSet {
+        /// The preference's key, such as `memory.limit`.
+        key: String,
+        /// Its new value.
+        value: PreferenceValue,
+    },
     /// Tells the core the user's settings changed.
     #[serde(rename = "environment.change")]
     EnvironmentChange {
@@ -183,7 +192,7 @@ pub(crate) enum Needs {
 /// Every command: its identifier, its name for the user, and when it can be
 /// carried out. Adding a command means adding its entry here and its variant
 /// to [`Command`]; a test fails while the two disagree.
-pub(crate) const COMMANDS: [(&str, Message, Needs); 10] = [
+pub(crate) const COMMANDS: [(&str, Message, Needs); 11] = [
     (
         "document.open",
         Message::CommandDocumentOpen {},
@@ -218,6 +227,11 @@ pub(crate) const COMMANDS: [(&str, Message, Needs); 10] = [
         Needs::CancellableJob,
     ),
     (
+        "preference.set",
+        Message::CommandPreferenceSet {},
+        Needs::Nothing,
+    ),
+    (
         "environment.change",
         Message::CommandEnvironmentChange {},
         Needs::Nothing,
@@ -239,6 +253,7 @@ impl Command {
             Self::ViewActualSize { .. } => "view.actual-size",
             Self::ViewResize { .. } => "view.resize",
             Self::JobCancel { .. } => "job.cancel",
+            Self::PreferenceSet { .. } => "preference.set",
             Self::EnvironmentChange { .. } => "environment.change",
         }
     }
@@ -275,6 +290,10 @@ pub(crate) mod tests {
                 height: 600,
             },
             Command::JobCancel { job: JobId(9) },
+            Command::PreferenceSet {
+                key: "memory.limit".to_owned(),
+                value: crate::preferences::PreferenceValue::Number(60),
+            },
             Command::EnvironmentChange {
                 environment: super::Environment::default(),
             },

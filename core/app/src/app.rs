@@ -13,7 +13,7 @@ use crate::board::{Board, Signal};
 
 use crate::command::{Command, Environment};
 use crate::pool::Pool;
-use crate::services::{Clock, Files};
+use crate::services::{Clock, Files, Store};
 
 /// How many commands may wait for the core before more are refused. Chosen
 /// to absorb a burst of input events; nothing depends on the exact value.
@@ -23,6 +23,8 @@ const CAPACITY: usize = 256;
 pub struct Setup {
     /// Access to the files the user chooses.
     pub files: Arc<dyn Files>,
+    /// The app's own files: preferences, state.
+    pub store: Arc<dyn Store>,
     /// A monotonic clock.
     pub clock: Arc<dyn Clock>,
     /// The user's settings at start; `environment.change` reports later
@@ -57,16 +59,17 @@ impl Stepper {
 fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
     let report = |panic: String| log::error!("a job failed: {panic}");
     let pool = Arc::new(Pool::new(threads, report));
-    let board = Arc::new(Board::new(setup.signal));
+    let board = Arc::new(Board::new(Arc::clone(&setup.signal)));
+    let clock = Arc::clone(&setup.clock);
 
     let shared = Arc::clone(&board);
-    let (actor, mailbox) = Actor::new(Arc::clone(&pool), setup.clock, CAPACITY, |mailbox| {
+    let (actor, mailbox) = Actor::new(Arc::clone(&pool), clock, CAPACITY, |mailbox| {
         let wiring = Wiring {
             board: shared,
             pool,
             mailbox,
         };
-        Application::new(wiring, setup.files, setup.environment.languages, setup.log)
+        Application::new(wiring, setup)
     });
     let app = App {
         mailbox,
