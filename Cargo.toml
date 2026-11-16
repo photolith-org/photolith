@@ -44,6 +44,7 @@ photolith-render = { path = "core/render" }
 photolith-tools = { path = "core/tools" }
 
 fluent-bundle = "0.16.0"
+log = "0.4.35"
 png = "0.18.1"
 unic-langid = "0.9.6"
 
