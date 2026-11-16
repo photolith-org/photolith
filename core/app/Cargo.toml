@@ -17,3 +17,5 @@ workspace = true
 photolith-codecs.workspace = true
 photolith-psd-map.workspace = true
 photolith-tools.workspace = true
+fluent-bundle.workspace = true
+unic-langid.workspace = true

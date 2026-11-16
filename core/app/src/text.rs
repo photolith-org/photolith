@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Text for the user. Every text is a message from the catalog; none is
+//! written out in code.
+
+use std::fmt;
+
+/// A size of memory or of a file, in bytes, shown to the user in the unit
+/// that suits it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bytes(pub u64);
+
+/// A value that a message shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Value {
+    /// Shown as it is: a name, a location.
+    Verbatim(String),
+    /// Shown in a unit chosen by its size.
+    Size(Bytes),
+}
+
+impl From<String> for Value {
+    fn from(text: String) -> Self {
+        Self::Verbatim(text)
+    }
+}
+
+impl From<Bytes> for Value {
+    fn from(size: Bytes) -> Self {
+        Self::Size(size)
+    }
+}
+
+/// Declares every message the app can show: for each a variant, its
+/// identifier in the catalogs, and the values it shows under the names the
+/// catalogs use for them. Adding a message means adding it here and to
+/// `locales/en/app.ftl`; a test fails while the two disagree.
+macro_rules! messages {
+    ($(
+        $(#[$about:meta])*
+        $variant:ident = $id:literal {
+            $( $(#[$about_value:meta])* $value:ident: $kind:ty ),* $(,)?
+        }
+    )*) => {
+        /// A text the app can show, with the values it needs.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum Message {
+            $(
+                $(#[$about])*
+                $variant {
+                    $( $(#[$about_value])* $value: $kind ),*
+                }
+            ),*
+        }
+
+        impl Message {
+            /// The identifier of the message in the catalogs.
+            #[must_use]
+            pub const fn id(&self) -> &'static str {
+                match self {
+                    $( Self::$variant { .. } => $id ),*
+                }
+            }
+
+            /// The values the message shows, each under its name in the
+            /// catalogs.
+            pub(crate) fn values(&self) -> Vec<(&'static str, Value)> {
+                match self {
+                    $( Self::$variant { $($value),* } => vec![
+                        $( (stringify!($value), Value::from($value.clone())) ),*
+                    ] ),*
+                }
+            }
+
+            /// One of every message, with empty values.
+            #[cfg(test)]
+            pub(crate) fn every() -> Vec<Self> {
+                vec![
+                    $( Self::$variant { $( $value: Default::default() ),* } ),*
+                ]
+            }
+        }
+    };
+}
+
+messages! {
+    /// A file is not in a format the app reads.
+    Unrecognized = "error-unrecognized" {
+        /// The name of the file.
+        name: String,
+    }
+    /// A file is in a known format but broken or cut short.
+    Damaged = "error-damaged" {
+        /// The name of the file.
+        name: String,
+    }
+    /// A file could not be read from where it is stored.
+    Unreadable = "error-unreadable" {
+        /// The name of the file.
+        name: String,
+    }
+    /// An image needs more memory than the app may use.
+    TooLarge = "error-too-large" {
+        /// The name of the file.
+        name: String,
+        /// The memory the image needs.
+        needed: Bytes,
+        /// The memory the app may still use.
+        limit: Bytes,
+    }
+    /// The system refused memory the app asked for.
+    OutOfMemory = "error-out-of-memory" {
+        /// The memory that was asked for.
+        needed: Bytes,
+    }
+    /// The app failed in a way its authors did not foresee.
+    Defect = "error-defect" {
+        /// Where the log is.
+        log: String,
+    }
+}
+
+/// A finished text in the user's language. It can only come from a message
+/// in the catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Text {
+    id: String,
+    text: String,
+}
+
+impl Text {
+    pub(crate) fn new(id: &str, text: String) -> Self {
+        Self {
+            id: id.to_owned(),
+            text,
+        }
+    }
+
+    /// The identifier of the message this text was made from. It is the
+    /// same in every language.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The text to show.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
