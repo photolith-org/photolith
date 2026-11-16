@@ -1,0 +1,15 @@
+version = 1
+
+# Files that cannot carry a comment header of their own: prose, the lockfile
+# cargo writes, and small configuration files. Source files state their
+# license in an SPDX header instead.
+[[annotations]]
+path = [
+  "**.md",
+  ".editorconfig",
+  ".gitattributes",
+  ".gitignore",
+  "Cargo.lock",
+]
+SPDX-FileCopyrightText = "2026 Photolith contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
