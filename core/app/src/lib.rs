@@ -10,6 +10,7 @@ mod board;
 mod catalog;
 mod command;
 mod error;
+mod layout;
 mod logging;
 pub mod memory;
 mod open;
@@ -29,6 +30,7 @@ pub use command::{
     Command, Direction, DocumentId, Environment, FileToken, JobId, Position, ZoomChange,
 };
 pub use error::Error;
+pub use layout::{Design, LayoutState, Panel, PanelEntry, Region, RegionEntry, Side};
 pub use logging::log_to;
 pub use panics::log_panics;
 pub use preferences::PreferenceValue;

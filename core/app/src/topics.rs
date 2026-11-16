@@ -26,6 +26,8 @@ pub enum Topic {
     Commands,
     /// The preferences and their values: [`PreferencesState`].
     Preferences,
+    /// Where everything is in the window: [`crate::LayoutState`].
+    Layout,
 }
 
 /// The open documents, in the order of their tabs.

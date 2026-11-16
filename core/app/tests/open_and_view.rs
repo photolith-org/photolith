@@ -454,3 +454,26 @@ fn a_change_of_language_says_the_published_texts_again() {
     // Only English exists, so the texts themselves stay English.
     assert_eq!(scenario.notice_ids(), ["error-damaged"]);
 }
+
+#[test]
+fn the_layout_mirrors_when_text_runs_from_right_to_left() {
+    let mut scenario = Scenario::new();
+    let side_of_tools = |scenario: &Scenario| {
+        let layout = scenario.app.board().layout().state;
+        let tools = layout
+            .regions
+            .iter()
+            .find(|entry| entry.region == photolith_app::Region::Tools);
+        tools.unwrap().side
+    };
+    scenario.settle();
+    assert_eq!(side_of_tools(&scenario), photolith_app::Side::Left);
+    scenario.send(Command::EnvironmentChange {
+        environment: Environment {
+            direction: photolith_app::Direction::RightToLeft,
+            ..Environment::default()
+        },
+    });
+    scenario.settle();
+    assert_eq!(side_of_tools(&scenario), photolith_app::Side::Right);
+}

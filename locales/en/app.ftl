@@ -17,6 +17,11 @@ command-job-cancel = Cancel
 command-environment-change = Follow System Settings
 command-preference-set = Change Preference
 
+## Panels.
+
+panel-layers = Layers
+panel-history = History
+
 ## Preferences: a name, and a sentence saying what it does.
 
 preference-theme = Theme

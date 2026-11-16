@@ -21,9 +21,11 @@ use crate::app::Setup;
 use crate::board::Board;
 use crate::catalog::Catalog;
 use crate::command::{
-    COMMANDS, Command, DocumentId, Environment, FileToken, JobId, Needs, Position, ZoomChange,
+    COMMANDS, Command, Direction, DocumentId, Environment, FileToken, JobId, Needs, Position,
+    ZoomChange,
 };
 use crate::error::Error;
+use crate::layout;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
 use crate::preferences::{PreferenceValue, Preferences};
@@ -166,6 +168,8 @@ pub(crate) struct Application {
     catalog: Catalog,
     /// The languages the catalog was chosen for.
     languages: Vec<String>,
+    /// Which way the user's text runs.
+    direction: Direction,
     log: String,
     next_id: u64,
     documents: Vec<Open>,
@@ -182,6 +186,7 @@ impl Application {
     /// Reads the preferences from the store on the calling thread: a small
     /// file, read once, before anything else happens.
     pub(crate) fn new(wiring: Wiring, setup: Setup) -> Self {
+        let direction = setup.environment.direction;
         let languages = setup.environment.languages;
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let catalog = Catalog::new(&tags);
@@ -197,6 +202,7 @@ impl Application {
             saves: Arc::default(),
             catalog,
             languages,
+            direction,
             log: setup.log,
             next_id: 1,
             documents: Vec::new(),
@@ -210,6 +216,7 @@ impl Application {
         };
         application.publish_commands();
         application.publish_preferences();
+        application.publish_layout();
         if let Found::Damaged { kept } = found {
             application.notify(&Error::SettingsDamaged { kept });
         }
@@ -670,6 +677,10 @@ impl Application {
     /// Takes on the user's settings. A change of language says every
     /// published text again in the new language.
     fn environment(&mut self, environment: &Environment) {
+        if environment.direction != self.direction {
+            self.direction = environment.direction;
+            self.publish_layout();
+        }
         if environment.languages == self.languages {
             return;
         }
@@ -694,6 +705,12 @@ impl Application {
         self.publish_notices();
         self.publish_commands();
         self.publish_preferences();
+        self.publish_layout();
+    }
+
+    fn publish_layout(&self) {
+        self.board
+            .publish_layout(layout::desktop(self.direction, &self.catalog));
     }
 
     fn trim_jobs(&mut self) {

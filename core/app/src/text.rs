@@ -120,6 +120,10 @@ messages! {
     }
     /// The preferences could not be written.
     NotSaved = "error-not-saved" {}
+    /// The name of the layers panel.
+    PanelLayers = "panel-layers" {}
+    /// The name of the history panel.
+    PanelHistory = "panel-history" {}
     /// The name of the command that reports the user's settings.
     CommandEnvironmentChange = "command-environment-change" {}
     /// What a job that opens a file does.

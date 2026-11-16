@@ -10,6 +10,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use photolith_render::Frame;
 
 use crate::command::DocumentId;
+use crate::layout::LayoutState;
 use crate::topics::{
     CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, Topic, ViewState,
 };
@@ -82,6 +83,7 @@ pub struct Board {
     notices: Slot<NoticesState>,
     commands: Slot<CommandsState>,
     preferences: Slot<PreferencesState>,
+    layout: Slot<LayoutState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -95,6 +97,7 @@ impl Board {
             notices: Slot::default(),
             commands: Slot::default(),
             preferences: Slot::default(),
+            layout: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
@@ -136,6 +139,12 @@ impl Board {
         self.preferences.read()
     }
 
+    /// Where everything is in the window.
+    #[must_use]
+    pub fn layout(&self) -> Published<LayoutState> {
+        self.layout.read()
+    }
+
     /// The latest frame of a document's view, when one has been made.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
@@ -171,6 +180,11 @@ impl Board {
     pub(crate) fn publish_preferences(&self, state: PreferencesState) {
         self.preferences.write(state);
         (self.signal)(Change::Topic(Topic::Preferences));
+    }
+
+    pub(crate) fn publish_layout(&self, state: LayoutState) {
+        self.layout.write(state);
+        (self.signal)(Change::Topic(Topic::Layout));
     }
 
     /// Replaces a document's frame, or removes it when there is none.
