@@ -146,6 +146,7 @@ name = "photolith-render"
 version = "0.0.0"
 dependencies = [
  "photolith-document",
+ "photolith-golden",
  "photolith-pixels",
 ]
 

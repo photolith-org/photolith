@@ -16,3 +16,6 @@ workspace = true
 [dependencies]
 photolith-document.workspace = true
 photolith-pixels.workspace = true
+
+[dev-dependencies]
+photolith-golden.workspace = true
