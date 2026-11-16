@@ -1,0 +1,49 @@
+# Local agent notes and settings
+/.agent/
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Rust
+target/
+**/*.rs.bk
+fuzz/artifacts/
+fuzz/coverage/
+
+# Gradle and Android
+.gradle/
+apps/android/**/build/
+local.properties
+captures/
+.cxx/
+.kotlin/
+*.keystore
+*.jks
+
+# .NET and WinUI
+apps/windows/**/bin/
+apps/windows/**/obj/
+.vs/
+*.user
+AppPackages/
+BundleArtifacts/
+*.pfx
+
+# Flatpak
+.flatpak-builder/
+/repo/
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# Operating systems
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Test documents (their own repository) and test output
+/tests/corpus/
+/tests/output/
+*.profraw
