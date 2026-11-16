@@ -28,7 +28,14 @@ Native, offline image editor. PSD is the document format. Application ID `org.ph
 
 ## Working in this repository
 
-No code exists yet. Build, test and check commands go here when they do.
+| Command | Does |
+|---|---|
+| `cargo xtask setup` | Checks the machine and installs the pinned cargo tools. Run it once after cloning |
+| `cargo xtask check` | The project check: everything CI runs, in order, stopping at the first failure |
+| `cargo xtask check --fast` | The check without the full build, the license audit and the portability check, for the inner loop |
+| `cargo xtask test` | The tests alone |
+
+`cargo xtask help` lists the other commands. The names step of the check reads a list that is not public; where it is not available, add `--without-names`.
 
 - The toolchain is pinned in the repository: `rustup` reads the Rust version and targets from `rust-toolchain.toml`, and the lockfile fixes every dependency. CI runs the same check in a pinned image and is the reference; a check that passes locally and fails there is a local problem.
 - Ask the maintainer before adding a dependency. Say what it is for, its license, whether it is pure Rust, and how well it is maintained. Prefer pure Rust; no git dependencies; the minimum Rust version never exceeds the one in the Flatpak SDK.
@@ -37,7 +44,7 @@ No code exists yet. Build, test and check commands go here when they do.
 
 Before calling a change finished:
 
-1. The project check passes: format, lint, build, tests.
+1. The project check passes: `cargo xtask check`.
 2. New behavior has a test: a golden image where pixels are produced, a fuzz target where input is parsed, a scenario where a command is added.
 3. For a UI change, take a screenshot and look at it.
 4. No user-visible literal text, no hard-coded appearance values, nothing left for later without an issue.
