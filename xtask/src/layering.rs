@@ -9,11 +9,14 @@ use crate::workspace::{self, Member};
 /// Each crate outside the user interfaces, with the crates it sits directly on
 /// top of. A crate may depend on anything reachable from its row and on no
 /// other project crate. Adding a crate means adding a row.
-const LAYERS: [(&str, &[&str]); 11] = [
+const LAYERS: [(&str, &[&str]); 12] = [
     ("photolith-pixels", &[]),
     ("photolith-color", &["photolith-pixels"]),
     ("photolith-document", &["photolith-color"]),
-    ("photolith-render", &["photolith-document"]),
+    (
+        "photolith-render",
+        &["photolith-document", "photolith-golden"],
+    ),
     ("photolith-psd", &["photolith-pixels"]),
     (
         "photolith-psd-map",
@@ -26,6 +29,8 @@ const LAYERS: [(&str, &[&str]); 11] = [
         &["photolith-codecs", "photolith-psd-map", "photolith-tools"],
     ),
     (FACADE, &["photolith-app"]),
+    // Test support, used by the tests of the crates above it.
+    ("photolith-golden", &[]),
     ("xtask", &[]),
 ];
 

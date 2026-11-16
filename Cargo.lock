@@ -109,6 +109,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "photolith-golden"
+version = "0.0.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
 name = "photolith-gtk"
 version = "0.0.0"
 dependencies = [

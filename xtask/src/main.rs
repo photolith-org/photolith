@@ -11,6 +11,7 @@
 
 mod check;
 mod command;
+mod golden;
 mod layering;
 mod names;
 mod setup;
@@ -22,7 +23,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 6] = [
+const COMMANDS: [(&str, &str); 7] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -35,6 +36,10 @@ const COMMANDS: [(&str, &str); 6] = [
     ),
     ("names", "fail if a file names a product on the banned list"),
     ("layering", "fail if a crate depends on one it must not"),
+    (
+        "golden",
+        "show, store or discard the pictures that tests left to look at",
+    ),
 ];
 
 /// Options of `check`, with the line shown by `cargo xtask help`.
@@ -49,8 +54,17 @@ const CHECK_OPTIONS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Options of `golden`, with the line shown by `cargo xtask help`.
+const GOLDEN_OPTIONS: [(&str, &str); 2] = [
+    (
+        "accept --reason <why>",
+        "store them as the expected pictures",
+    ),
+    ("discard", "delete them"),
+];
+
 /// Commands reserved for work that has not started.
-const PLANNED: [&str; 6] = ["golden", "fuzz", "bench", "corpus", "ui-shot", "icons"];
+const PLANNED: [&str; 5] = ["fuzz", "bench", "corpus", "ui-shot", "icons"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,6 +96,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "portability" => without_options(command, options).and_then(|()| check::portability()),
         "names" => without_options(command, options).and_then(|()| names::check()),
         "layering" => without_options(command, options).and_then(|()| layering::check()),
+        "golden" => golden::run(&golden::action(options)?),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))
         }
@@ -121,10 +136,13 @@ fn print_help() {
     println!("usage: cargo xtask <command>\n");
     for (name, summary) in COMMANDS {
         println!("  {name:<13}{summary}");
-        if name == "check" {
-            for (option, meaning) in CHECK_OPTIONS {
-                println!("      {option:<17}{meaning}");
-            }
+        let options: &[(&str, &str)] = match name {
+            "check" => &CHECK_OPTIONS,
+            "golden" => &GOLDEN_OPTIONS,
+            _ => &[],
+        };
+        for (option, meaning) in options {
+            println!("      {option:<23}{meaning}");
         }
     }
     println!("\nnot available yet: {}", PLANNED.join(", "));

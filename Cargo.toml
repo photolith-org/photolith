@@ -15,6 +15,7 @@ members = [
   "core/psd-map",
   "core/render",
   "core/tools",
+  "tools/golden",
   "xtask",
 ]
 
@@ -35,6 +36,7 @@ photolith-app = { path = "core/app" }
 photolith-codecs = { path = "core/codecs" }
 photolith-color = { path = "core/color" }
 photolith-document = { path = "core/document" }
+photolith-golden = { path = "tools/golden" }
 photolith-pixels = { path = "core/pixels" }
 photolith-psd = { path = "core/psd" }
 photolith-psd-map = { path = "core/psd-map" }

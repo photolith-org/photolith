@@ -46,6 +46,7 @@ desktop.ini
 # Test documents (their own repository) and test output
 /tests/corpus/
 /tests/output/
+*.actual.png
 *.profraw
 
 # Machine-local cargo settings
