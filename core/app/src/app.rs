@@ -5,13 +5,14 @@
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 
 use crate::actor::{Actor, Mailbox, Refused, Step};
 use crate::application::{Application, Input, Wiring};
 use crate::board::{Board, Signal};
 
-use crate::command::{Command, Environment};
+use crate::command::{Command, Environment, Ticket};
 use crate::pool::Pool;
 use crate::services::{Clock, Files, Store};
 
@@ -42,6 +43,7 @@ pub struct Setup {
 /// The running core. Dropping it stops the core.
 pub struct App {
     mailbox: Mailbox<Input>,
+    tickets: AtomicU64,
     board: Arc<Board>,
     actor: Option<JoinHandle<()>>,
 }
@@ -76,6 +78,7 @@ fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
     });
     let app = App {
         mailbox,
+        tickets: AtomicU64::new(1),
         board,
         actor: None,
     };
@@ -102,13 +105,16 @@ impl App {
         (app, Stepper { actor })
     }
 
-    /// Hands `command` to the core. Never blocks.
+    /// Hands `command` to the core. Never blocks. If the core turns it
+    /// down, the rejection appears on the board under the returned ticket.
     ///
     /// # Errors
     ///
     /// Refused when the core is behind by many commands or has stopped.
-    pub fn send(&self, command: Command) -> Result<(), Refused> {
-        self.mailbox.offer(Input::Command(command))
+    pub fn send(&self, command: Command) -> Result<Ticket, Refused> {
+        let ticket = Ticket(self.tickets.fetch_add(1, Ordering::Relaxed));
+        self.mailbox.offer(Input::Command { ticket, command })?;
+        Ok(ticket)
     }
 
     /// The published state.

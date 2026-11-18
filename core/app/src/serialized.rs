@@ -14,7 +14,8 @@ use crate::board::Board;
 use crate::command::DocumentId;
 use crate::layout::LayoutState;
 use crate::topics::{
-    CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, Topic, ViewState,
+    CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
+    Topic, ViewState,
 };
 
 /// One topic's state with its version.
@@ -46,6 +47,8 @@ pub enum TopicState {
     Layout(LayoutState),
     /// See [`Topic::Appearance`].
     Appearance(AppearanceState),
+    /// See [`Topic::Rejections`].
+    Rejections(RejectionsState),
 }
 
 /// Names the pixels of one screen tile.
@@ -141,6 +144,7 @@ impl Board {
             Topic::Preferences => snapshot!(Preferences, preferences),
             Topic::Layout => snapshot!(Layout, layout),
             Topic::Appearance => snapshot!(Appearance, appearance),
+            Topic::Rejections => snapshot!(Rejections, rejections),
         }
     }
 

@@ -6,7 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::command::{DocumentId, JobId};
+use std::fmt;
+
+use crate::command::{DocumentId, JobId, Ticket};
 use crate::preferences::PreferenceValue;
 use crate::text::Text;
 
@@ -30,6 +32,8 @@ pub enum Topic {
     Layout,
     /// The look of the app: [`crate::AppearanceState`].
     Appearance,
+    /// Commands the core turned down: [`RejectionsState`].
+    Rejections,
 }
 
 /// The open documents, in the order of their tabs.
@@ -118,7 +122,7 @@ pub enum JobState {
 
 impl Topic {
     /// Every topic.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Documents,
         Self::View,
         Self::Jobs,
@@ -127,6 +131,7 @@ impl Topic {
         Self::Preferences,
         Self::Layout,
         Self::Appearance,
+        Self::Rejections,
     ];
 }
 
@@ -233,4 +238,66 @@ pub struct PreferenceEntry {
     pub range: PreferenceRange,
     /// Its value now.
     pub value: PreferenceValue,
+}
+
+/// Why a command was turned down. Always the sender's mistake, never the
+/// user's: these are for scripts, tests and the log, not for display.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "kebab-case")]
+pub enum Rejection {
+    /// No open document has this id.
+    UnknownDocument {
+        /// The id sent.
+        document: DocumentId,
+    },
+    /// No job has this id.
+    UnknownJob {
+        /// The id sent.
+        job: JobId,
+    },
+    /// A number is not finite or out of its range.
+    BadNumber {
+        /// The field holding it.
+        field: String,
+    },
+    /// No preference has this key.
+    UnknownPreference {
+        /// The key sent.
+        key: String,
+    },
+    /// The preference does not take this value.
+    BadPreferenceValue {
+        /// The preference's key.
+        key: String,
+    },
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownDocument { document } => write!(f, "no document {}", document.0),
+            Self::UnknownJob { job } => write!(f, "no job {}", job.0),
+            Self::BadNumber { field } => write!(f, "`{field}` is not finite or out of range"),
+            Self::UnknownPreference { key } => write!(f, "no preference `{key}`"),
+            Self::BadPreferenceValue { key } => write!(f, "`{key}` does not take that value"),
+        }
+    }
+}
+
+/// The commands turned down most recently, the latest last.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectionsState {
+    /// The most recent rejections.
+    pub rejections: Vec<RejectionEntry>,
+}
+
+/// One command turned down.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectionEntry {
+    /// The ticket `send` gave for it.
+    pub ticket: Ticket,
+    /// The command's identifier.
+    pub command: String,
+    /// Why.
+    pub rejection: Rejection,
 }

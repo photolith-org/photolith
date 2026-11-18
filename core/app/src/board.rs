@@ -13,7 +13,8 @@ use crate::appearance::AppearanceState;
 use crate::command::DocumentId;
 use crate::layout::LayoutState;
 use crate::topics::{
-    CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, Topic, ViewState,
+    CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
+    Topic, ViewState,
 };
 
 /// What changed on the board.
@@ -86,6 +87,7 @@ pub struct Board {
     preferences: Slot<PreferencesState>,
     layout: Slot<LayoutState>,
     appearance: Slot<AppearanceState>,
+    rejections: Slot<RejectionsState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -101,6 +103,7 @@ impl Board {
             preferences: Slot::default(),
             layout: Slot::default(),
             appearance: Slot::default(),
+            rejections: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
@@ -154,6 +157,12 @@ impl Board {
         self.appearance.read()
     }
 
+    /// The commands turned down most recently.
+    #[must_use]
+    pub fn rejections(&self) -> Published<RejectionsState> {
+        self.rejections.read()
+    }
+
     /// The latest frame of a document's view, when one has been made.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
@@ -199,6 +208,11 @@ impl Board {
     pub(crate) fn publish_appearance(&self, state: AppearanceState) {
         self.appearance.write(state);
         (self.signal)(Change::Topic(Topic::Appearance));
+    }
+
+    pub(crate) fn publish_rejections(&self, state: RejectionsState) {
+        self.rejections.write(state);
+        (self.signal)(Change::Topic(Topic::Rejections));
     }
 
     /// Replaces a document's frame, or removes it when there is none.

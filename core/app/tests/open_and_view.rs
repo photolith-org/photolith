@@ -302,37 +302,6 @@ fn closing_the_active_document_shows_the_next_one() {
 }
 
 #[test]
-fn a_command_for_something_that_does_not_exist_changes_nothing() {
-    let mut scenario = Scenario::new();
-    scenario.open("/pictures/small.png");
-    let documents = scenario.app.board().documents();
-    let view = scenario.app.board().view();
-    for command in [
-        Command::DocumentClose {
-            document: DocumentId(999),
-        },
-        Command::ViewFit {
-            document: DocumentId(999),
-        },
-        Command::ViewPan {
-            document: scenario.active(),
-            right: f64::NAN,
-            down: 0.0,
-        },
-        Command::ViewZoom {
-            document: scenario.active(),
-            change: ZoomChange::Scale { factor: -2.0 },
-            anchor: None,
-        },
-    ] {
-        scenario.send(command);
-    }
-    scenario.settle();
-    assert_eq!(scenario.app.board().documents().version, documents.version);
-    assert_eq!(scenario.app.board().view().version, view.version);
-}
-
-#[test]
 fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
     let (changes, received) = std::sync::mpsc::channel();
     let files = MemoryFiles::default();

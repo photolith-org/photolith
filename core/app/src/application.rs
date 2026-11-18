@@ -5,7 +5,6 @@
 //! runs on the actor; anything slow is handed to the pool.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -23,19 +22,20 @@ use crate::budget::{self, Budget, Reservation};
 use crate::catalog::Catalog;
 use crate::command::{
     COMMANDS, Command, Direction, DocumentId, Environment, FileToken, JobId, Needs, Position,
-    ZoomChange,
+    Ticket, ZoomChange,
 };
 use crate::error::Error;
 use crate::layout;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
-use crate::preferences::{PreferenceValue, Preferences};
+use crate::preferences::{PreferenceValue, Preferences, Refusal};
 use crate::services::{Files, Store};
 use crate::settings::{self, Found, PREFERENCES_FILE};
 use crate::text::Message;
 use crate::topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
-    JobsState, NoticeEntry, NoticeId, NoticesState, ViewEntry, ViewState,
+    JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry, RejectionsState,
+    ViewEntry, ViewState,
 };
 
 /// How many ended jobs stay on the board, so that a user interface that
@@ -48,7 +48,7 @@ const NOTICES_KEPT: usize = 8;
 /// What the actor is sent.
 pub(crate) enum Input {
     /// A command from outside the core.
-    Command(Command),
+    Command { ticket: Ticket, command: Command },
     /// An open job reached a stage or advanced within it.
     JobAdvanced {
         job: JobId,
@@ -79,28 +79,15 @@ struct Saves {
     writing: Mutex<()>,
 }
 
-/// Why a command could not be carried out. These are mistakes of the
-/// sender, not of the user.
-#[derive(Debug)]
-enum Rejected {
-    UnknownDocument(DocumentId),
-    UnknownJob(JobId),
-    NotANumber(&'static str),
-    Preference(String),
-}
-
-impl fmt::Display for Rejected {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownDocument(document) => write!(f, "there is no document {}", document.0),
-            Self::UnknownJob(job) => write!(f, "there is no job {}", job.0),
-            Self::NotANumber(field) => write!(f, "`{field}` must be a finite number above zero"),
-            Self::Preference(key) => {
-                write!(f, "`{key}` is no preference, or the value does not suit it")
-            }
-        }
+/// A number field that is not finite or is out of range.
+fn bad(field: &str) -> Rejection {
+    Rejection::BadNumber {
+        field: field.to_owned(),
     }
 }
+
+/// How many rejections stay on the board.
+const REJECTIONS_KEPT: usize = 16;
 
 /// The screen tiles of one grid that the actor knows about.
 struct Screen {
@@ -173,6 +160,7 @@ pub(crate) struct Application {
     jobs: Vec<Job>,
     /// The notices on the board, each with the message behind its text.
     notices: VecDeque<(NoticeEntry, Message)>,
+    rejections: VecDeque<RejectionEntry>,
     /// The size of the last view the user interface reported, for the next
     /// document to fit into.
     viewport: ViewportSize,
@@ -210,6 +198,7 @@ impl Application {
             active: None,
             jobs: Vec::new(),
             notices: VecDeque::new(),
+            rejections: VecDeque::new(),
             viewport: ViewportSize {
                 width: 0,
                 height: 0,
@@ -225,11 +214,15 @@ impl Application {
         application
     }
 
-    fn set_preference(&mut self, key: &str, value: PreferenceValue) -> Result<(), Rejected> {
+    fn set_preference(&mut self, key: &str, value: PreferenceValue) -> Result<(), Rejection> {
+        let key = key.to_owned();
         let changed = self
             .preferences
-            .set(key, value)
-            .map_err(|_| Rejected::Preference(key.to_owned()))?;
+            .set(&key, value)
+            .map_err(|refusal| match refusal {
+                Refusal::UnknownKey => Rejection::UnknownPreference { key: key.clone() },
+                Refusal::OutOfRange => Rejection::BadPreferenceValue { key: key.clone() },
+            })?;
         if changed {
             self.budget
                 .set_limit(budget::share(self.memory, self.preferences.memory_limit()));
@@ -275,7 +268,7 @@ impl Application {
         id
     }
 
-    fn command(&mut self, command: Command) -> Result<(), Rejected> {
+    fn command(&mut self, command: Command) -> Result<(), Rejection> {
         match command {
             Command::DocumentOpen { file } => {
                 self.open(file);
@@ -297,15 +290,14 @@ impl Application {
                     ZoomChange::StepIn => view.zoom().stepped_in(),
                     ZoomChange::StepOut => view.zoom().stepped_out(),
                     ZoomChange::Scale { factor } if factor > 0.0 => {
-                        Zoom::clamped(view.zoom().factor() * factor)
-                            .ok_or(Rejected::NotANumber("factor"))?
+                        Zoom::clamped(view.zoom().factor() * factor).ok_or(bad("factor"))?
                     }
-                    ZoomChange::Scale { .. } => return Err(Rejected::NotANumber("factor")),
+                    ZoomChange::Scale { .. } => return Err(bad("factor")),
                 };
                 let anchor =
                     anchor.map_or_else(|| view.center(), |Position { x, y }| Spot { x, y });
                 if !(anchor.x.is_finite() && anchor.y.is_finite()) {
-                    return Err(Rejected::NotANumber("anchor"));
+                    return Err(bad("anchor"));
                 }
                 self.change_view(document, view.zoomed(zoom, anchor))
             }
@@ -315,7 +307,7 @@ impl Application {
                 down,
             } => {
                 if !(right.is_finite() && down.is_finite()) {
-                    return Err(Rejected::NotANumber("right, down"));
+                    return Err(bad("right, down"));
                 }
                 let view = self.find(document)?.view;
                 self.change_view(document, view.panned(right, down))
@@ -354,15 +346,19 @@ impl Application {
             Command::JobCancel { job } => self.cancel(job),
             Command::PreferenceSet { key, value } => self.set_preference(&key, value),
             Command::EnvironmentChange { environment } => {
+                let scale = environment.text_scale;
+                if !(scale.is_finite() && scale > 0.0) {
+                    return Err(bad("text_scale"));
+                }
                 self.environment(&environment);
                 Ok(())
             }
         }
     }
 
-    fn find(&self, document: DocumentId) -> Result<&Open, Rejected> {
+    fn find(&self, document: DocumentId) -> Result<&Open, Rejection> {
         let open = self.documents.iter().find(|open| open.id == document);
-        open.ok_or(Rejected::UnknownDocument(document))
+        open.ok_or(Rejection::UnknownDocument { document })
     }
 
     fn find_mut(&mut self, document: DocumentId) -> Option<&mut Open> {
@@ -470,12 +466,12 @@ impl Application {
         self.publish_commands();
     }
 
-    fn cancel(&mut self, job: JobId) -> Result<(), Rejected> {
+    fn cancel(&mut self, job: JobId) -> Result<(), Rejection> {
         let job = self
             .jobs
             .iter_mut()
             .find(|known| known.entry.id == job)
-            .ok_or(Rejected::UnknownJob(job))?;
+            .ok_or(Rejection::UnknownJob { job })?;
         if job.entry.cancellable {
             job.cancel.store(true, Ordering::Relaxed);
             job.entry.state = JobState::Cancelling;
@@ -525,12 +521,12 @@ impl Application {
         self.refresh(document);
     }
 
-    fn close(&mut self, document: DocumentId) -> Result<(), Rejected> {
+    fn close(&mut self, document: DocumentId) -> Result<(), Rejection> {
         let index = self
             .documents
             .iter()
             .position(|open| open.id == document)
-            .ok_or(Rejected::UnknownDocument(document))?;
+            .ok_or(Rejection::UnknownDocument { document })?;
         let closed = self.documents.remove(index);
         self.free(closed);
         self.board.publish_frame(document, None);
@@ -549,10 +545,10 @@ impl Application {
         Ok(())
     }
 
-    fn change_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejected> {
+    fn change_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejection> {
         let open = self
             .find_mut(document)
-            .ok_or(Rejected::UnknownDocument(document))?;
+            .ok_or(Rejection::UnknownDocument { document })?;
         let zoomed = open.view.zoom() != view.zoom();
         open.view = view;
         if zoomed {
@@ -670,6 +666,21 @@ impl Application {
             self.notices.pop_front();
         }
         self.publish_notices();
+    }
+
+    fn reject(&mut self, ticket: Ticket, command: &str, rejection: Rejection) {
+        log::warn!("`{command}` rejected: {rejection}");
+        self.rejections.push_back(RejectionEntry {
+            ticket,
+            command: command.to_owned(),
+            rejection,
+        });
+        while self.rejections.len() > REJECTIONS_KEPT {
+            self.rejections.pop_front();
+        }
+        let rejections = self.rejections.iter().cloned().collect();
+        self.board
+            .publish_rejections(RejectionsState { rejections });
     }
 
     fn publish_notices(&self) {
@@ -828,10 +839,10 @@ impl Machine for Application {
 
     fn handle(&mut self, input: Input) -> Flow {
         match input {
-            Input::Command(command) => {
+            Input::Command { ticket, command } => {
                 let id = command.id();
-                if let Err(rejected) = self.command(command) {
-                    log::warn!("`{id}` rejected: {rejected}");
+                if let Err(rejection) = self.command(command) {
+                    self.reject(ticket, id, rejection);
                 }
             }
             Input::JobAdvanced {
@@ -857,7 +868,7 @@ impl Machine for Application {
 
     fn label(input: &Input) -> &'static str {
         match input {
-            Input::Command(command) => command.id(),
+            Input::Command { command, .. } => command.id(),
             Input::JobAdvanced { .. } => "job advanced",
             Input::Opened { .. } => "opened",
             Input::TileMade { .. } => "tile made",
@@ -870,9 +881,17 @@ impl Machine for Application {
     /// earlier one, and pinch steps about one point multiply. Nothing else
     /// is merged: every other input means something on its own.
     fn merge(earlier: &mut Input, later: Input) -> Option<Input> {
-        let (Input::Command(first), Input::Command(second)) = (&mut *earlier, &later) else {
+        let (
+            Input::Command { command: first, .. },
+            Input::Command {
+                command: second, ..
+            },
+        ) = (&mut *earlier, &later)
+        else {
             return Some(later);
         };
+        // a bad value is rejected on its own, under its own ticket
+        let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
         match (first, second) {
             (
                 Command::ViewPan {
@@ -885,7 +904,7 @@ impl Machine for Application {
                     right: more_right,
                     down: more_down,
                 },
-            ) if document == same => {
+            ) if document == same && finite(&[*right, *down, *more_right, *more_down]) => {
                 *right += more_right;
                 *down += more_down;
                 None
@@ -917,7 +936,12 @@ impl Machine for Application {
                     change: ZoomChange::Scale { factor: more },
                     anchor: same_anchor,
                 },
-            ) if document == same && anchor == same_anchor => {
+            ) if document == same
+                && anchor == same_anchor
+                && finite(&[*factor, *more])
+                && *factor > 0.0
+                && *more > 0.0 =>
+            {
                 *factor *= more;
                 None
             }

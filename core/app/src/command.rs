@@ -18,6 +18,11 @@ pub struct DocumentId(pub u64);
 #[serde(transparent)]
 pub struct JobId(pub u64);
 
+/// Names one sent command, so the sender can match a rejection to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Ticket(pub u64);
+
 /// A file the user chose, as the files service names it. Only that service
 /// knows what the token means.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

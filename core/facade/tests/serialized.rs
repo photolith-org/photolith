@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use photolith::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith::{
-    App, Command, DocumentId, Environment, FileToken, FrameData, Position, PreferenceValue, Setup,
-    Step, Stepper, Topic, ZoomChange,
+    App, Command, DocumentId, Environment, FileToken, FrameData, JobId, Position, PreferenceValue,
+    Setup, Step, Stepper, Topic, ZoomChange,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -74,7 +74,8 @@ fn busy_core() -> (App, Stepper, DocumentId) {
         anchor: Some(Position { x: 10.0, y: 10.0 }),
     })
     .unwrap();
-    // handle the zoom, then make one tile of the new grid
+    app.send(Command::JobCancel { job: JobId(999) }).unwrap();
+    // handle the zoom and the rejection, then make one tile of the new grid
     stepper.step();
     stepper.step();
     stepper.step();

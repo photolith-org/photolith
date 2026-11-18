@@ -31,7 +31,7 @@ pub use appearance::{AppearanceState, Theme, TokenEntry, TokenValue};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{
-    Command, Direction, DocumentId, Environment, FileToken, JobId, Position, ZoomChange,
+    Command, Direction, DocumentId, Environment, FileToken, JobId, Position, Ticket, ZoomChange,
 };
 pub use error::Error;
 pub use layout::{Design, LayoutState, Panel, PanelEntry, Region, RegionEntry, Side};
@@ -47,5 +47,5 @@ pub use text::{Bytes, Message, Text};
 pub use topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
     JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry, PreferenceRange,
-    PreferencesState, Topic, ViewEntry, ViewState,
+    PreferencesState, Rejection, RejectionEntry, RejectionsState, Topic, ViewEntry, ViewState,
 };
