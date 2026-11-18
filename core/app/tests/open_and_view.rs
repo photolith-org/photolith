@@ -54,6 +54,7 @@ impl Scenario {
             files: Arc::new(files),
             store: Arc::new(MemoryStore::default()),
             clock: Arc::new(SystemClock::new()),
+            memory: 8 << 30,
             environment: Environment::default(),
             log: "/logs/photolith.log".to_owned(),
             signal: Arc::new(move |change| seen.lock().unwrap().push(change)),
@@ -340,6 +341,7 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
         files: Arc::new(files),
         store: Arc::new(MemoryStore::default()),
         clock: Arc::new(SystemClock::new()),
+        memory: 8 << 30,
         environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),
         signal: Arc::new(move |change| {
@@ -493,4 +495,77 @@ fn the_appearance_gives_the_canvas_its_colors() {
         surround.value,
         photolith_app::TokenValue::Color([128, 128, 128])
     );
+}
+
+/// A core on a machine with `memory` bytes, holding one 700 by 300 image.
+fn with_memory(memory: u64) -> (App, Stepper) {
+    let files = MemoryFiles::default();
+    files.insert("/pictures/wide.png", png(700, 300));
+    files.insert("/pictures/small.png", png(20, 10));
+    App::stepped(Setup {
+        files: Arc::new(files),
+        store: Arc::new(MemoryStore::default()),
+        clock: Arc::new(SystemClock::new()),
+        memory,
+        environment: Environment::default(),
+        log: "/logs/photolith.log".to_owned(),
+        signal: Arc::new(|_| {}),
+    })
+}
+
+fn open_in(app: &App, stepper: &mut Stepper, path: &str) {
+    app.send(Command::DocumentOpen {
+        file: FileToken(path.to_owned()),
+    })
+    .unwrap();
+    while stepper.step() == Step::Worked {}
+}
+
+#[test]
+fn an_image_too_large_for_the_memory_limit_is_refused_with_the_numbers() {
+    // 75% of 1 MB is less than the image and its reduced copies need
+    let (app, mut stepper) = with_memory(1_000_000);
+    open_in(&app, &mut stepper, "/pictures/wide.png");
+
+    assert!(app.board().documents().state.documents.is_empty());
+    let notices = app.board().notices().state;
+    let told = &notices.notices[0].text;
+    assert_eq!(told.id(), "error-too-large");
+    let plain = told.as_str().replace(['\u{2068}', '\u{2069}'], "");
+    assert!(
+        plain.contains("needs 1.1 MB of memory and 750 kB is available"),
+        "{plain}"
+    );
+    let jobs = app.board().jobs().state;
+    assert!(matches!(jobs.jobs[0].state, JobState::Failed { .. }));
+}
+
+#[test]
+fn closing_a_document_gives_its_memory_back() {
+    // 75% of 2 MB holds the 1.1 MB image once, not twice
+    let (app, mut stepper) = with_memory(2_000_000);
+    open_in(&app, &mut stepper, "/pictures/wide.png");
+    let first = app.board().documents().state.active.unwrap();
+    app.send(Command::DocumentClose { document: first })
+        .unwrap();
+    while stepper.step() == Step::Worked {}
+    open_in(&app, &mut stepper, "/pictures/wide.png");
+    assert_eq!(app.board().documents().state.documents.len(), 1);
+    assert!(app.board().notices().state.notices.is_empty());
+}
+
+#[test]
+fn a_higher_limit_lets_a_refused_image_open() {
+    // the image needs about 1.1 MB: 75% of 1.4 MB is too little, 90% enough
+    let (app, mut stepper) = with_memory(1_400_000);
+    open_in(&app, &mut stepper, "/pictures/wide.png");
+    assert!(app.board().documents().state.documents.is_empty());
+
+    app.send(Command::PreferenceSet {
+        key: "memory.limit".to_owned(),
+        value: photolith_app::PreferenceValue::Number(90),
+    })
+    .unwrap();
+    open_in(&app, &mut stepper, "/pictures/wide.png");
+    assert_eq!(app.board().documents().state.documents.len(), 1);
 }

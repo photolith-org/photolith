@@ -27,6 +27,9 @@ pub struct Setup {
     pub store: Arc<dyn Store>,
     /// A monotonic clock.
     pub clock: Arc<dyn Clock>,
+    /// The machine's memory in bytes; the `memory.limit` preference takes
+    /// its share of this.
+    pub memory: u64,
     /// The user's settings at start; `environment.change` reports later
     /// changes.
     pub environment: Environment,

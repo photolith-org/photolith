@@ -20,7 +20,7 @@ use photolith_pixels::{AllocationError, DownsampleError, FormatMismatch, WriteEr
 
 pub use composite::Compositor;
 pub use frame::{Frame, FrameTile, GridId, StaleTile};
-pub use mip::{Mip, Pyramid, level_size};
+pub use mip::{Mip, Pyramid, level_size, pyramid_bytes};
 pub use screen::{Checker, ScreenTile, produce};
 pub use view::{
     Area, SCREEN_TILE, ScreenGrid, ScreenTileCoord, Spot, View, Viewport, ViewportSize, Zoom,

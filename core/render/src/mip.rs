@@ -44,6 +44,28 @@ pub const fn level_size(canvas: CanvasSize, level: u32) -> (u32, u32) {
     )
 }
 
+/// The level at which `canvas` is one pixel.
+const fn top_level(canvas: CanvasSize) -> u32 {
+    let longest = if canvas.width() > canvas.height() {
+        canvas.width()
+    } else {
+        canvas.height()
+    };
+    u32::BITS - (longest - 1).leading_zeros()
+}
+
+/// Bytes of pixel memory the reduced copies of a layer of `format` over
+/// `canvas` take; level 0 is the layer itself and not counted.
+#[must_use]
+pub fn pyramid_bytes(canvas: CanvasSize, format: PixelFormat) -> u64 {
+    (1..=top_level(canvas))
+        .map(|level| {
+            let (width, height) = level_size(canvas, level);
+            TileGrid::<Mip>::bytes_to_hold(format, strip(width, 0..height))
+        })
+        .fold(0, u64::saturating_add)
+}
+
 /// The rectangle from the origin of a level to `width`, `height`, with its
 /// rows limited to `rows`. Lengths at any level are at most twice a canvas
 /// length, which the canvas size keeps inside the coordinate range.
@@ -102,8 +124,7 @@ impl Pyramid {
         watch: &mut Watch<'_>,
     ) -> Result<Self, RenderError> {
         let format = base.pixels().format();
-        let longest = canvas.width().max(canvas.height());
-        let top = u32::BITS - (longest - 1).leading_zeros();
+        let top = top_level(canvas);
         let area = |level| {
             let (width, height) = level_size(canvas, level);
             u64::from(width) * u64::from(height)
@@ -202,7 +223,7 @@ mod tests {
     use photolith_document::{CanvasSize, Document};
     use photolith_pixels::{Progress, Rect, TileGrid};
 
-    use super::{Pyramid, STRIP_ROWS, level_size};
+    use super::{Pyramid, STRIP_ROWS, level_size, pyramid_bytes};
     use crate::RenderError;
     use crate::testing::{GRAY, GRAY_ALPHA, level, pyramid};
 
@@ -211,6 +232,16 @@ mod tests {
         let canvas = CanvasSize::new(5, 3).unwrap();
         let sizes = [0, 1, 2, 3, 4, 40].map(|level| level_size(canvas, level));
         assert_eq!(sizes, [(5, 3), (3, 2), (2, 1), (1, 1), (1, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn the_estimate_is_what_the_built_pyramid_holds() {
+        for (width, height) in [(1, 1), (700, 300), (5, 3), (1, 257)] {
+            let image = pyramid(GRAY, width, height, &vec![9; (width * height) as usize]);
+            let held: u64 = image.reduced.iter().map(TileGrid::bytes_held).sum();
+            let canvas = CanvasSize::new(width, height).unwrap();
+            assert_eq!(pyramid_bytes(canvas, GRAY), held, "{width}x{height}");
+        }
     }
 
     #[test]

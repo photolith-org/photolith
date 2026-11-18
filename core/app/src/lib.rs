@@ -8,6 +8,7 @@ mod app;
 mod appearance;
 mod application;
 mod board;
+mod budget;
 mod catalog;
 mod command;
 mod error;

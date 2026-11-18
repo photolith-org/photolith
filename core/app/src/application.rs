@@ -19,6 +19,7 @@ use crate::actor::{Flow, Machine, Mailbox};
 use crate::app::Setup;
 use crate::appearance::{Theme, Tokens};
 use crate::board::Board;
+use crate::budget::{self, Budget, Reservation};
 use crate::catalog::Catalog;
 use crate::command::{
     COMMANDS, Command, Direction, DocumentId, Environment, FileToken, JobId, Needs, Position,
@@ -114,6 +115,8 @@ struct Open {
     /// The grid now shown, read by queued tile tasks so that they skip
     /// their work once it is no longer wanted.
     shown: Arc<AtomicU64>,
+    /// Given back to the budget when the document is freed.
+    _memory: Reservation,
     id: DocumentId,
     file: FileToken,
     name: String,
@@ -155,6 +158,9 @@ pub(crate) struct Application {
     preferences_writable: bool,
     saves: Arc<Saves>,
     tokens: Tokens,
+    /// The machine's memory in bytes.
+    memory: u64,
+    budget: Arc<Budget>,
     catalog: Catalog,
     /// The languages the catalog was chosen for.
     languages: Vec<String>,
@@ -181,13 +187,17 @@ impl Application {
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let catalog = Catalog::new(&tags);
         let (table, found) = settings::load(&*setup.store, &PREFERENCES_FILE);
+        let preferences = Preferences::from_table(table);
+        let budget = Budget::new(budget::share(setup.memory, preferences.memory_limit()));
         let mut application = Self {
             board: wiring.board,
             pool: wiring.pool,
             mailbox: wiring.mailbox,
             files: setup.files,
             store: setup.store,
-            preferences: Preferences::from_table(table),
+            preferences,
+            memory: setup.memory,
+            budget,
             preferences_writable: found.writable(),
             saves: Arc::default(),
             tokens: Tokens::compiled(),
@@ -221,6 +231,8 @@ impl Application {
             .set(key, value)
             .map_err(|_| Rejected::Preference(key.to_owned()))?;
         if changed {
+            self.budget
+                .set_limit(budget::share(self.memory, self.preferences.memory_limit()));
             self.publish_preferences();
             if self.preferences_writable {
                 self.save_preferences();
@@ -385,6 +397,7 @@ impl Application {
         self.publish_jobs();
 
         let files = Arc::clone(&self.files);
+        let budget = Arc::clone(&self.budget);
         let mailbox = self.mailbox.clone();
         self.pool.submit(Urgency::Background, move || {
             let mut report = |stage, progress| {
@@ -394,7 +407,7 @@ impl Application {
                     progress,
                 });
             };
-            let ending = open::open(&*files, &file, &cancel, &mut report);
+            let ending = open::open(&*files, &file, &budget, &cancel, &mut report);
             mailbox.deliver(Input::Opened { job, ending });
         });
     }
@@ -495,6 +508,7 @@ impl Application {
             file,
             document: loaded.document,
             pyramid: loaded.pyramid,
+            _memory: loaded.memory,
             view,
             screen,
             stale: None,

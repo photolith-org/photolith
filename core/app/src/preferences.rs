@@ -172,6 +172,14 @@ impl Preferences {
         PreferencesState { preferences }
     }
 
+    /// The share of the machine's memory the app may use, in percent.
+    pub(crate) fn memory_limit(&self) -> u32 {
+        match self.value("memory.limit") {
+            Some(PreferenceValue::Number(percent)) => u32::try_from(percent).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// Sets `key` to `value`. Returns whether anything changed.
     pub(crate) fn set(&mut self, key: &str, value: PreferenceValue) -> Result<bool, Refusal> {
         let preference = find(key).ok_or(Refusal::UnknownKey)?;

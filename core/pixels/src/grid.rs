@@ -30,19 +30,23 @@ struct TileCoord {
 impl TileCoord {
     /// The tiles that hold at least one pixel of `rect`, row by row.
     fn covering<S: Space>(rect: Rect<S>) -> impl Iterator<Item = Self> {
-        // Floor division: plain division rounds toward zero and would put
-        // the pixels left of and above the origin into the wrong tile.
-        let (columns, rows) = if rect.is_empty() {
-            (0..0, 0..0)
-        } else {
-            let first = |edge: i32| edge.div_euclid(TILE);
-            let past = |edge: i32| (edge - 1).div_euclid(TILE) + 1;
-            (
-                first(rect.left())..past(rect.right()),
-                first(rect.top())..past(rect.bottom()),
-            )
-        };
+        let (columns, rows) = Self::spans(rect);
         rows.flat_map(move |y| columns.clone().map(move |x| Self { y, x }))
+    }
+
+    /// The tile columns and rows `rect` touches.
+    fn spans<S: Space>(rect: Rect<S>) -> (Range<i32>, Range<i32>) {
+        if rect.is_empty() {
+            return (0..0, 0..0);
+        }
+        // floor division, or pixels left of and above the origin land in
+        // the wrong tile
+        let first = |edge: i32| edge.div_euclid(TILE);
+        let past = |edge: i32| (edge - 1).div_euclid(TILE) + 1;
+        (
+            first(rect.left())..past(rect.right()),
+            first(rect.top())..past(rect.bottom()),
+        )
     }
 
     /// The pixels of this tile. The far edges of the last tile stop at the
@@ -78,6 +82,12 @@ fn shared_rows<S: Space>(
             (index(y.abs_diff(buffer.top())) * buffer_width + buffer_column) * pixel_bytes;
         (in_tile..in_tile + len, in_buffer..in_buffer + len)
     })
+}
+
+/// Bytes of one tile.
+fn tile_bytes(format: PixelFormat) -> u64 {
+    let pixel = u64::try_from(format.bytes_per_pixel()).unwrap_or(u64::MAX);
+    u64::from(TILE.unsigned_abs()).pow(2).saturating_mul(pixel)
 }
 
 /// Writing into a grid failed.
@@ -138,6 +148,25 @@ impl<S: Space> TileGrid<S> {
         self.format
     }
 
+    /// Bytes of pixel memory the grid holds now.
+    #[must_use]
+    pub fn bytes_held(&self) -> u64 {
+        u64::try_from(self.tiles.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(tile_bytes(self.format))
+    }
+
+    /// Bytes of pixel memory a grid of `format` holds once all of `rect` is
+    /// written. Storage is in whole tiles, so it's more than the pixels.
+    #[must_use]
+    pub fn bytes_to_hold(format: PixelFormat, rect: Rect<S>) -> u64 {
+        let (columns, rows) = TileCoord::spans(rect);
+        let count = |span: Range<i32>| u64::from(span.end.abs_diff(span.start));
+        count(columns)
+            .saturating_mul(count(rows))
+            .saturating_mul(tile_bytes(format))
+    }
+
     /// Fills `target` with the grid's pixels for the rectangle it covers.
     ///
     /// # Errors
@@ -172,8 +201,7 @@ impl<S: Space> TileGrid<S> {
         FormatMismatch::check(self.format, source.format())?;
         let rect = source.rect();
         let pixel_bytes = self.format.bytes_per_pixel();
-        let tile_bytes =
-            u64::from(TILE.unsigned_abs()).pow(2) * u64::try_from(pixel_bytes).unwrap_or(u64::MAX);
+        let tile_bytes = tile_bytes(self.format);
         for coord in TileCoord::covering(rect) {
             let tile = match self.tiles.entry(coord) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -309,6 +337,41 @@ mod tests {
             grid.write_from(&written).unwrap();
             assert_eq!(read(&grid, corner), written);
         }
+    }
+
+    #[test]
+    fn the_memory_to_hold_a_rectangle_counts_whole_tiles() {
+        let tile = 256 * 256 * 4;
+        let rect = rect(-300, -7, 270, 301);
+        assert_eq!(TileGrid::<Canvas>::bytes_to_hold(RGBA, rect), 12 * tile);
+        assert_eq!(
+            TileGrid::<Canvas>::bytes_to_hold(GRAY, rect),
+            12 * 256 * 256
+        );
+        assert_eq!(
+            TileGrid::<Canvas>::bytes_to_hold(RGBA, super::Rect::from_edges(4, 4, 4, 9)),
+            0
+        );
+
+        let mut grid = TileGrid::new(RGBA);
+        assert_eq!(grid.bytes_held(), 0);
+        grid.write_from(&patterned(RGBA, rect)).unwrap();
+        assert_eq!(
+            grid.bytes_held(),
+            TileGrid::<Canvas>::bytes_to_hold(RGBA, rect)
+        );
+    }
+
+    #[test]
+    fn memory_beyond_the_counting_range_saturates() {
+        // 2^24 tiles each way of 2^16 bytes is 2^64 bytes
+        let everything = rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        assert_eq!(
+            TileGrid::<Canvas>::bytes_to_hold(GRAY, everything),
+            u64::MAX
+        );
+        let half = rect(0, i32::MIN, i32::MAX, i32::MAX);
+        assert_eq!(TileGrid::<Canvas>::bytes_to_hold(GRAY, half), 1 << 63);
     }
 
     #[test]

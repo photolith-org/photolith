@@ -21,6 +21,7 @@ fn start(store: &Arc<MemoryStore>) -> (App, Stepper) {
         files: Arc::new(MemoryFiles::default()),
         store: Arc::clone(store) as _,
         clock: Arc::new(ManualClock::default()),
+        memory: 8 << 30,
         environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),
         signal: Arc::new(|_| {}),

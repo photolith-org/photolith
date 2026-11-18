@@ -8,11 +8,12 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use photolith_codecs::DecodeError;
+use photolith_codecs::{DecodeError, ImageInfo};
 use photolith_document::{CanvasSize, Document};
-use photolith_pixels::Progress;
-use photolith_render::{Pyramid, RenderError};
+use photolith_pixels::{Canvas, Progress, TileGrid};
+use photolith_render::{Pyramid, RenderError, pyramid_bytes};
 
+use crate::budget::{Budget, Reservation};
 use crate::command::FileToken;
 use crate::error::Error;
 use crate::services::Files;
@@ -30,6 +31,8 @@ pub(crate) enum Stage {
 pub(crate) struct Loaded {
     pub(crate) document: Document,
     pub(crate) pyramid: Arc<Pyramid>,
+    /// The document's memory; held as long as the document is open.
+    pub(crate) memory: Reservation,
 }
 
 /// How opening ended.
@@ -80,11 +83,12 @@ impl Reporter<'_> {
     }
 }
 
-/// Opens `file`. `report` is told of each stage and of the progress within
-/// it; the work stops as soon as `cancel` is set.
+/// Opens `file` if its memory fits `budget`. `report` hears each stage and
+/// its progress; the work stops once `cancel` is set.
 pub(crate) fn open(
     files: &dyn Files,
     file: &FileToken,
+    budget: &Arc<Budget>,
     cancel: &AtomicBool,
     report: &mut dyn FnMut(Stage, Option<f64>),
 ) -> Ending {
@@ -94,7 +98,7 @@ pub(crate) fn open(
         report,
         percent: None,
     };
-    match load(files, file, &name, &mut reporter) {
+    match load(files, file, &name, budget, &mut reporter) {
         Ok(loaded) => Ending::Loaded(Box::new(loaded)),
         Err(None) => Ending::Cancelled,
         Err(Some(error)) => Ending::Failed(error),
@@ -106,6 +110,7 @@ fn load(
     files: &dyn Files,
     file: &FileToken,
     name: &str,
+    budget: &Arc<Budget>,
     reporter: &mut Reporter<'_>,
 ) -> Result<Loaded, Option<Error>> {
     let stopped = |flow: ControlFlow<()>| if flow.is_break() { Err(None) } else { Ok(()) };
@@ -127,6 +132,14 @@ fn load(
             detail: format!("a canvas of {}x{} pixels", info.width, info.height),
         })
     })?;
+    let estimate = Estimate::new(canvas, &info, &bytes);
+    let mut memory = budget.reserve(estimate.peak).map_err(|available| {
+        Some(Error::TooLarge {
+            name: name.to_owned(),
+            needed: Bytes(estimate.peak),
+            limit: Bytes(available),
+        })
+    })?;
     stopped(reporter.stage(Stage::Decoding))?;
     let image = image
         .decode(&mut |progress| reporter.advance(Stage::Decoding, progress))
@@ -140,10 +153,37 @@ fn load(
         reporter.advance(Stage::Preparing, progress)
     })
     .map_err(render_error)?;
+    memory.shrink_to(estimate.kept);
     Ok(Loaded {
         document,
         pyramid: Arc::new(pyramid),
+        memory,
     })
+}
+
+/// The memory opening an image takes.
+struct Estimate {
+    /// At the worst moment: the file, the pixels and the decoder's working
+    /// memory, or later the pixels and the reduced copies.
+    peak: u64,
+    /// For as long as the document stays open.
+    kept: u64,
+}
+
+impl Estimate {
+    fn new(canvas: CanvasSize, info: &ImageInfo, file: &[u8]) -> Self {
+        let pixels = TileGrid::<Canvas>::bytes_to_hold(info.format, canvas.rect());
+        let reduced = pyramid_bytes(canvas, info.format);
+        let file = u64::try_from(file.len()).unwrap_or(u64::MAX);
+        let decoding = file
+            .saturating_add(pixels)
+            .saturating_add(info.working_bytes);
+        let kept = pixels.saturating_add(reduced);
+        Self {
+            peak: decoding.max(kept),
+            kept,
+        }
+    }
 }
 
 fn decode_error(error: DecodeError, name: &str) -> Option<Error> {

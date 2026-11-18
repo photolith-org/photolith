@@ -73,6 +73,7 @@ fn panning_goes_on_while_a_file_is_opening() {
         }),
         store: Arc::new(MemoryStore::default()),
         clock: Arc::new(SystemClock::new()),
+        memory: 8 << 30,
         environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),
         signal: Arc::new(move |change| {
