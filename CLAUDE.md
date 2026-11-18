@@ -102,6 +102,7 @@ Function design:
 Comments and prose:
 
 - Comment the reason, never the action. No history in comments: nothing about what changed, what was asked for, or what the old version did.
+- Keep comments short and plain; a fragment is fine. Spelling follows the locale in `typos.toml`.
 - Public items get one or two sentences stating the contract: units, coordinate space, alpha convention, errors.
 - No banners, no emoji, no commented-out code, no `TODO` without an issue reference.
 - Do not create README, summary or notes files that were not asked for.
