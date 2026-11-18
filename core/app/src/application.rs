@@ -6,18 +6,18 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use photolith_document::Document;
 use photolith_render::{
-    Checker, Frame, FrameTile, GridId, Pyramid, RenderError, ScreenGrid, ScreenTile,
-    ScreenTileCoord, Spot, StaleTile, View, ViewportSize, Zoom, produce,
+    Frame, FrameTile, GridId, Pyramid, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, Spot,
+    StaleTile, View, ViewportSize, Zoom, produce,
 };
 
 use crate::actor::{Flow, Machine, Mailbox};
 use crate::app::Setup;
+use crate::appearance::{Theme, Tokens};
 use crate::board::Board;
 use crate::catalog::Catalog;
 use crate::command::{
@@ -43,17 +43,6 @@ const ENDED_JOBS_KEPT: usize = 8;
 
 /// How many notices stay on the board. Chosen; nothing depends on it.
 const NOTICES_KEPT: usize = 8;
-
-/// The transparency checkerboard. Fixed until the appearance tokens exist
-/// (task K1-28), which will supply it.
-const CHECKER: Checker = Checker {
-    light: [255, 255, 255],
-    dark: [204, 204, 204],
-    square: match NonZeroU32::new(8) {
-        Some(square) => square,
-        None => NonZeroU32::MIN,
-    },
-};
 
 /// What the actor is sent.
 pub(crate) enum Input {
@@ -165,6 +154,7 @@ pub(crate) struct Application {
     /// wrote it or it could not be read.
     preferences_writable: bool,
     saves: Arc<Saves>,
+    tokens: Tokens,
     catalog: Catalog,
     /// The languages the catalog was chosen for.
     languages: Vec<String>,
@@ -200,6 +190,7 @@ impl Application {
             preferences: Preferences::from_table(table),
             preferences_writable: found.writable(),
             saves: Arc::default(),
+            tokens: Tokens::compiled(),
             catalog,
             languages,
             direction,
@@ -217,6 +208,7 @@ impl Application {
         application.publish_commands();
         application.publish_preferences();
         application.publish_layout();
+        application.publish_appearance();
         if let Found::Damaged { kept } = found {
             application.notify(&Error::SettingsDamaged { kept });
         }
@@ -599,12 +591,13 @@ impl Application {
             let mailbox = self.mailbox.clone();
             let grid = open.screen.id;
             let shown = Arc::clone(&open.shown);
+            let checker = self.tokens.checker();
             self.pool.submit(Urgency::Interactive, move || {
                 // A newer zoom has made this tile useless.
                 if shown.load(Ordering::Relaxed) != grid.0 {
                     return;
                 }
-                let tile = produce(&*pyramid, &shape, coord, CHECKER);
+                let tile = produce(&*pyramid, &shape, coord, checker);
                 mailbox.deliver(Input::TileMade {
                     document,
                     grid,
@@ -706,6 +699,12 @@ impl Application {
         self.publish_commands();
         self.publish_preferences();
         self.publish_layout();
+    }
+
+    fn publish_appearance(&self) {
+        // only the system theme exists so far
+        self.board
+            .publish_appearance(self.tokens.state(Theme::System));
     }
 
     fn publish_layout(&self) {

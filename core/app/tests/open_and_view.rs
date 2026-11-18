@@ -477,3 +477,20 @@ fn the_layout_mirrors_when_text_runs_from_right_to_left() {
     scenario.settle();
     assert_eq!(side_of_tools(&scenario), photolith_app::Side::Right);
 }
+
+#[test]
+fn the_appearance_gives_the_canvas_its_colors() {
+    let mut scenario = Scenario::new();
+    scenario.settle();
+    let appearance = scenario.app.board().appearance().state;
+    assert_eq!(appearance.theme, photolith_app::Theme::System);
+    let surround = appearance
+        .tokens
+        .iter()
+        .find(|token| token.key == "canvas.surround")
+        .unwrap();
+    assert_eq!(
+        surround.value,
+        photolith_app::TokenValue::Color([128, 128, 128])
+    );
+}

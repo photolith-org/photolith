@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Design tokens: every color and size Photolith draws itself.
+# Neutral placeholders until the project's own look exists.
+# Colors: sRGB #rrggbb. Lengths: device-independent pixels.
+
+version = 1
+
+[canvas]
+# around the canvas; same gray in light and dark
+surround = "#808080"
+# transparency checkerboard
+checker-light = "#ffffff"
+checker-dark = "#cccccc"
+checker-square = 8

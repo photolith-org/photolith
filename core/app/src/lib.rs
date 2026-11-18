@@ -5,6 +5,7 @@
 
 mod actor;
 mod app;
+mod appearance;
 mod application;
 mod board;
 mod catalog;
@@ -24,6 +25,7 @@ mod topics;
 
 pub use actor::{Refused, Step};
 pub use app::{App, Setup, Stepper};
+pub use appearance::{AppearanceState, Theme, TokenEntry, TokenValue};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{

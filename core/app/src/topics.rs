@@ -28,6 +28,8 @@ pub enum Topic {
     Preferences,
     /// Where everything is in the window: [`crate::LayoutState`].
     Layout,
+    /// The look of the app: [`crate::AppearanceState`].
+    Appearance,
 }
 
 /// The open documents, in the order of their tabs.

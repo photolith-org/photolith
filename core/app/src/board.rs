@@ -9,6 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use photolith_render::Frame;
 
+use crate::appearance::AppearanceState;
 use crate::command::DocumentId;
 use crate::layout::LayoutState;
 use crate::topics::{
@@ -84,6 +85,7 @@ pub struct Board {
     commands: Slot<CommandsState>,
     preferences: Slot<PreferencesState>,
     layout: Slot<LayoutState>,
+    appearance: Slot<AppearanceState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -98,6 +100,7 @@ impl Board {
             commands: Slot::default(),
             preferences: Slot::default(),
             layout: Slot::default(),
+            appearance: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
@@ -145,6 +148,12 @@ impl Board {
         self.layout.read()
     }
 
+    /// The look of the app.
+    #[must_use]
+    pub fn appearance(&self) -> Published<AppearanceState> {
+        self.appearance.read()
+    }
+
     /// The latest frame of a document's view, when one has been made.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
@@ -185,6 +194,11 @@ impl Board {
     pub(crate) fn publish_layout(&self, state: LayoutState) {
         self.layout.write(state);
         (self.signal)(Change::Topic(Topic::Layout));
+    }
+
+    pub(crate) fn publish_appearance(&self, state: AppearanceState) {
+        self.appearance.write(state);
+        (self.signal)(Change::Topic(Topic::Appearance));
     }
 
     /// Replaces a document's frame, or removes it when there is none.
