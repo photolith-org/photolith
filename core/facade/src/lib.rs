@@ -1,4 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The facade: the only crate a user interface may depend on.
+//! The only crate a user interface depends on.
+//!
+//! Six entry points: start the core with its services ([`App::start`],
+//! [`Setup`]), [`App::send`] a command, hear of changes through
+//! [`Setup::signal`], read a topic ([`Board::snapshot`]), and read a view's
+//! [`Board::frame`]. Everything that crosses is plain data; in serialized
+//! form a tile is a [`TileHandle`] and its pixels come from
+//! [`Board::pixels`]. Input forwarding comes with the canvas.
+
+pub use photolith_app::*;
+
+/// The version of everything that crosses the facade. Raised whenever a UI
+/// built against the old one would misread the new one.
+pub const PROTOCOL_VERSION: u32 = 1;

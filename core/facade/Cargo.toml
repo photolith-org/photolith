@@ -15,3 +15,8 @@ workspace = true
 
 [dependencies]
 photolith-app.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true

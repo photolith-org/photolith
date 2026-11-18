@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Everything that crosses the facade survives serialization unchanged.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "the lint guards code that handles input; a test that panics has simply failed"
+)]
+
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use photolith::memory::{ManualClock, MemoryFiles, MemoryStore};
+use photolith::{
+    App, Command, DocumentId, Environment, FileToken, FrameData, Position, PreferenceValue, Setup,
+    Step, Stepper, Topic, ZoomChange,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+fn round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: &T) {
+    let text = serde_json::to_string(value).unwrap();
+    let back: T = serde_json::from_str(&text).unwrap();
+    assert_eq!(&back, value, "{text}");
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&vec![120; (width * height * 4) as usize])
+        .unwrap();
+    writer.finish().unwrap();
+    bytes
+}
+
+/// A core with one document open, shown, and just zoomed: every topic has
+/// content and the frame has current and stale tiles.
+fn busy_core() -> (App, Stepper, DocumentId) {
+    let files = MemoryFiles::default();
+    files.insert("/a.png", png(600, 300));
+    files.insert("/b.txt", b"not an image".to_vec());
+    let (app, mut stepper) = App::stepped(Setup {
+        files: Arc::new(files),
+        store: Arc::new(MemoryStore::default()),
+        clock: Arc::new(ManualClock::default()),
+        memory: 8 << 30,
+        environment: Environment::default(),
+        log: "/logs/photolith.log".to_owned(),
+        signal: Arc::new(|_| {}),
+    });
+    let settle = |stepper: &mut Stepper| while stepper.step() == Step::Worked {};
+    for file in ["/a.png", "/b.txt"] {
+        app.send(Command::DocumentOpen {
+            file: FileToken(file.to_owned()),
+        })
+        .unwrap();
+        settle(&mut stepper);
+    }
+    let document = app.board().documents().state.active.unwrap();
+    app.send(Command::ViewResize {
+        document,
+        width: 400,
+        height: 300,
+    })
+    .unwrap();
+    settle(&mut stepper);
+    app.send(Command::ViewZoom {
+        document,
+        change: ZoomChange::StepIn,
+        anchor: Some(Position { x: 10.0, y: 10.0 }),
+    })
+    .unwrap();
+    // handle the zoom, then make one tile of the new grid
+    stepper.step();
+    stepper.step();
+    stepper.step();
+    (app, stepper, document)
+}
+
+#[test]
+fn every_topic_survives_serialization() {
+    let (app, _stepper, _) = busy_core();
+    for topic in Topic::ALL {
+        let snapshot = app.board().snapshot(topic);
+        assert!(snapshot.version > 0, "{topic:?} was never published");
+        round_trip(&snapshot);
+    }
+}
+
+#[test]
+fn a_frame_survives_serialization_and_its_pixels_come_by_handle() {
+    let (app, _stepper, document) = busy_core();
+    let frame: FrameData = app.board().frame_data(document).unwrap();
+    assert!(
+        !frame.tiles.is_empty() && !frame.stale.is_empty(),
+        "{frame:?}"
+    );
+    round_trip(&frame);
+
+    let native = app.board().frame(document).unwrap();
+    let first = &frame.tiles[0];
+    let pixels = app.board().pixels(&first.tile).unwrap();
+    assert!(
+        Arc::ptr_eq(&pixels, &native.tiles[0].tile.pixels),
+        "shared, not copied"
+    );
+    assert_eq!(pixels.len(), (first.width * first.height * 4) as usize);
+    assert!(app.board().pixels(&frame.stale[0].tile).is_some());
+
+    let mut gone = first.tile;
+    gone.version += 1;
+    assert!(app.board().pixels(&gone).is_none());
+}
+
+#[test]
+fn a_command_in_serialized_form_drives_the_core() {
+    let (app, mut stepper, _) = busy_core();
+    let text = r#"{"command":"preference.set","key":"memory.limit","value":40}"#;
+    let command: Command = serde_json::from_str(text).unwrap();
+    app.send(command).unwrap();
+    while stepper.step() == Step::Worked {}
+    let state = app.board().preferences().state;
+    let limit = state
+        .preferences
+        .iter()
+        .find(|entry| entry.key == "memory.limit")
+        .unwrap();
+    assert_eq!(limit.value, PreferenceValue::Number(40));
+}

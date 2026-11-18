@@ -19,6 +19,7 @@ mod open;
 mod panics;
 mod pool;
 mod preferences;
+mod serialized;
 mod services;
 mod settings;
 mod text;
@@ -36,7 +37,11 @@ pub use error::Error;
 pub use layout::{Design, LayoutState, Panel, PanelEntry, Region, RegionEntry, Side};
 pub use logging::log_to;
 pub use panics::log_panics;
+pub use photolith_render::{
+    Area, Frame, FrameTile, GridId, ScreenTile, ScreenTileCoord, StaleTile,
+};
 pub use preferences::PreferenceValue;
+pub use serialized::{FrameData, Snapshot, StaleData, TileData, TileHandle, TopicState};
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
 pub use topics::{

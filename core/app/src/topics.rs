@@ -116,6 +116,20 @@ pub enum JobState {
     Cancelled,
 }
 
+impl Topic {
+    /// Every topic.
+    pub const ALL: [Self; 8] = [
+        Self::Documents,
+        Self::View,
+        Self::Jobs,
+        Self::Notices,
+        Self::Commands,
+        Self::Preferences,
+        Self::Layout,
+        Self::Appearance,
+    ];
+}
+
 impl JobState {
     /// Whether the job has ended, one way or another.
     #[must_use]
