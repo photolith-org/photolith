@@ -269,6 +269,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "photolith-scenario"
+version = "0.0.0"
+dependencies = [
+ "photolith",
+ "photolith-golden",
+ "png",
+ "serde_json",
+]
+
+[[package]]
 name = "photolith-tools"
 version = "0.0.0"
 dependencies = [
