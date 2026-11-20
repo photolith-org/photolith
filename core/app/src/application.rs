@@ -16,7 +16,7 @@ use photolith_render::{
 
 use crate::actor::{Flow, Machine, Mailbox};
 use crate::app::Setup;
-use crate::appearance::{Theme, Tokens};
+use crate::appearance::{Mode, Tokens};
 use crate::board::Board;
 use crate::budget::{self, Budget, Reservation};
 use crate::catalog::Catalog;
@@ -153,6 +153,8 @@ pub(crate) struct Application {
     languages: Vec<String>,
     /// Which way the user's text runs.
     direction: Direction,
+    /// The system's own mode; matters under the system theme only.
+    platform_dark: bool,
     log: String,
     next_id: u64,
     documents: Vec<Open>,
@@ -171,6 +173,7 @@ impl Application {
     /// file, read once, before anything else happens.
     pub(crate) fn new(wiring: Wiring, setup: Setup) -> Self {
         let direction = setup.environment.direction;
+        let platform_dark = setup.environment.dark;
         let languages = setup.environment.languages;
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let catalog = Catalog::new(&tags);
@@ -192,6 +195,7 @@ impl Application {
             catalog,
             languages,
             direction,
+            platform_dark,
             log: setup.log,
             next_id: 1,
             documents: Vec::new(),
@@ -227,6 +231,9 @@ impl Application {
             self.budget
                 .set_limit(budget::share(self.memory, self.preferences.memory_limit()));
             self.publish_preferences();
+            if key.starts_with("appearance.") {
+                self.publish_appearance();
+            }
             if self.preferences_writable {
                 self.save_preferences();
             }
@@ -699,6 +706,10 @@ impl Application {
             self.direction = environment.direction;
             self.publish_layout();
         }
+        if environment.dark != self.platform_dark {
+            self.platform_dark = environment.dark;
+            self.publish_appearance();
+        }
         if environment.languages == self.languages {
             return;
         }
@@ -727,9 +738,17 @@ impl Application {
     }
 
     fn publish_appearance(&self) {
-        // only the system theme exists so far
-        self.board
-            .publish_appearance(self.tokens.state(Theme::System));
+        let platform = if self.platform_dark {
+            Mode::Dark
+        } else {
+            Mode::Light
+        };
+        let state = self.tokens.state(
+            &self.preferences.theme(),
+            &self.preferences.accent(),
+            platform,
+        );
+        self.board.publish_appearance(state);
     }
 
     fn publish_layout(&self) {

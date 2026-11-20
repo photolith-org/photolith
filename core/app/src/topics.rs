@@ -213,8 +213,8 @@ pub struct PreferencesState {
 pub enum PreferenceRange {
     /// One of these words.
     Choice {
-        /// The words, in the order to offer them.
-        choices: Vec<String>,
+        /// The words with their names, in the order to offer them.
+        choices: Vec<ChoiceEntry>,
     },
     /// A whole number from `min` to `max`.
     Number {
@@ -223,6 +223,15 @@ pub enum PreferenceRange {
         /// The largest value.
         max: i64,
     },
+}
+
+/// One value a choice preference offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceEntry {
+    /// The value, as `preference.set` takes it.
+    pub id: String,
+    /// Its name.
+    pub name: Text,
 }
 
 /// One preference.

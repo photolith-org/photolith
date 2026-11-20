@@ -450,19 +450,87 @@ fn the_layout_mirrors_when_text_runs_from_right_to_left() {
 }
 
 #[test]
-fn the_appearance_gives_the_canvas_its_colors() {
+fn the_app_starts_in_the_dark_palette_whatever_the_system_uses() {
     let mut scenario = Scenario::new();
     scenario.settle();
     let appearance = scenario.app.board().appearance().state;
-    assert_eq!(appearance.theme, photolith_app::Theme::System);
-    let surround = appearance
+    assert_eq!(appearance.theme, "dark");
+    assert_eq!(appearance.mode, Some(photolith_app::Mode::Dark));
+    let token = |state: &photolith_app::AppearanceState, key: &str| {
+        state
+            .tokens
+            .iter()
+            .find(|token| token.key == key)
+            .map(|token| token.value)
+    };
+    let gray = |level| Some(photolith_app::TokenValue::Color([level, level, level, 255]));
+    assert_eq!(token(&appearance, "canvas.surround"), gray(128));
+    assert_eq!(token(&appearance, "surface.window"), gray(0x22));
+    assert_eq!(token(&appearance, "accent.background"), None);
+
+    // the system turning light changes nothing
+    scenario.send(Command::EnvironmentChange {
+        environment: Environment::default(),
+    });
+    scenario.settle();
+    assert_eq!(
+        scenario.app.board().appearance().state.mode,
+        Some(photolith_app::Mode::Dark)
+    );
+
+    // a light palette with the white accent: black on light
+    for (key, value) in [
+        ("appearance.theme", "light"),
+        ("appearance.accent", "white"),
+    ] {
+        scenario.send(Command::PreferenceSet {
+            key: key.to_owned(),
+            value: photolith_app::PreferenceValue::Choice(value.to_owned()),
+        });
+    }
+    scenario.settle();
+    let light = scenario.app.board().appearance().state;
+    assert_eq!(light.mode, Some(photolith_app::Mode::Light));
+    assert_eq!(token(&light, "surface.window"), gray(0xfa));
+    assert_eq!(token(&light, "accent.background"), gray(0));
+}
+
+#[test]
+fn the_system_theme_leaves_colors_and_mode_to_the_platform() {
+    let mut scenario = Scenario::new();
+    for (key, value) in [
+        ("appearance.theme", "system"),
+        ("appearance.accent", "blue"),
+    ] {
+        scenario.send(Command::PreferenceSet {
+            key: key.to_owned(),
+            value: photolith_app::PreferenceValue::Choice(value.to_owned()),
+        });
+    }
+    scenario.send(Command::EnvironmentChange {
+        environment: Environment {
+            dark: true,
+            ..Environment::default()
+        },
+    });
+    scenario.settle();
+    let system = scenario.app.board().appearance().state;
+    assert_eq!(system.mode, None);
+    assert!(
+        system
+            .tokens
+            .iter()
+            .all(|token| !token.key.starts_with("surface."))
+    );
+    // the accent follows the platform's mode: blue's standalone shade for dark
+    let text = system
         .tokens
         .iter()
-        .find(|token| token.key == "canvas.surround")
-        .unwrap();
+        .find(|token| token.key == "accent.text")
+        .map(|token| token.value);
     assert_eq!(
-        surround.value,
-        photolith_app::TokenValue::Color([128, 128, 128])
+        text,
+        Some(photolith_app::TokenValue::Color([0x81, 0xd0, 0xff, 255]))
     );
 }
 

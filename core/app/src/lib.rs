@@ -27,7 +27,7 @@ mod topics;
 
 pub use actor::{Refused, Step};
 pub use app::{App, Setup, Stepper};
-pub use appearance::{AppearanceState, Theme, TokenEntry, TokenValue};
+pub use appearance::{AppearanceState, Mode, TokenEntry, TokenValue};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{
@@ -45,7 +45,7 @@ pub use serialized::{FrameData, Snapshot, StaleData, TileData, TileHandle, Topic
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
 pub use topics::{
-    CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
-    JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry, PreferenceRange,
+    ChoiceEntry, CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind,
+    JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry, PreferenceRange,
     PreferencesState, Rejection, RejectionEntry, RejectionsState, Topic, ViewEntry, ViewState,
 };

@@ -25,7 +25,27 @@ panel-history = History
 ## Preferences: a name, and a sentence saying what it does.
 
 preference-theme = Theme
-preference-theme-about = How { -app-name } looks. “System” follows the look of your desktop.
+preference-theme-about = The gray tones of windows and panels. “System” uses your desktop’s own colors and its light or dark setting.
+preference-accent = Accent color
+preference-accent-about = The color of highlighted controls. “System” uses your desktop’s accent color.
+
+## Values of the theme and accent preferences.
+
+theme-dark = Dark
+theme-light = Light
+theme-system = System
+accent-system = System
+accent-blue = Blue
+accent-teal = Teal
+accent-green = Green
+accent-yellow = Yellow
+accent-orange = Orange
+accent-red = Red
+accent-pink = Pink
+accent-purple = Purple
+accent-slate = Slate
+# shown black on light themes
+accent-white = White
 preference-memory-limit = Memory limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 

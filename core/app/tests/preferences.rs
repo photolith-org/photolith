@@ -72,7 +72,13 @@ fn a_changed_preference_is_published_and_written() {
         "version = 1\n\n[memory]\nlimit = 60\n"
     );
 
-    let entry = app.board().preferences().state.preferences[1].clone();
+    let state = app.board().preferences().state;
+    let entry = state
+        .preferences
+        .iter()
+        .find(|entry| entry.key == "memory.limit")
+        .unwrap()
+        .clone();
     assert_eq!(entry.label.as_str(), "Memory limit");
 }
 

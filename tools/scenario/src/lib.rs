@@ -144,7 +144,7 @@ impl Scenario {
             serde_json::from_value(tokens).map_err(|error| Trouble(error.to_string()))?;
         let surround = tokens.iter().find(|token| token.key == "canvas.surround");
         match surround.map(|token| token.value) {
-            Some(TokenValue::Color([red, green, blue])) => Ok([red, green, blue, 255]),
+            Some(TokenValue::Color(color)) => Ok(color),
             _ => Err(Trouble(
                 "no surround color in the appearance topic".to_owned(),
             )),

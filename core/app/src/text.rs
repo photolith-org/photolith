@@ -113,6 +113,38 @@ messages! {
     PreferenceMemoryLimit = "preference-memory-limit" {}
     /// What the preference for the memory limit does.
     PreferenceMemoryLimitAbout = "preference-memory-limit-about" {}
+    /// The name of the accent preference.
+    PreferenceAccent = "preference-accent" {}
+    /// What the accent preference does.
+    PreferenceAccentAbout = "preference-accent-about" {}
+    /// The dark gray theme.
+    ThemeDark = "theme-dark" {}
+    /// The light gray theme.
+    ThemeLight = "theme-light" {}
+    /// The theme that uses the desktop's own colors.
+    ThemeSystem = "theme-system" {}
+    /// The desktop's own accent.
+    AccentSystem = "accent-system" {}
+    /// A blue accent.
+    AccentBlue = "accent-blue" {}
+    /// A teal accent.
+    AccentTeal = "accent-teal" {}
+    /// A green accent.
+    AccentGreen = "accent-green" {}
+    /// A yellow accent.
+    AccentYellow = "accent-yellow" {}
+    /// An orange accent.
+    AccentOrange = "accent-orange" {}
+    /// A red accent.
+    AccentRed = "accent-red" {}
+    /// A pink accent.
+    AccentPink = "accent-pink" {}
+    /// A purple accent.
+    AccentPurple = "accent-purple" {}
+    /// A slate accent.
+    AccentSlate = "accent-slate" {}
+    /// A white accent, black on light themes.
+    AccentWhite = "accent-white" {}
     /// The preferences could not be understood and were reset.
     SettingsDamaged = "error-settings-damaged" {
         /// The name under which the old file was kept.

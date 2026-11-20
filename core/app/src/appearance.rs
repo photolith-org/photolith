@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Appearance as data: the design tokens, and the ones a UI needs under the
-//! chosen theme.
+//! Appearance as data: the design tokens, and the ones that apply under the
+//! chosen theme and accent.
 
 use std::num::NonZeroU32;
 
@@ -10,33 +10,71 @@ use photolith_render::Checker;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::preferences::Choice;
+use crate::text::Message;
+
 /// Compiled in, so the core reads no file.
 const TOKEN_FILE: &str = include_str!("../../../design/tokens/tokens.toml");
 
-/// What a token holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// An sRGB color.
-    Color,
-    /// A length in device-independent pixels.
-    Length,
+/// The theme that hands colors to the platform; every other theme is a
+/// palette in the token file.
+const SYSTEM: &str = "system";
+
+/// The interface themes; each but `system` has a `theme-<id>` group.
+pub(crate) static THEMES: [Choice; 3] = [
+    Choice::new("dark", Message::ThemeDark {}),
+    Choice::new("light", Message::ThemeLight {}),
+    Choice::new(SYSTEM, Message::ThemeSystem {}),
+];
+
+/// The accents; each but `system` has an `accent-<id>` group.
+pub(crate) static ACCENTS: [Choice; 11] = [
+    Choice::new(SYSTEM, Message::AccentSystem {}),
+    Choice::new("blue", Message::AccentBlue {}),
+    Choice::new("teal", Message::AccentTeal {}),
+    Choice::new("green", Message::AccentGreen {}),
+    Choice::new("yellow", Message::AccentYellow {}),
+    Choice::new("orange", Message::AccentOrange {}),
+    Choice::new("red", Message::AccentRed {}),
+    Choice::new("pink", Message::AccentPink {}),
+    Choice::new("purple", Message::AccentPurple {}),
+    Choice::new("slate", Message::AccentSlate {}),
+    Choice::new("white", Message::AccentWhite {}),
+];
+
+/// Surface colors every palette sets.
+const ROLES: [&str; 10] = [
+    "window", "view", "header", "sidebar", "card", "dialog", "popover", "text", "border", "shade",
+];
+
+/// Accent colors, as published: background, the text on it, standalone text.
+const ACCENT_ROLES: [&str; 3] = ["background", "foreground", "text"];
+
+/// Dark or light, for the toolkit's own controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    /// Dark controls on dark surfaces.
+    Dark,
+    /// Light controls on light surfaces.
+    Light,
 }
 
-/// Every token by key. Add new ones here and to the file; a test checks both
-/// agree.
-const SCHEMA: [(&str, Kind); 4] = [
-    ("canvas.surround", Kind::Color),
-    ("canvas.checker-light", Kind::Color),
-    ("canvas.checker-dark", Kind::Color),
-    ("canvas.checker-square", Kind::Length),
-];
+impl Mode {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
 
 /// The value of a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TokenValue {
-    /// An sRGB color: red, green and blue.
-    Color([u8; 3]),
+    /// An sRGB color: red, green, blue and straight alpha.
+    Color([u8; 4]),
     /// A length in device-independent pixels.
     Length(u32),
 }
@@ -44,84 +82,177 @@ pub enum TokenValue {
 /// One token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenEntry {
-    /// Its key, such as `canvas.surround`.
+    /// Its key: `canvas.surround`, `surface.window`, `accent.background`.
     pub key: String,
     /// Its value.
     pub value: TokenValue,
 }
 
-/// The look of the app.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Theme {
-    /// The platform's own look. The UI takes everything from its toolkit
-    /// except the published tokens.
-    #[default]
-    System,
-}
-
 /// The appearance to show.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceState {
-    /// The chosen theme.
-    pub theme: Theme,
-    /// The tokens that apply under it.
+    /// The theme's id: a palette such as `dark`, or `system`.
+    pub theme: String,
+    /// The toolkit's mode; none under `system`, which follows the platform.
+    pub mode: Option<Mode>,
+    /// The canvas tokens; `surface.*` unless the theme is `system`;
+    /// `accent.*` unless the accent is `system`.
     pub tokens: Vec<TokenEntry>,
 }
 
-/// The tokens, checked against the schema.
 #[derive(Clone, Debug)]
-pub(crate) struct Tokens(Vec<TokenEntry>);
+struct Palette {
+    id: String,
+    mode: Mode,
+    surfaces: Vec<TokenEntry>,
+}
 
-fn color(text: &str) -> Option<[u8; 3]> {
-    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+#[derive(Clone, Debug)]
+struct Accent {
+    id: String,
+    dark: Vec<TokenEntry>,
+    light: Vec<TokenEntry>,
+}
+
+/// The token file, checked against the schema.
+#[derive(Clone, Debug)]
+pub(crate) struct Tokens {
+    canvas: Vec<TokenEntry>,
+    palettes: Vec<Palette>,
+    accents: Vec<Accent>,
+}
+
+fn color(text: &str) -> Option<[u8; 4]> {
+    let hex = text
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6 || hex.len() == 8)?;
     let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
-    Some([channel(0)?, channel(2)?, channel(4)?])
+    let alpha = if hex.len() == 8 { channel(6)? } else { 255 };
+    Some([channel(0)?, channel(2)?, channel(4)?, alpha])
+}
+
+/// One group of the file, its keys checked off as they're read.
+struct Group<'a> {
+    name: String,
+    table: &'a Table,
+    read: Vec<String>,
+}
+
+impl<'a> Group<'a> {
+    fn new(file: &'a Table, name: String) -> Result<Self, String> {
+        let table = file
+            .get(&name)
+            .and_then(Value::as_table)
+            .ok_or_else(|| format!("`{name}` is missing"))?;
+        Ok(Self {
+            name,
+            table,
+            read: Vec::new(),
+        })
+    }
+
+    fn value(&mut self, key: &str) -> Result<&'a Value, String> {
+        self.read.push(key.to_owned());
+        self.table
+            .get(key)
+            .ok_or_else(|| format!("`{}.{key}` is missing", self.name))
+    }
+
+    fn color(&mut self, key: &str, published: String) -> Result<TokenEntry, String> {
+        let value = self.value(key)?.as_str().and_then(color);
+        let value = value.ok_or_else(|| format!("`{}.{key}` is not a color", self.name))?;
+        Ok(TokenEntry {
+            key: published,
+            value: TokenValue::Color(value),
+        })
+    }
+
+    /// Fails on a key nothing read.
+    fn finish(self) -> Result<(), String> {
+        match self.table.keys().find(|key| !self.read.contains(key)) {
+            Some(extra) => Err(format!("`{}.{extra}` is not in the schema", self.name)),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The tokens in `file`, or what is wrong with it.
 fn read(file: &str) -> Result<Tokens, String> {
     let table: Table = toml::from_str(file).map_err(|error| error.to_string())?;
+    let mut groups = vec!["canvas".to_owned()];
+
+    let mut canvas = Group::new(&table, "canvas".to_owned())?;
     let mut tokens = Vec::new();
-    for (key, kind) in SCHEMA {
-        let (group, name) = key
-            .split_once('.')
-            .ok_or_else(|| format!("`{key}` has no group"))?;
-        let value = table
-            .get(group)
-            .and_then(Value::as_table)
-            .and_then(|group| group.get(name))
-            .ok_or_else(|| format!("`{key}` is missing"))?;
-        let value = match (kind, value) {
-            (Kind::Color, Value::String(text)) => color(text).map(TokenValue::Color),
-            (Kind::Length, Value::Integer(length)) => {
-                u32::try_from(*length).ok().map(TokenValue::Length)
-            }
-            _ => None,
-        };
-        let value = value.ok_or_else(|| format!("`{key}` is not a {kind:?}"))?;
-        tokens.push(TokenEntry {
-            key: key.to_owned(),
-            value,
-        });
+    for key in ["surround", "checker-light", "checker-dark"] {
+        tokens.push(canvas.color(key, format!("canvas.{key}"))?);
     }
-    let known = |group: &str, name: &str| {
-        SCHEMA
+    let square = canvas
+        .value("checker-square")?
+        .as_integer()
+        .and_then(|length| u32::try_from(length).ok());
+    let square = square.ok_or("`canvas.checker-square` is not a length")?;
+    tokens.push(TokenEntry {
+        key: "canvas.checker-square".to_owned(),
+        value: TokenValue::Length(square),
+    });
+    canvas.finish()?;
+
+    let mut palettes = Vec::new();
+    for theme in THEMES.iter().filter(|theme| theme.id != SYSTEM) {
+        let name = format!("theme-{}", theme.id);
+        let mut group = Group::new(&table, name.clone())?;
+        let mode = match group.value("mode")?.as_str() {
+            Some("dark") => Mode::Dark,
+            Some("light") => Mode::Light,
+            _ => return Err(format!("`{name}.mode` is neither dark nor light")),
+        };
+        let surfaces = ROLES
             .iter()
-            .any(|(key, _)| *key == format!("{group}.{name}"))
-    };
-    for (group, names) in &table {
-        let Some(names) = names.as_table() else {
-            if group != "version" {
-                return Err(format!("`{group}` is not a group"));
-            }
-            continue;
-        };
-        if let Some(name) = names.keys().find(|name| !known(group, name)) {
-            return Err(format!("`{group}.{name}` is not in the schema"));
-        }
+            .map(|role| group.color(role, format!("surface.{role}")))
+            .collect::<Result<_, _>>()?;
+        group.finish()?;
+        palettes.push(Palette {
+            id: theme.id.to_owned(),
+            mode,
+            surfaces,
+        });
+        groups.push(name);
     }
-    Ok(Tokens(tokens))
+
+    let mut accents = Vec::new();
+    for accent in ACCENTS.iter().filter(|accent| accent.id != SYSTEM) {
+        let name = format!("accent-{}", accent.id);
+        let mut group = Group::new(&table, name.clone())?;
+        let mut mode = |mode: Mode| -> Result<Vec<TokenEntry>, String> {
+            ACCENT_ROLES
+                .iter()
+                .map(|role| {
+                    group.color(&format!("{}-{role}", mode.key()), format!("accent.{role}"))
+                })
+                .collect()
+        };
+        let dark = mode(Mode::Dark)?;
+        let light = mode(Mode::Light)?;
+        group.finish()?;
+        accents.push(Accent {
+            id: accent.id.to_owned(),
+            dark,
+            light,
+        });
+        groups.push(name);
+    }
+
+    if let Some(extra) = table
+        .keys()
+        .find(|key| *key != "version" && !groups.contains(key))
+    {
+        return Err(format!("`{extra}` is not in the schema"));
+    }
+    Ok(Tokens {
+        canvas: tokens,
+        palettes,
+        accents,
+    })
 }
 
 impl Tokens {
@@ -130,114 +261,175 @@ impl Tokens {
     pub(crate) fn compiled() -> Self {
         read(TOKEN_FILE).unwrap_or_else(|problem| {
             log::error!("the token file is wrong: {problem}");
-            Self(Vec::new())
+            Self {
+                canvas: Vec::new(),
+                palettes: Vec::new(),
+                accents: Vec::new(),
+            }
         })
     }
 
-    fn get(&self, key: &str) -> Option<TokenValue> {
-        self.0
+    fn canvas(&self, key: &str) -> Option<TokenValue> {
+        self.canvas
             .iter()
             .find(|token| token.key == key)
             .map(|token| token.value)
     }
 
-    fn color(&self, key: &str) -> [u8; 3] {
-        match self.get(key) {
-            Some(TokenValue::Color(color)) => color,
-            _ => [128; 3],
-        }
-    }
-
     /// The transparency checkerboard. Square size taken as device pixels
     /// until the display scale reaches the core.
     pub(crate) fn checker(&self) -> Checker {
-        let square = match self.get("canvas.checker-square") {
+        let color = |key| match self.canvas(key) {
+            Some(TokenValue::Color([red, green, blue, _])) => [red, green, blue],
+            _ => [128; 3],
+        };
+        let square = match self.canvas("canvas.checker-square") {
             Some(TokenValue::Length(length)) => length,
             _ => 8,
         };
         Checker {
-            light: self.color("canvas.checker-light"),
-            dark: self.color("canvas.checker-dark"),
+            light: color("canvas.checker-light"),
+            dark: color("canvas.checker-dark"),
             square: NonZeroU32::new(square).unwrap_or(NonZeroU32::MIN),
         }
     }
 
-    /// What a UI needs under `theme`. For the system theme: just the canvas
-    /// tokens, which are the same on every platform.
-    pub(crate) fn state(&self, theme: Theme) -> AppearanceState {
-        let tokens = match theme {
-            Theme::System => self
-                .0
-                .iter()
-                .filter(|token| token.key.starts_with("canvas."))
-                .cloned()
-                .collect(),
-        };
-        AppearanceState { theme, tokens }
+    /// What applies under `theme` and `accent`. `platform` is the system's
+    /// own mode, which picks the accent's shades under the system theme.
+    pub(crate) fn state(&self, theme: &str, accent: &str, platform: Mode) -> AppearanceState {
+        let mut tokens = self.canvas.clone();
+        let palette = self.palettes.iter().find(|palette| palette.id == theme);
+        if let Some(palette) = palette {
+            tokens.extend(palette.surfaces.iter().cloned());
+        }
+        let mode = palette.map_or(platform, |palette| palette.mode);
+        if let Some(accent) = self.accents.iter().find(|candidate| candidate.id == accent) {
+            let shades = match mode {
+                Mode::Dark => &accent.dark,
+                Mode::Light => &accent.light,
+            };
+            tokens.extend(shades.iter().cloned());
+        }
+        AppearanceState {
+            theme: theme.to_owned(),
+            mode: palette.map(|palette| palette.mode),
+            tokens,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TOKEN_FILE, Theme, TokenValue, color, read};
+    use super::{Mode, TOKEN_FILE, TokenValue, color, read};
+
+    fn value(state: &super::AppearanceState, key: &str) -> Option<TokenValue> {
+        state
+            .tokens
+            .iter()
+            .find(|token| token.key == key)
+            .map(|token| token.value)
+    }
 
     #[test]
-    fn the_token_file_matches_the_schema() {
+    fn the_token_file_has_every_palette_and_accent() {
         let tokens = read(TOKEN_FILE).unwrap();
-        assert_eq!(
-            tokens.get("canvas.surround"),
-            Some(TokenValue::Color([128, 128, 128]))
-        );
+        assert_eq!(tokens.palettes.len(), 2);
+        assert_eq!(tokens.accents.len(), 10);
         assert_eq!(tokens.checker().square.get(), 8);
     }
 
     #[test]
-    fn a_token_missing_misnamed_or_of_the_wrong_kind_is_found() {
-        let whole = "[canvas]\nsurround = \"#808080\"\nchecker-light = \"#ffffff\"\nchecker-dark = \"#cccccc\"\nchecker-square = 8\n";
-        assert!(read(whole).is_ok());
+    fn a_missing_misnamed_or_wrong_token_is_found() {
+        let broken = |from: &str, to: &str| {
+            let file = TOKEN_FILE.replacen(from, to, 1);
+            assert_ne!(file, TOKEN_FILE, "{from}");
+            read(&file).unwrap_err()
+        };
+        assert!(broken("surround =", "around =").contains("canvas.surround"));
+        assert!(broken("checker-square = 8", "checker-square = \"8\"").contains("checker-square"));
+        assert!(broken("window = \"#222222\"", "window = \"gray\"").contains("theme-dark.window"));
+        assert!(broken("mode = \"light\"", "mode = \"dim\"").contains("theme-light.mode"));
+        assert!(broken("[accent-teal]", "[accent-cyan]").contains("accent-teal"));
         assert!(
-            read(&whole.replace("surround", "around"))
-                .unwrap_err()
-                .contains("canvas.surround")
+            broken(
+                "view = \"#1d1d1d\"",
+                "view = \"#1d1d1d\"\nglow = \"#ffffff\""
+            )
+            .contains("theme-dark.glow")
         );
-        assert!(
-            read(&whole.replace("8\n", "\"8\"\n"))
-                .unwrap_err()
-                .contains("checker-square")
-        );
-        assert!(
-            read(&format!("{whole}extra = 1\n"))
-                .unwrap_err()
-                .contains("canvas.extra")
-        );
-        assert!(read(&whole.replace("#ffffff", "white")).is_err());
+        assert!(broken("[canvas]", "[later]\nkey = 1\n\n[canvas]").contains("`later`"));
     }
 
     #[test]
-    fn colors_are_six_hex_digits_after_a_hash() {
-        assert_eq!(color("#0a1B2c"), Some([10, 27, 44]));
-        assert_eq!(color("0a1b2c"), None);
-        assert_eq!(color("#0a1b2"), None);
-        assert_eq!(color("#0a1b2g"), None);
-        assert_eq!(color("#éé1b2c"), None);
+    fn colors_are_hex_with_optional_alpha() {
+        assert_eq!(color("#0a1B2c"), Some([10, 27, 44, 255]));
+        assert_eq!(color("#0a1b2c80"), Some([10, 27, 44, 128]));
+        for bad in ["0a1b2c", "#0a1b2", "#0a1b2g", "#éé1b2c", "#0a1b2c8"] {
+            assert_eq!(color(bad), None, "{bad}");
+        }
     }
 
     #[test]
-    fn the_system_theme_publishes_the_canvas_tokens() {
-        let state = read(TOKEN_FILE).unwrap().state(Theme::System);
-        let keys: Vec<&str> = state
-            .tokens
-            .iter()
-            .map(|token| token.key.as_str())
-            .collect();
+    fn a_palette_sets_the_surfaces_and_the_mode() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        let dark = tokens.state("dark", "system", Mode::Light);
+        assert_eq!(dark.mode, Some(Mode::Dark));
         assert_eq!(
-            keys,
-            [
-                "canvas.surround",
-                "canvas.checker-light",
-                "canvas.checker-dark",
-                "canvas.checker-square"
-            ]
+            value(&dark, "surface.window"),
+            Some(TokenValue::Color([0x22, 0x22, 0x22, 255]))
         );
+        assert_eq!(
+            value(&dark, "canvas.surround"),
+            Some(TokenValue::Color([128, 128, 128, 255]))
+        );
+        assert_eq!(value(&dark, "accent.background"), None);
+    }
+
+    #[test]
+    fn the_system_theme_leaves_surfaces_and_mode_to_the_platform() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        let system = tokens.state("system", "system", Mode::Dark);
+        assert_eq!(system.mode, None);
+        assert!(
+            system
+                .tokens
+                .iter()
+                .all(|token| token.key.starts_with("canvas."))
+        );
+    }
+
+    #[test]
+    fn an_accent_takes_the_shades_of_the_mode_in_use() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        let text = |theme, platform| value(&tokens.state(theme, "blue", platform), "accent.text");
+        assert_eq!(
+            text("dark", Mode::Light),
+            Some(TokenValue::Color([0x81, 0xd0, 0xff, 255]))
+        );
+        assert_eq!(
+            text("light", Mode::Dark),
+            Some(TokenValue::Color([0x04, 0x61, 0xbe, 255]))
+        );
+        // under the system theme the platform's mode decides
+        assert_eq!(
+            text("system", Mode::Light),
+            Some(TokenValue::Color([0x04, 0x61, 0xbe, 255]))
+        );
+    }
+
+    #[test]
+    fn white_turns_black_on_a_light_theme() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        let background = |theme| {
+            value(
+                &tokens.state(theme, "white", Mode::Dark),
+                "accent.background",
+            )
+        };
+        assert_eq!(
+            background("dark"),
+            Some(TokenValue::Color([255, 255, 255, 255]))
+        );
+        assert_eq!(background("light"), Some(TokenValue::Color([0, 0, 0, 255])));
     }
 }

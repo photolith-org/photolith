@@ -1,16 +1,131 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Design tokens: every color and size Photolith draws itself.
-# Neutral placeholders until the project's own look exists.
-# Colors: sRGB #rrggbb. Lengths: device-independent pixels.
+# Design tokens: every color and size Photolith sets itself.
+# Colors: sRGB #rrggbb, or #rrggbbaa with straight alpha.
+# Lengths: device-independent pixels.
 
 version = 1
 
 [canvas]
-# around the canvas; same gray in light and dark
+# around the canvas; the same gray under every theme
 surround = "#808080"
 # transparency checkerboard
 checker-light = "#ffffff"
 checker-dark = "#cccccc"
 checker-square = 8
+
+# Interface themes: gray palettes for backgrounds and surfaces only.
+# Both are libadwaita 1.10's defaults with the blue removed at the same
+# Oklab lightness; alphas from its shade and border colors. More palettes
+# are decided with the first app.
+
+[theme-dark]
+mode = "dark"
+window = "#222222"
+view = "#1d1d1d"
+header = "#2e2e2e"
+sidebar = "#2e2e2e"
+card = "#ffffff14"
+dialog = "#363636"
+popover = "#363636"
+text = "#ffffff"
+border = "#0000005c"
+shade = "#00000040"
+
+[theme-light]
+mode = "light"
+window = "#fafafa"
+view = "#ffffff"
+header = "#ffffff"
+sidebar = "#ebebeb"
+card = "#ffffff"
+dialog = "#fafafa"
+popover = "#ffffff"
+text = "#000000cc"
+border = "#00000012"
+shade = "#00000012"
+
+# Accents: background, the text on it, and standalone accent text, for dark
+# and light themes. Values from libadwaita 1.10's documentation; white is
+# ours and turns black on light themes.
+
+[accent-blue]
+dark-background = "#3584e4"
+dark-foreground = "#ffffff"
+dark-text = "#81d0ff"
+light-background = "#3584e4"
+light-foreground = "#ffffff"
+light-text = "#0461be"
+
+[accent-teal]
+dark-background = "#2190a4"
+dark-foreground = "#ffffff"
+dark-text = "#7bdff4"
+light-background = "#2190a4"
+light-foreground = "#ffffff"
+light-text = "#007184"
+
+[accent-green]
+dark-background = "#3a944a"
+dark-foreground = "#ffffff"
+dark-text = "#8de698"
+light-background = "#3a944a"
+light-foreground = "#ffffff"
+light-text = "#15772e"
+
+[accent-yellow]
+dark-background = "#c88800"
+dark-foreground = "#ffffff"
+dark-text = "#ffc057"
+light-background = "#c88800"
+light-foreground = "#ffffff"
+light-text = "#905300"
+
+[accent-orange]
+dark-background = "#ed5b00"
+dark-foreground = "#ffffff"
+dark-text = "#ff9c5b"
+light-background = "#ed5b00"
+light-foreground = "#ffffff"
+light-text = "#b62200"
+
+[accent-red]
+dark-background = "#e62d42"
+dark-foreground = "#ffffff"
+dark-text = "#ff888c"
+light-background = "#e62d42"
+light-foreground = "#ffffff"
+light-text = "#c00023"
+
+[accent-pink]
+dark-background = "#d56199"
+dark-foreground = "#ffffff"
+dark-text = "#ffa0d8"
+light-background = "#d56199"
+light-foreground = "#ffffff"
+light-text = "#a2326c"
+
+[accent-purple]
+dark-background = "#9141ac"
+dark-foreground = "#ffffff"
+dark-text = "#fba7ff"
+light-background = "#9141ac"
+light-foreground = "#ffffff"
+light-text = "#8939a4"
+
+[accent-slate]
+dark-background = "#6f8396"
+dark-foreground = "#ffffff"
+dark-text = "#bbd1e5"
+light-background = "#6f8396"
+light-foreground = "#ffffff"
+light-text = "#526678"
+
+[accent-white]
+dark-background = "#ffffff"
+dark-foreground = "#000000"
+dark-text = "#ffffff"
+light-background = "#000000"
+light-foreground = "#ffffff"
+light-text = "#000000"

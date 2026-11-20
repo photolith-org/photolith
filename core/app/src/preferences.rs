@@ -7,9 +7,10 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::appearance::{ACCENTS, THEMES};
 use crate::catalog::Catalog;
 use crate::text::Message;
-use crate::topics::{PreferenceEntry, PreferenceRange, PreferencesState};
+use crate::topics::{ChoiceEntry, PreferenceEntry, PreferenceRange, PreferencesState};
 
 /// A value of a preference, as a command carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,11 +22,23 @@ pub enum PreferenceValue {
     Choice(String),
 }
 
+/// One value of a choice preference, with its name for the user.
+pub(crate) struct Choice {
+    pub(crate) id: &'static str,
+    name: Message,
+}
+
+impl Choice {
+    pub(crate) const fn new(id: &'static str, name: Message) -> Self {
+        Self { id, name }
+    }
+}
+
 /// What values a preference takes, and its default.
 pub(crate) enum Kind {
     /// One of `choices`.
     Choice {
-        choices: &'static [&'static str],
+        choices: &'static [Choice],
         default: &'static str,
     },
     /// A whole number from `min` to `max`.
@@ -43,15 +56,24 @@ pub(crate) struct Preference {
 
 /// Every preference. Adding one means adding its entry; the preferences
 /// window and the export are made from this table.
-pub(crate) const PREFERENCES: [Preference; 2] = [
+pub(crate) static PREFERENCES: [Preference; 3] = [
     Preference {
         key: "appearance.theme",
         kind: Kind::Choice {
-            choices: &["system"],
-            default: "system",
+            choices: &THEMES,
+            default: "dark",
         },
         label: Message::PreferenceTheme {},
         description: Message::PreferenceThemeAbout {},
+    },
+    Preference {
+        key: "appearance.accent",
+        kind: Kind::Choice {
+            choices: &ACCENTS,
+            default: "system",
+        },
+        label: Message::PreferenceAccent {},
+        description: Message::PreferenceAccentAbout {},
     },
     Preference {
         key: "memory.limit",
@@ -92,7 +114,7 @@ impl Preference {
     fn accepts(&self, value: &PreferenceValue) -> bool {
         match (&self.kind, value) {
             (Kind::Choice { choices, .. }, PreferenceValue::Choice(choice)) => {
-                choices.contains(&choice.as_str())
+                choices.iter().any(|offered| offered.id == choice)
             }
             (Kind::Number { min, max, .. }, PreferenceValue::Number(number)) => {
                 (min..=max).contains(&number)
@@ -160,7 +182,13 @@ impl Preferences {
                 description: catalog.text(&preference.description),
                 range: match preference.kind {
                     Kind::Choice { choices, .. } => PreferenceRange::Choice {
-                        choices: choices.iter().map(|choice| (*choice).to_owned()).collect(),
+                        choices: choices
+                            .iter()
+                            .map(|choice| ChoiceEntry {
+                                id: choice.id.to_owned(),
+                                name: catalog.text(&choice.name),
+                            })
+                            .collect(),
                     },
                     Kind::Number { min, max, .. } => PreferenceRange::Number { min, max },
                 },
@@ -170,6 +198,23 @@ impl Preferences {
             })
             .collect();
         PreferencesState { preferences }
+    }
+
+    /// The interface theme's id.
+    pub(crate) fn theme(&self) -> String {
+        self.choice("appearance.theme")
+    }
+
+    /// The accent's id.
+    pub(crate) fn accent(&self) -> String {
+        self.choice("appearance.accent")
+    }
+
+    fn choice(&self, key: &str) -> String {
+        match self.value(key) {
+            Some(PreferenceValue::Choice(choice)) => choice,
+            _ => String::new(),
+        }
     }
 
     /// The share of the machine's memory the app may use, in percent.
@@ -245,7 +290,7 @@ mod tests {
         assert_eq!(preferences.value("memory.limit"), Some(number(75)));
         assert_eq!(
             preferences.value("appearance.theme"),
-            Some(PreferenceValue::Choice("system".to_owned()))
+            Some(PreferenceValue::Choice("dark".to_owned()))
         );
         assert_eq!(preferences.value("memory.nothing"), None);
     }
