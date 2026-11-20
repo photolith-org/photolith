@@ -43,6 +43,19 @@ pub struct DocumentsState {
     pub documents: Vec<DocumentEntry>,
     /// The document whose tab is shown.
     pub active: Option<DocumentId>,
+    /// The window's title.
+    pub title: Text,
+    /// What the window shows with no document open.
+    pub empty: EmptyState,
+}
+
+/// The window's empty state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmptyState {
+    /// The heading.
+    pub title: Text,
+    /// The line under it.
+    pub hint: Text,
 }
 
 /// One open document.

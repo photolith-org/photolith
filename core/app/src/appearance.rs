@@ -95,8 +95,8 @@ pub struct AppearanceState {
     pub theme: String,
     /// The toolkit's mode; none under `system`, which follows the platform.
     pub mode: Option<Mode>,
-    /// The canvas tokens; `surface.*` unless the theme is `system`;
-    /// `accent.*` unless the accent is `system`.
+    /// `canvas.*` and `layout.*` always; `surface.*` unless the theme is
+    /// `system`; `accent.*` unless the accent is `system`.
     pub tokens: Vec<TokenEntry>,
 }
 
@@ -158,6 +158,18 @@ impl<'a> Group<'a> {
             .ok_or_else(|| format!("`{}.{key}` is missing", self.name))
     }
 
+    fn length(&mut self, key: &str, published: String) -> Result<TokenEntry, String> {
+        let value = self
+            .value(key)?
+            .as_integer()
+            .and_then(|length| u32::try_from(length).ok());
+        let value = value.ok_or_else(|| format!("`{}.{key}` is not a length", self.name))?;
+        Ok(TokenEntry {
+            key: published,
+            value: TokenValue::Length(value),
+        })
+    }
+
     fn color(&mut self, key: &str, published: String) -> Result<TokenEntry, String> {
         let value = self.value(key)?.as_str().and_then(color);
         let value = value.ok_or_else(|| format!("`{}.{key}` is not a color", self.name))?;
@@ -179,23 +191,20 @@ impl<'a> Group<'a> {
 /// The tokens in `file`, or what is wrong with it.
 fn read(file: &str) -> Result<Tokens, String> {
     let table: Table = toml::from_str(file).map_err(|error| error.to_string())?;
-    let mut groups = vec!["canvas".to_owned()];
+    let mut groups = vec!["canvas".to_owned(), "layout".to_owned()];
 
     let mut canvas = Group::new(&table, "canvas".to_owned())?;
     let mut tokens = Vec::new();
     for key in ["surround", "checker-light", "checker-dark"] {
         tokens.push(canvas.color(key, format!("canvas.{key}"))?);
     }
-    let square = canvas
-        .value("checker-square")?
-        .as_integer()
-        .and_then(|length| u32::try_from(length).ok());
-    let square = square.ok_or("`canvas.checker-square` is not a length")?;
-    tokens.push(TokenEntry {
-        key: "canvas.checker-square".to_owned(),
-        value: TokenValue::Length(square),
-    });
+    tokens.push(canvas.length("checker-square", "canvas.checker-square".to_owned())?);
     canvas.finish()?;
+    let mut layout = Group::new(&table, "layout".to_owned())?;
+    for key in ["tools-width", "panels-width"] {
+        tokens.push(layout.length(key, format!("layout.{key}"))?);
+    }
+    layout.finish()?;
 
     let mut palettes = Vec::new();
     for theme in THEMES.iter().filter(|theme| theme.id != SYSTEM) {
@@ -394,7 +403,11 @@ mod tests {
             system
                 .tokens
                 .iter()
-                .all(|token| token.key.starts_with("canvas."))
+                .all(|token| !token.key.starts_with("surface."))
+        );
+        assert_eq!(
+            value(&system, "layout.panels-width"),
+            Some(TokenValue::Length(280))
         );
     }
 

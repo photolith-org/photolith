@@ -33,9 +33,9 @@ use crate::services::{Files, Store};
 use crate::settings::{self, Found, PREFERENCES_FILE};
 use crate::text::Message;
 use crate::topics::{
-    CommandEntry, CommandsState, DocumentEntry, DocumentsState, JobEntry, JobKind, JobState,
-    JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry, RejectionsState,
-    ViewEntry, ViewState,
+    CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry, JobKind,
+    JobState, JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry,
+    RejectionsState, ViewEntry, ViewState,
 };
 
 /// How many ended jobs stay on the board, so that a user interface that
@@ -208,6 +208,7 @@ impl Application {
                 height: 0,
             },
         };
+        application.publish_documents();
         application.publish_commands();
         application.publish_preferences();
         application.publish_layout();
@@ -730,6 +731,7 @@ impl Application {
         for (entry, message) in &mut self.notices {
             entry.text = self.catalog.text(message);
         }
+        self.publish_documents();
         self.publish_jobs();
         self.publish_notices();
         self.publish_commands();
@@ -781,9 +783,24 @@ impl Application {
                 height: open.document.canvas().height(),
             })
             .collect();
+        let shown = self
+            .documents
+            .iter()
+            .find(|open| Some(open.id) == self.active);
+        let title = match shown {
+            Some(open) => Message::WindowTitle {
+                name: open.name.clone(),
+            },
+            None => Message::AppTitle {},
+        };
         self.board.publish_documents(DocumentsState {
             documents,
             active: self.active,
+            title: self.catalog.text(&title),
+            empty: EmptyState {
+                title: self.catalog.text(&Message::EmptyTitle {}),
+                hint: self.catalog.text(&Message::EmptyHint {}),
+            },
         });
     }
 

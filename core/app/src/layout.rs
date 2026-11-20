@@ -103,6 +103,8 @@ impl Default for LayoutState {
 pub struct RegionEntry {
     /// What it holds.
     pub region: Region,
+    /// Its name, for accessibility.
+    pub name: Text,
     /// The side it sits at.
     pub side: Side,
     /// The panels in it, from the top.
@@ -132,6 +134,12 @@ pub(crate) fn desktop(direction: Direction, catalog: &Catalog) -> LayoutState {
         .iter()
         .map(|&(region, edge, panels)| RegionEntry {
             region,
+            name: catalog.text(&match region {
+                Region::Tools => Message::RegionTools {},
+                Region::Options => Message::RegionOptions {},
+                Region::Panels => Message::RegionPanels {},
+                Region::Status => Message::RegionStatus {},
+            }),
             side: match (edge, direction) {
                 (Edge::Start, Direction::LeftToRight) | (Edge::End, Direction::RightToLeft) => {
                     Side::Left

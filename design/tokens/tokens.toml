@@ -15,6 +15,11 @@ checker-light = "#ffffff"
 checker-dark = "#cccccc"
 checker-square = 8
 
+[layout]
+# widths of the side regions; chosen, revisit with the real tools and panels
+tools-width = 40
+panels-width = 280
+
 # Interface themes: gray palettes for backgrounds and surfaces only.
 # Both are libadwaita 1.10's defaults with the blue removed at the same
 # Oklab lightness; alphas from its shade and border colors. More palettes

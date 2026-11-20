@@ -17,6 +17,20 @@ command-job-cancel = Cancel
 command-environment-change = Follow System Settings
 command-preference-set = Change Preference
 
+## The window. $name is a document's name.
+
+app-title = { -app-name }
+window-title = { $name } – { -app-name }
+empty-title = No Image Open
+empty-hint = Open an image to start.
+
+## Regions of the window, for accessibility.
+
+region-tools = Tools
+region-options = Tool Options
+region-panels = Panels
+region-status = Status Bar
+
 ## Panels.
 
 panel-layers = Layers

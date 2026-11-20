@@ -152,6 +152,25 @@ messages! {
     }
     /// The preferences could not be written.
     NotSaved = "error-not-saved" {}
+    /// The window title with nothing open.
+    AppTitle = "app-title" {}
+    /// The window title with a document shown.
+    WindowTitle = "window-title" {
+        /// The document's name.
+        name: String,
+    }
+    /// What the window says with nothing open.
+    EmptyTitle = "empty-title" {}
+    /// The line under it.
+    EmptyHint = "empty-hint" {}
+    /// The name of the tools region.
+    RegionTools = "region-tools" {}
+    /// The name of the tool options region.
+    RegionOptions = "region-options" {}
+    /// The name of the panel column.
+    RegionPanels = "region-panels" {}
+    /// The name of the status bar.
+    RegionStatus = "region-status" {}
     /// The name of the layers panel.
     PanelLayers = "panel-layers" {}
     /// The name of the history panel.
@@ -206,8 +225,9 @@ messages! {
 }
 
 /// A finished text in the user's language. It can only come from a message
-/// in the catalog.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// in the catalog; the empty default only stands in before a topic is first
+/// published.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Text {
     id: String,
     text: String,

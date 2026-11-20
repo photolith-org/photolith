@@ -606,3 +606,17 @@ fn a_higher_limit_lets_a_refused_image_open() {
     open_in(&app, &mut stepper, "/pictures/wide.png");
     assert_eq!(app.board().documents().state.documents.len(), 1);
 }
+
+#[test]
+fn the_window_title_names_the_document_shown() {
+    let mut scenario = Scenario::new();
+    scenario.settle();
+    let plain = |text: &photolith_app::Text| text.as_str().replace(['\u{2068}', '\u{2069}'], "");
+    let documents = scenario.app.board().documents().state;
+    assert_eq!(plain(&documents.title), "Photolith");
+    assert_eq!(documents.empty.title.id(), "empty-title");
+
+    scenario.open("/pictures/small.png");
+    let documents = scenario.app.board().documents().state;
+    assert_eq!(plain(&documents.title), "small.png – Photolith");
+}
