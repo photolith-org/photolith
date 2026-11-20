@@ -132,3 +132,32 @@ fn a_command_in_serialized_form_drives_the_core() {
         .unwrap();
     assert_eq!(limit.value, PreferenceValue::Number(40));
 }
+
+#[test]
+fn input_events_survive_serialization() {
+    use photolith::{InputEvent, Modifiers, Phase, Scroll, ScrollUnit};
+    let at = Position { x: 12.5, y: 40.0 };
+    let events = vec![
+        InputEvent::Drag {
+            phase: Phase::Begin,
+            at,
+        },
+        InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Surface,
+            dx: -3.0,
+            dy: 7.5,
+            at,
+            modifiers: Modifiers {
+                primary: true,
+                shift: false,
+                alt: true,
+            },
+        }),
+        InputEvent::Pinch {
+            phase: Phase::End,
+            scale: 1.75,
+            center: at,
+        },
+    ];
+    round_trip(&events);
+}

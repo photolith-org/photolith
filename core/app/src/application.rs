@@ -25,6 +25,7 @@ use crate::command::{
     Ticket, ZoomChange,
 };
 use crate::error::Error;
+use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
 use crate::layout;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
@@ -49,6 +50,11 @@ const NOTICES_KEPT: usize = 8;
 pub(crate) enum Input {
     /// A command from outside the core.
     Command { ticket: Ticket, command: Command },
+    /// Input on a document's view.
+    View {
+        document: DocumentId,
+        events: Vec<InputEvent>,
+    },
     /// An open job reached a stage or advanced within it.
     JobAdvanced {
         job: JobId,
@@ -114,6 +120,11 @@ struct Open {
     /// The grid before the last change of zoom, shown stretched until the
     /// current one covers the view.
     stale: Option<Screen>,
+    /// Where the current drag was last, and the pinch's scale so far.
+    dragged: Option<Position>,
+    pinched: Option<f64>,
+    /// Wheel notches not yet a whole step; fine wheels send fractions.
+    notches: f64,
 }
 
 struct Job {
@@ -516,6 +527,9 @@ impl Application {
             view,
             screen,
             stale: None,
+            dragged: None,
+            pinched: None,
+            notches: 0.0,
         });
         self.publish_view();
         self.activate(id);
@@ -551,6 +565,55 @@ impl Application {
             self.refresh(active);
         }
         Ok(())
+    }
+
+    /// What input on a view means: a drag pans; a wheel steps the zoom at
+    /// the pointer; a touchpad pans, or zooms with the primary modifier; a
+    /// pinch zooms about its center.
+    fn input(&mut self, document: DocumentId, events: &[InputEvent]) {
+        let Some(open) = self.find_mut(document) else {
+            log::warn!("input for document {} that is not open", document.0);
+            return;
+        };
+        let mut view = open.view;
+        for event in events {
+            if !event.finite() {
+                log::warn!("input with a number that is not finite: {event:?}");
+                continue;
+            }
+            view = match *event {
+                InputEvent::Drag { phase, at } => {
+                    let from = open.dragged.unwrap_or(at);
+                    open.dragged = (phase != Phase::End).then_some(at);
+                    view.panned(at.x - from.x, at.y - from.y)
+                }
+                InputEvent::Scroll(scroll) => scrolled(view, &mut open.notches, &scroll),
+                InputEvent::Pinch {
+                    phase,
+                    scale,
+                    center,
+                } => {
+                    let before = open.pinched.unwrap_or(1.0);
+                    open.pinched = (phase != Phase::End).then_some(scale);
+                    let factor = if phase == Phase::Begin {
+                        1.0
+                    } else {
+                        scale / before
+                    };
+                    let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
+                    view.zoomed(
+                        zoom,
+                        Spot {
+                            x: center.x,
+                            y: center.y,
+                        },
+                    )
+                }
+            };
+        }
+        if let Err(rejection) = self.change_view(document, view) {
+            log::error!("input lost its view: {rejection}");
+        }
     }
 
     fn change_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejection> {
@@ -839,6 +902,45 @@ impl Application {
     }
 }
 
+/// Device pixels of touchpad scrolling that double or halve the zoom.
+/// Chosen to feel like the platform's own image viewers.
+const PIXELS_PER_DOUBLING: f64 = 200.0;
+
+/// A scroll's effect on `view`. `notches` carries wheel fractions over.
+fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
+    let Scroll {
+        unit,
+        dx,
+        dy,
+        at,
+        modifiers,
+    } = *scroll;
+    let anchor = Spot { x: at.x, y: at.y };
+    match unit {
+        // each whole notch up is one stop in, down one stop out
+        ScrollUnit::Wheel => {
+            *notches += dy;
+            let mut zoom = view.zoom();
+            while notches.abs() >= 1.0 {
+                zoom = if *notches < 0.0 {
+                    zoom.stepped_in()
+                } else {
+                    zoom.stepped_out()
+                };
+                *notches -= notches.signum();
+            }
+            view.zoomed(zoom, anchor)
+        }
+        ScrollUnit::Surface if modifiers.primary => {
+            let factor = (-dy / PIXELS_PER_DOUBLING).exp2();
+            let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
+            view.zoomed(zoom, anchor)
+        }
+        // content follows the fingers
+        ScrollUnit::Surface => view.panned(-dx, -dy),
+    }
+}
+
 /// What the presenter draws for `open` now: the tiles of the current grid
 /// that are made, over those of the grid before.
 fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
@@ -885,6 +987,7 @@ impl Machine for Application {
                     self.reject(ticket, id, rejection);
                 }
             }
+            Input::View { document, events } => self.input(document, &events),
             Input::JobAdvanced {
                 job,
                 stage,
@@ -909,6 +1012,7 @@ impl Machine for Application {
     fn label(input: &Input) -> &'static str {
         match input {
             Input::Command { command, .. } => command.id(),
+            Input::View { .. } => "view input",
             Input::JobAdvanced { .. } => "job advanced",
             Input::Opened { .. } => "opened",
             Input::TileMade { .. } => "tile made",
@@ -921,6 +1025,16 @@ impl Machine for Application {
     /// earlier one, and pinch steps about one point multiply. Nothing else
     /// is merged: every other input means something on its own.
     fn merge(earlier: &mut Input, later: Input) -> Option<Input> {
+        // input on one view joins up, in order
+        if let (Input::View { document, events }, Input::View { document: same, .. }) =
+            (&mut *earlier, &later)
+            && document == same
+        {
+            if let Input::View { events: more, .. } = later {
+                events.extend(more);
+            }
+            return None;
+        }
         let (
             Input::Command { command: first, .. },
             Input::Command {

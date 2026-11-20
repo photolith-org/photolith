@@ -12,7 +12,8 @@ use crate::actor::{Actor, Mailbox, Refused, Step};
 use crate::application::{Application, Input, Wiring};
 use crate::board::{Board, Signal};
 
-use crate::command::{Command, Environment, Ticket};
+use crate::command::{Command, DocumentId, Environment, Ticket};
+use crate::input::InputEvent;
 use crate::pool::Pool;
 use crate::services::{Clock, Files, Store};
 
@@ -115,6 +116,16 @@ impl App {
         let ticket = Ticket(self.tickets.fetch_add(1, Ordering::Relaxed));
         self.mailbox.offer(Input::Command { ticket, command })?;
         Ok(ticket)
+    }
+
+    /// Hands raw input on `document`'s view to the core, which decides what
+    /// it means. Never blocks.
+    ///
+    /// # Errors
+    ///
+    /// Refused when the core is behind by many inputs or has stopped.
+    pub fn input(&self, document: DocumentId, events: Vec<InputEvent>) -> Result<(), Refused> {
+        self.mailbox.offer(Input::View { document, events })
     }
 
     /// The published state.

@@ -12,6 +12,7 @@ mod budget;
 mod catalog;
 mod command;
 mod error;
+mod input;
 mod layout;
 mod logging;
 pub mod memory;
@@ -34,6 +35,7 @@ pub use command::{
     Command, Direction, DocumentId, Environment, FileToken, JobId, Position, Ticket, ZoomChange,
 };
 pub use error::Error;
+pub use input::{InputEvent, Modifiers, Phase, Scroll, ScrollUnit};
 pub use layout::{Design, LayoutState, Panel, PanelEntry, Region, RegionEntry, Side};
 pub use logging::log_to;
 pub use panics::log_panics;

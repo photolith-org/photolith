@@ -622,3 +622,168 @@ fn the_window_title_names_the_document_shown() {
     let documents = scenario.app.board().documents().state;
     assert_eq!(plain(&documents.title), "small.png – Photolith");
 }
+
+mod input {
+    use photolith_app::{InputEvent, Modifiers, Phase, Position, Scroll, ScrollUnit};
+
+    use super::{Command, Scenario};
+
+    fn at(x: f64, y: f64) -> Position {
+        Position { x, y }
+    }
+
+    /// A 700 by 300 image shown at 100% in a 500 by 400 view.
+    fn actual_size() -> (Scenario, photolith_app::DocumentId) {
+        let mut scenario = Scenario::new();
+        scenario.open("/pictures/wide.png");
+        let document = scenario.active();
+        scenario.send(Command::ViewResize {
+            document,
+            width: 500,
+            height: 400,
+        });
+        scenario.send(Command::ViewActualSize { document });
+        scenario.settle();
+        (scenario, document)
+    }
+
+    fn left_edge(scenario: &Scenario, document: photolith_app::DocumentId) -> i32 {
+        let frame = scenario.app.board().frame(document).unwrap();
+        frame
+            .tiles
+            .iter()
+            .map(|tile| tile.position.x)
+            .min()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_drag_pans_by_the_pointer_movement() {
+        let (mut scenario, document) = actual_size();
+        let before = left_edge(&scenario, document);
+        let drag = |phase, x| InputEvent::Drag {
+            phase,
+            at: at(x, 100.0),
+        };
+        scenario
+            .app
+            .input(
+                document,
+                vec![
+                    drag(Phase::Begin, 300.0),
+                    drag(Phase::Update, 280.0),
+                    drag(Phase::End, 250.0),
+                ],
+            )
+            .unwrap();
+        scenario.settle();
+        assert_eq!(left_edge(&scenario, document), before - 50);
+    }
+
+    #[test]
+    fn a_wheel_notch_steps_the_zoom_at_the_pointer() {
+        let (mut scenario, document) = actual_size();
+        let wheel = |dy| {
+            InputEvent::Scroll(Scroll {
+                unit: ScrollUnit::Wheel,
+                dx: 0.0,
+                dy,
+                at: at(100.0, 100.0),
+                modifiers: Modifiers::default(),
+            })
+        };
+        scenario.app.input(document, vec![wheel(-1.0)]).unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+        scenario.app.input(document, vec![wheel(2.0)]).unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 2.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fractions_of_a_notch_add_up_to_a_step() {
+        let (mut scenario, document) = actual_size();
+        let fine = InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Wheel,
+            dx: 0.0,
+            dy: -0.25,
+            at: at(100.0, 100.0),
+            modifiers: Modifiers::default(),
+        });
+        scenario.app.input(document, vec![fine; 3]).unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+        scenario.app.input(document, vec![fine]).unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_touchpad_pans_and_zooms_with_the_primary_modifier() {
+        let (mut scenario, document) = actual_size();
+        let before = left_edge(&scenario, document);
+        let swipe = |dy, primary| {
+            InputEvent::Scroll(Scroll {
+                unit: ScrollUnit::Surface,
+                dx: 30.0,
+                dy,
+                at: at(250.0, 200.0),
+                modifiers: Modifiers {
+                    primary,
+                    ..Modifiers::default()
+                },
+            })
+        };
+        scenario
+            .app
+            .input(document, vec![swipe(0.0, false)])
+            .unwrap();
+        scenario.settle();
+        assert_eq!(left_edge(&scenario, document), before - 30);
+        // 200 device pixels up doubles the zoom
+        scenario
+            .app
+            .input(document, vec![swipe(-200.0, true)])
+            .unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_pinch_zooms_by_its_scale() {
+        let (mut scenario, document) = actual_size();
+        let pinch = |phase, scale| InputEvent::Pinch {
+            phase,
+            scale,
+            center: at(250.0, 200.0),
+        };
+        scenario
+            .app
+            .input(
+                document,
+                vec![
+                    pinch(Phase::Begin, 1.0),
+                    pinch(Phase::Update, 1.5),
+                    pinch(Phase::Update, 3.0),
+                    pinch(Phase::End, 3.0),
+                ],
+            )
+            .unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn input_with_a_bad_number_is_left_out() {
+        let (mut scenario, document) = actual_size();
+        let before = scenario.app.board().view().version;
+        let bad = InputEvent::Drag {
+            phase: Phase::Update,
+            at: at(f64::NAN, 0.0),
+        };
+        scenario.app.input(document, vec![bad]).unwrap();
+        scenario.settle();
+        assert_eq!(scenario.app.board().view().version, before);
+        assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+    }
+}
