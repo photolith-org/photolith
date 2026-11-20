@@ -14,7 +14,7 @@ mod status;
 mod window;
 
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 
 /// Also in the desktop file and the Flatpak manifest.
 const APP_ID: &str = "org.photolith.editor";
@@ -22,7 +22,13 @@ const APP_ID: &str = "org.photolith.editor";
 fn main() -> glib::ExitCode {
     // one instance: a second launch activates this one
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_startup(bridge::start);
+    app.connect_startup(|app| {
+        bridge::start(app);
+        // GTK finds them under the app's resource path
+        if let Err(error) = gio::resources_register_include!("icons.gresource") {
+            log::error!("the app's icons could not be loaded: {error}");
+        }
+    });
     app.connect_activate(bridge::activate);
     app.connect_shutdown(|_| bridge::stop());
     #[cfg(feature = "devtools")]
@@ -38,4 +44,22 @@ fn main() -> glib::ExitCode {
         }
     }
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use gtk::gio;
+
+    #[test]
+    fn the_icons_are_bundled_where_gtk_looks_for_them() {
+        gio::resources_register_include!("icons.gresource").unwrap();
+        // the app's resource base path is its ID as a path; GTK adds
+        // `icons` under it to the icon theme
+        let icon = gio::resources_lookup_data(
+            "/org/photolith/editor/icons/scalable/actions/history-symbolic.svg",
+            gio::ResourceLookupFlags::NONE,
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&icon).contains("<path d=\"M"));
+    }
 }

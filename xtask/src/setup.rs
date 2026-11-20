@@ -114,6 +114,7 @@ pub(crate) fn run() -> Result<()> {
         for library in &LIBRARIES {
             report(library_found(library));
         }
+        report(resource_compiler_found());
     }
 
     println!("tools");
@@ -191,6 +192,16 @@ fn library_found(library: &Library) -> Finding {
         Err(_) => Err(format!(
             "{module} is {version}; {minimum} or newer is needed, as in the GNOME runtime"
         )),
+    }
+}
+
+/// The program the GTK app's build runs to bundle its icons.
+fn resource_compiler_found() -> Finding {
+    match command::output("glib-compile-resources", &["--version"]) {
+        Ok(version) => Ok(format!("glib-compile-resources {}", version.trim())),
+        Err(_) => Err(
+            "glib-compile-resources not found. Fedora: `sudo dnf install glib2-devel`".to_owned(),
+        ),
     }
 }
 

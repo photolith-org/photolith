@@ -22,3 +22,6 @@ adw.workspace = true
 gtk.workspace = true
 log.workspace = true
 photolith.workspace = true
+
+[build-dependencies]
+glib-build-tools.workspace = true
