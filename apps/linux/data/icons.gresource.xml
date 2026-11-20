@@ -4,9 +4,37 @@
 <!-- made by `cargo xtask icons` -->
 <gresources>
   <gresource prefix="/org/photolith/editor/icons/scalable/actions">
+    <file compressed="true">a-large-small-symbolic.svg</file>
+    <file compressed="true">blend-symbolic.svg</file>
+    <file compressed="true">bookmark-symbolic.svg</file>
+    <file compressed="true">brush-symbolic.svg</file>
+    <file compressed="true">chart-column-symbolic.svg</file>
     <file compressed="true">chevrons-left-symbolic.svg</file>
     <file compressed="true">chevrons-right-symbolic.svg</file>
+    <file compressed="true">compass-symbolic.svg</file>
+    <file compressed="true">contrast-symbolic.svg</file>
     <file compressed="true">ellipsis-vertical-symbolic.svg</file>
+    <file compressed="true">film-symbolic.svg</file>
+    <file compressed="true">gallery-vertical-end-symbolic.svg</file>
+    <file compressed="true">grid-3x3-symbolic.svg</file>
     <file compressed="true">history-symbolic.svg</file>
+    <file compressed="true">info-symbolic.svg</file>
+    <file compressed="true">layers-symbolic.svg</file>
+    <file compressed="true">letter-text-symbolic.svg</file>
+    <file compressed="true">omega-symbolic.svg</file>
+    <file compressed="true">opacity-symbolic.svg</file>
+    <file compressed="true">paintbrush-symbolic.svg</file>
+    <file compressed="true">palette-symbolic.svg</file>
+    <file compressed="true">pilcrow-symbolic.svg</file>
+    <file compressed="true">play-symbolic.svg</file>
+    <file compressed="true">ruler-symbolic.svg</file>
+    <file compressed="true">shapes-symbolic.svg</file>
+    <file compressed="true">sliders-horizontal-symbolic.svg</file>
+    <file compressed="true">sparkles-symbolic.svg</file>
+    <file compressed="true">spline-symbolic.svg</file>
+    <file compressed="true">stamp-symbolic.svg</file>
+    <file compressed="true">sticky-note-symbolic.svg</file>
+    <file compressed="true">swatch-book-symbolic.svg</file>
+    <file compressed="true">type-symbolic.svg</file>
   </gresource>
 </gresources>
