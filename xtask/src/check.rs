@@ -79,6 +79,7 @@ fn lint() -> Result<()> {
             "clippy",
             "--workspace",
             "--all-targets",
+            "--all-features",
             "--locked",
             "--",
             "--deny",
@@ -90,13 +91,22 @@ fn lint() -> Result<()> {
 fn build() -> Result<()> {
     command::run(
         command::cargo(),
-        &["build", "--workspace", "--all-targets", "--locked"],
+        &[
+            "build",
+            "--workspace",
+            "--all-targets",
+            "--all-features",
+            "--locked",
+        ],
     )
 }
 
 /// Unit, integration and scenario tests of every crate.
 pub(crate) fn tests() -> Result<()> {
-    command::run(command::cargo(), &["test", "--workspace", "--locked"])
+    command::run(
+        command::cargo(),
+        &["test", "--workspace", "--all-features", "--locked"],
+    )
 }
 
 fn license_audit() -> Result<()> {

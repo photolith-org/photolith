@@ -135,6 +135,18 @@ pub(crate) fn send(command: Command) {
     }
 }
 
+/// Whether the core is idle: no job running, and with `with_document`,
+/// a document shown.
+#[cfg(feature = "devtools")]
+pub(crate) fn settled(with_document: bool) -> bool {
+    let Some(bridge) = current() else {
+        return false;
+    };
+    let board = bridge.core.board();
+    let idle = board.jobs().state.jobs.iter().all(|job| job.state.ended());
+    idle && (!with_document || board.documents().state.active.is_some())
+}
+
 /// Reports the user's settings whenever GTK or libadwaita says one changed.
 fn follow_environment() {
     let report = || {

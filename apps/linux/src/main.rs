@@ -5,6 +5,8 @@
 //! sends commands and shows what the core publishes; it decides nothing.
 
 mod bridge;
+#[cfg(feature = "devtools")]
+mod devtools;
 mod services;
 mod window;
 
@@ -20,5 +22,17 @@ fn main() -> glib::ExitCode {
     app.connect_startup(bridge::start);
     app.connect_activate(bridge::activate);
     app.connect_shutdown(|_| bridge::stop());
+    #[cfg(feature = "devtools")]
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match devtools::Screenshot::from_args(&args) {
+            Ok(Some(shot)) => return shot.run(&app),
+            Ok(None) => {}
+            Err(problem) => {
+                log::error!("{problem}");
+                return glib::ExitCode::FAILURE;
+            }
+        }
+    }
     app.run()
 }

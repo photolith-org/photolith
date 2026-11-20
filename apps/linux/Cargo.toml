@@ -13,6 +13,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# development tools such as the screenshot command; never in a release
+devtools = []
+
 [dependencies]
 adw.workspace = true
 gtk.workspace = true
