@@ -16,6 +16,7 @@ use photolith::{
 };
 
 use crate::bridge;
+use crate::canvas::Canvas;
 
 /// Which libadwaita variables each surface role sets.
 const SURFACES: [(&str, &[&str]); 10] = [
@@ -232,6 +233,19 @@ impl Window {
                 self.open.set_label(open.name.as_str());
             }
         }
+        for change in changes {
+            if let Change::Frame(document) = change
+                && let Some(page) = self
+                    .pages
+                    .borrow()
+                    .iter()
+                    .find(|(id, _)| id == document)
+                    .map(|(_, page)| page.clone())
+            {
+                // the canvas pulls the frame when it next paints
+                page.child().queue_draw();
+            }
+        }
         if touched(Topic::Appearance) {
             apply_appearance(&self.style, &board.appearance().state);
         }
@@ -254,13 +268,14 @@ impl Window {
                 .find(|(id, _)| *id == entry.id)
                 .map(|(_, page)| page.clone());
             let page = known.unwrap_or_else(|| {
-                // the canvas presenter comes with the next tasks
-                let canvas = gtk::Box::builder().hexpand(true).vexpand(true).build();
+                let canvas = Canvas::new(entry.id);
                 let page = self.tabs.append(&canvas);
                 self.pages.borrow_mut().push((entry.id, page.clone()));
                 page
             });
             page.set_title(&entry.name);
+            page.child()
+                .update_property(&[gtk::accessible::Property::Label(&entry.name)]);
         }
         let gone: Vec<adw::TabPage> = self
             .pages

@@ -126,6 +126,11 @@ pub(crate) fn stop() {
     BRIDGE.set(None);
 }
 
+/// Reads the published state, if the core is running.
+pub(crate) fn read<T>(read: impl FnOnce(&photolith::Board) -> T) -> Option<T> {
+    current().map(|bridge| read(bridge.core.board()))
+}
+
 /// Sends `command` to the core.
 pub(crate) fn send(command: Command) {
     let Some(bridge) = current() else { return };
@@ -135,8 +140,8 @@ pub(crate) fn send(command: Command) {
     }
 }
 
-/// Whether the core is idle: no job running, and with `with_document`,
-/// a document shown.
+/// Whether the core is idle: no job running, and with `with_document`, a
+/// document shown with every tile of its view made.
 #[cfg(feature = "devtools")]
 pub(crate) fn settled(with_document: bool) -> bool {
     let Some(bridge) = current() else {
@@ -144,7 +149,12 @@ pub(crate) fn settled(with_document: bool) -> bool {
     };
     let board = bridge.core.board();
     let idle = board.jobs().state.jobs.iter().all(|job| job.state.ended());
-    idle && (!with_document || board.documents().state.active.is_some())
+    let shown = board
+        .documents()
+        .state
+        .active
+        .and_then(|document| board.frame(document));
+    idle && (!with_document || shown.is_some_and(|frame| frame.complete))
 }
 
 /// Reports the user's settings whenever GTK or libadwaita says one changed.

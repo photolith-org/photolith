@@ -5,6 +5,7 @@
 //! sends commands and shows what the core publishes; it decides nothing.
 
 mod bridge;
+mod canvas;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod services;
