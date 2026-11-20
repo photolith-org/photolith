@@ -26,6 +26,9 @@ use crate::bridge;
 const PATIENCE: Duration = Duration::from_secs(20);
 /// How often it looks.
 const LOOK: Duration = Duration::from_millis(50);
+/// How long it must stay settled first, so that libadwaita's animations,
+/// such as a toast sliding in, have ended. Chosen, with room to spare.
+const QUIET: Duration = Duration::from_secs(1);
 
 /// What a screenshot run was asked for.
 pub(crate) struct Screenshot {
@@ -98,17 +101,24 @@ impl Screenshot {
     }
 }
 
-/// Looks until the window is up and the core has nothing left to do, then
-/// takes the picture on the next paint.
+/// Looks until the window is up and the core has had nothing left to do
+/// for a while, then takes the picture on the next paint.
 fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
     let started = Instant::now();
+    let mut quiet_since = None;
     let app = app.clone();
     glib::timeout_add_local(LOOK, move || {
         let Some(window) = app.active_window() else {
             return glib::ControlFlow::Continue;
         };
-        let opened = shot.open.is_none() || bridge::settled(true);
-        if !(window.is_mapped() && opened && bridge::settled(false)) {
+        // an open that fails is settled too, with its notice shown
+        let opened = shot.open.is_none() || bridge::jobs() > 0;
+        let settled = window.is_mapped() && opened && bridge::settled();
+        if !settled {
+            quiet_since = None;
+        }
+        let quiet = settled && quiet_since.get_or_insert_with(Instant::now).elapsed() >= QUIET;
+        if !quiet {
             if started.elapsed() > PATIENCE {
                 eprintln!("the window did not settle within {PATIENCE:?}");
                 failed.set(true);

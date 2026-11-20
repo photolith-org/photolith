@@ -148,21 +148,28 @@ pub(crate) fn send(command: Command) {
     }
 }
 
-/// Whether the core is idle: no job running, and with `with_document`, a
-/// document shown with every tile of its view made.
+/// How many jobs the core has published; until there is one, an open just
+/// asked for has not started.
 #[cfg(feature = "devtools")]
-pub(crate) fn settled(with_document: bool) -> bool {
+pub(crate) fn jobs() -> usize {
+    current().map_or(0, |bridge| bridge.core.board().jobs().state.jobs.len())
+}
+
+/// Whether the core is idle: no job running, and the document shown, if
+/// any, with every tile of its view made.
+#[cfg(feature = "devtools")]
+pub(crate) fn settled() -> bool {
     let Some(bridge) = current() else {
         return false;
     };
     let board = bridge.core.board();
     let idle = board.jobs().state.jobs.iter().all(|job| job.state.ended());
-    let shown = board
+    let drawn = board
         .documents()
         .state
         .active
-        .and_then(|document| board.frame(document));
-    idle && (!with_document || shown.is_some_and(|frame| frame.complete))
+        .is_none_or(|document| board.frame(document).is_some_and(|frame| frame.complete));
+    idle && drawn
 }
 
 /// Reports the user's settings whenever GTK or libadwaita says one changed.
