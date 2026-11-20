@@ -14,4 +14,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+adw.workspace = true
+gtk.workspace = true
 photolith.workspace = true

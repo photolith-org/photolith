@@ -45,8 +45,11 @@ photolith-psd-map = { path = "core/psd-map" }
 photolith-render = { path = "core/render" }
 photolith-tools = { path = "core/tools" }
 
+# version features no newer than the GNOME runtime: GTK 4.24, libadwaita 1.10
+adw = { package = "libadwaita", version = "0.9.2", features = ["v1_10"] }
 fluent-bundle = "0.16.0"
 log = { version = "0.4.35", features = ["std"] }
+gtk = { package = "gtk4", version = "0.11.5", features = ["v4_24"] }
 png = "0.18.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

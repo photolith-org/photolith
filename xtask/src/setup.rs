@@ -65,6 +65,9 @@ const COMPONENTS: [(&str, &[&str]); 3] = [
 struct Library {
     /// Name known to `pkg-config`.
     module: &'static str,
+    /// The oldest version the bindings' version features allow: the GNOME
+    /// runtime's.
+    minimum: &'static str,
     /// Fedora package that provides the development files.
     fedora: &'static str,
 }
@@ -72,10 +75,12 @@ struct Library {
 const LIBRARIES: [Library; 2] = [
     Library {
         module: "gtk4",
+        minimum: "4.24",
         fedora: "gtk4-devel",
     },
     Library {
         module: "libadwaita-1",
+        minimum: "1.10",
         fedora: "libadwaita-devel",
     },
 ];
@@ -169,11 +174,22 @@ fn target_installed(target: &str) -> Finding {
 }
 
 fn library_found(library: &Library) -> Finding {
-    let Library { module, fedora } = library;
-    match command::output("pkg-config", &["--modversion", module]) {
-        Ok(version) => Ok(format!("{module} {}", version.trim())),
-        Err(_) => Err(format!(
+    let Library {
+        module,
+        minimum,
+        fedora,
+    } = library;
+    let Ok(version) = command::output("pkg-config", &["--modversion", module]) else {
+        return Err(format!(
             "{module} development files not found. Fedora: `sudo dnf install {fedora}`"
+        ));
+    };
+    let version = version.trim();
+    let at_least = format!("--atleast-version={minimum}");
+    match command::output("pkg-config", &[&at_least, module]) {
+        Ok(_) => Ok(format!("{module} {version}")),
+        Err(_) => Err(format!(
+            "{module} is {version}; {minimum} or newer is needed, as in the GNOME runtime"
         )),
     }
 }
@@ -238,6 +254,31 @@ mod tests {
             pinned.starts_with(&format!("{minimum}.")),
             "rust-version {minimum} and toolchain {pinned} differ"
         );
+    }
+
+    #[test]
+    fn library_minimums_match_the_bindings_version_features() {
+        let manifest = include_str!("../../Cargo.toml");
+        for (library, crate_name) in LIBRARIES.iter().zip(["gtk4", "libadwaita"]) {
+            let line = manifest
+                .lines()
+                .find(|line| line.contains(&format!("package = \"{crate_name}\"")))
+                .unwrap();
+            let feature = format!("\"v{}\"", library.minimum.replace('.', "_"));
+            assert!(line.contains(&feature), "{line} lacks {feature}");
+        }
+    }
+
+    #[test]
+    fn ci_image_installs_each_library() {
+        let image = include_str!("../../tools/ci/Containerfile");
+        for library in &LIBRARIES {
+            assert!(
+                image.contains(library.fedora),
+                "the CI image does not install {}",
+                library.fedora
+            );
+        }
     }
 
     #[test]
