@@ -131,6 +131,14 @@ pub(crate) fn read<T>(read: impl FnOnce(&photolith::Board) -> T) -> Option<T> {
     current().map(|bridge| read(bridge.core.board()))
 }
 
+/// Sends input on `document`'s view to the core.
+pub(crate) fn input(document: photolith::DocumentId, events: Vec<photolith::InputEvent>) {
+    let Some(bridge) = current() else { return };
+    if let Err(refused) = bridge.core.input(document, events) {
+        log::warn!("input was refused: {refused:?}");
+    }
+}
+
 /// Sends `command` to the core.
 pub(crate) fn send(command: Command) {
     let Some(bridge) = current() else { return };

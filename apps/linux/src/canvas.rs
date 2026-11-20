@@ -7,12 +7,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
-use photolith::{Command, DocumentId, GridId, ScreenTile, ScreenTileCoord, TokenValue};
+use photolith::{
+    Command, DocumentId, GridId, InputEvent, Modifiers, Phase, Position, ScreenTile,
+    ScreenTileCoord, Scroll, ScrollUnit, TokenValue,
+};
 
 use crate::bridge;
 
@@ -117,7 +121,118 @@ impl Canvas {
             .property("vexpand", true)
             .build();
         canvas.imp().document.set(Some(document));
+        canvas.listen();
         canvas
+    }
+
+    /// Forwards drags, scrolls and pinches to the core as data, in device
+    /// pixels; the core decides what they mean.
+    fn listen(&self) {
+        let pointer = Rc::new(Cell::new(Position { x: 0.0, y: 0.0 }));
+
+        let motion = gtk::EventControllerMotion::new();
+        let (canvas, last) = (self.downgrade(), Rc::clone(&pointer));
+        motion.connect_motion(move |_, x, y| {
+            if let Some(canvas) = canvas.upgrade() {
+                last.set(canvas.device_position(x, y));
+            }
+        });
+        self.add_controller(motion);
+
+        let drag = gtk::GestureDrag::new();
+        // any button; tools claim the primary one later
+        drag.set_button(0);
+        let start = Rc::new(Cell::new((0.0, 0.0)));
+        let (canvas, from) = (self.downgrade(), Rc::clone(&start));
+        drag.connect_drag_begin(move |_, x, y| {
+            from.set((x, y));
+            if let Some(canvas) = canvas.upgrade() {
+                canvas.forward(InputEvent::Drag {
+                    phase: Phase::Begin,
+                    at: canvas.device_position(x, y),
+                });
+            }
+        });
+        for phase in [Phase::Update, Phase::End] {
+            let (canvas, from) = (self.downgrade(), Rc::clone(&start));
+            let moved = move |_: &gtk::GestureDrag, dx: f64, dy: f64| {
+                let (x, y) = from.get();
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.forward(InputEvent::Drag {
+                        phase,
+                        at: canvas.device_position(x + dx, y + dy),
+                    });
+                }
+            };
+            match phase {
+                Phase::Update => drag.connect_drag_update(moved),
+                _ => drag.connect_drag_end(moved),
+            };
+        }
+        self.add_controller(drag);
+
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        let canvas = self.downgrade();
+        scroll.connect_scroll(move |controller, dx, dy| {
+            let Some(canvas) = canvas.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let (unit, factor) = match controller.unit() {
+                gdk::ScrollUnit::Wheel => (ScrollUnit::Wheel, 1.0),
+                _ => (ScrollUnit::Surface, canvas.scale()),
+            };
+            let state = controller.current_event_state();
+            canvas.forward(InputEvent::Scroll(Scroll {
+                unit,
+                dx: dx * factor,
+                dy: dy * factor,
+                at: pointer.get(),
+                modifiers: Modifiers {
+                    primary: state.contains(gdk::ModifierType::CONTROL_MASK),
+                    shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+                    alt: state.contains(gdk::ModifierType::ALT_MASK),
+                },
+            }));
+            glib::Propagation::Stop
+        });
+        self.add_controller(scroll);
+
+        let pinch = gtk::GestureZoom::new();
+        let pinched = |phase: Phase| {
+            let canvas = self.downgrade();
+            move |gesture: &gtk::GestureZoom, scale: f64| {
+                let Some(canvas) = canvas.upgrade() else {
+                    return;
+                };
+                let (x, y) = gesture.bounding_box_center().unwrap_or((0.0, 0.0));
+                canvas.forward(InputEvent::Pinch {
+                    phase,
+                    scale,
+                    center: canvas.device_position(x, y),
+                });
+            }
+        };
+        let begin = pinched(Phase::Begin);
+        pinch.connect_begin(move |gesture, _| begin(gesture, 1.0));
+        pinch.connect_scale_changed(pinched(Phase::Update));
+        let end = pinched(Phase::End);
+        pinch.connect_end(move |gesture, _| end(gesture, gesture.scale_delta()));
+        self.add_controller(pinch);
+    }
+
+    /// A widget position in device pixels.
+    fn device_position(&self, x: f64, y: f64) -> Position {
+        let scale = self.scale();
+        Position {
+            x: x * scale,
+            y: y * scale,
+        }
+    }
+
+    fn forward(&self, event: InputEvent) {
+        if let Some(document) = self.imp().document.get() {
+            bridge::input(document, vec![event]);
+        }
     }
 
     /// The surface's scale, fractional where the compositor allows it.
