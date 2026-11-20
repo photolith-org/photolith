@@ -10,6 +10,7 @@ mod canvas;
 mod devtools;
 mod menu;
 mod services;
+mod status;
 mod window;
 
 use adw::prelude::*;

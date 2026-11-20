@@ -4,7 +4,7 @@
 //! The main window: header bar with document tabs, the regions the core's
 //! layout names, and either the documents or the empty state.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::rc::{Rc, Weak};
 
@@ -12,12 +12,13 @@ use adw::prelude::*;
 use gtk::gio;
 use photolith::{
     AppearanceState, Board, Change, Command, DocumentId, DocumentsState, FileToken, LayoutState,
-    Mode, RegionEntry, Side, TokenEntry, TokenValue, Topic,
+    Mode, NoticeId, NoticesState, RegionEntry, Side, TokenEntry, TokenValue, Topic,
 };
 
 use crate::bridge;
 use crate::canvas::Canvas;
 use crate::menu::Menu;
+use crate::status::StatusBar;
 
 /// Which libadwaita variables each surface role sets.
 const SURFACES: [(&str, &[&str]); 10] = [
@@ -97,10 +98,10 @@ pub(crate) struct Window {
     open: gtk::Button,
     header_open: gtk::Button,
     menu: Menu,
-    /// The status bar and its two texts.
-    status: gtk::Box,
-    zoom: gtk::Label,
-    size: gtk::Label,
+    status: StatusBar,
+    toasts: adw::ToastOverlay,
+    /// The newest notice shown; each is shown once.
+    notice: Cell<Option<NoticeId>>,
     style: gtk::CssProvider,
     /// The tab of each open document.
     pages: RefCell<Vec<(DocumentId, adw::TabPage)>>,
@@ -132,16 +133,14 @@ impl Window {
         center.add_named(&tabs, Some("documents"));
 
         let frame = adw::Bin::new();
-        let zoom = gtk::Label::builder().css_classes(["caption"]).build();
-        let size = gtk::Label::builder().css_classes(["caption"]).build();
-        let status = gtk::Box::builder().visible(false).build();
-        status.append(&zoom);
-        status.append(&size);
+        let status = StatusBar::new();
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&frame));
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.add_top_bar(&tab_bar);
-        view.add_bottom_bar(&status);
-        view.set_content(Some(&frame));
+        view.add_bottom_bar(status.widget());
+        view.set_content(Some(&toasts));
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -173,8 +172,8 @@ impl Window {
             header_open,
             menu,
             status,
-            zoom,
-            size,
+            toasts,
+            notice: Cell::new(None),
             style,
             pages: RefCell::default(),
             documents: RefCell::default(),
@@ -257,12 +256,10 @@ impl Window {
             }
         }
         if touched(Topic::Status) {
-            let status = board.status().state;
-            self.zoom
-                .set_label(status.zoom.as_ref().map_or("", |text| text.as_str()));
-            self.size
-                .set_label(status.size.as_ref().map_or("", |text| text.as_str()));
-            self.status.set_visible(status.zoom.is_some());
+            self.status.show(&board.status().state);
+        }
+        if touched(Topic::Notices) {
+            self.show_notices(&board.notices().state);
         }
         for change in changes {
             if let Change::Frame(document) = change
@@ -337,14 +334,28 @@ impl Window {
             });
     }
 
-    /// Wraps the center in the regions, outermost first, each on its side.
+    /// Errors stay until dismissed, so none goes unread.
+    fn show_notices(&self, state: &NoticesState) {
+        for notice in &state.notices {
+            if Some(notice.id) <= self.notice.get() {
+                continue;
+            }
+            self.notice.set(Some(notice.id));
+            let toast = adw::Toast::builder()
+                .title(notice.text.as_str())
+                // file names may hold markup characters
+                .use_markup(false)
+                .timeout(0)
+                .build();
+            self.toasts.add_toast(toast);
+        }
+    }
+
     /// Wraps the center in the side regions, outermost first, each in
     /// libadwaita's own sidebar container; only the widths are ours.
     fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
         if let Some(spacing) = length(tokens, "layout.spacing") {
             self.status.set_spacing(spacing);
-            self.status.set_margin_start(spacing);
-            self.status.set_margin_end(spacing);
         }
         // free the center from the previous arrangement; a split view keeps
         // its content inside a widget of its own
