@@ -171,6 +171,30 @@ messages! {
     RegionPanels = "region-panels" {}
     /// The name of the status bar.
     RegionStatus = "region-status" {}
+    /// The menu item that opens a file.
+    MenuOpen = "menu-open" {}
+    /// The menu item that closes the document shown.
+    MenuClose = "menu-close" {}
+    /// The menu item that zooms in.
+    MenuZoomIn = "menu-zoom-in" {}
+    /// The menu item that zooms out.
+    MenuZoomOut = "menu-zoom-out" {}
+    /// The menu item that shows the whole canvas.
+    MenuFit = "menu-fit" {}
+    /// The menu item that shows one pixel per device pixel.
+    MenuActualSize = "menu-actual-size" {}
+    /// The zoom in the status bar.
+    StatusZoom = "status-zoom" {
+        /// The zoom in whole percent.
+        percent: String,
+    }
+    /// The canvas size in the status bar.
+    StatusSize = "status-size" {
+        /// Pixel columns.
+        width: String,
+        /// Pixel rows.
+        height: String,
+    }
     /// The name of the layers panel.
     PanelLayers = "panel-layers" {}
     /// The name of the history panel.

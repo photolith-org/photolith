@@ -34,6 +34,10 @@ pub enum Topic {
     Appearance,
     /// Commands the core turned down: [`RejectionsState`].
     Rejections,
+    /// The menu and its shortcuts: [`crate::MenuState`].
+    Menu,
+    /// The status bar's texts: [`StatusState`].
+    Status,
 }
 
 /// The open documents, in the order of their tabs.
@@ -135,7 +139,7 @@ pub enum JobState {
 
 impl Topic {
     /// Every topic.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Documents,
         Self::View,
         Self::Jobs,
@@ -145,6 +149,8 @@ impl Topic {
         Self::Layout,
         Self::Appearance,
         Self::Rejections,
+        Self::Menu,
+        Self::Status,
     ];
 }
 
@@ -322,4 +328,13 @@ pub struct RejectionEntry {
     pub command: String,
     /// Why.
     pub rejection: Rejection,
+}
+
+/// The status bar's texts for the document shown; empty with none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusState {
+    /// The zoom, such as "67%".
+    pub zoom: Option<Text>,
+    /// The canvas size, such as "700 × 300 px".
+    pub size: Option<Text>,
 }

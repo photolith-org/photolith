@@ -16,6 +16,7 @@ mod input;
 mod layout;
 mod logging;
 pub mod memory;
+mod menu;
 mod open;
 mod panics;
 mod pool;
@@ -38,6 +39,7 @@ pub use error::Error;
 pub use input::{InputEvent, Modifiers, Phase, Scroll, ScrollUnit};
 pub use layout::{Design, LayoutState, Panel, PanelEntry, Region, RegionEntry, Side};
 pub use logging::log_to;
+pub use menu::{Ask, Chord, MenuItem, MenuState};
 pub use panics::log_panics;
 pub use photolith_render::{
     Area, Frame, FrameTile, GridId, ScreenTile, ScreenTileCoord, StaleTile,
@@ -49,6 +51,6 @@ pub use text::{Bytes, Message, Text};
 pub use topics::{
     ChoiceEntry, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry,
     JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry,
-    PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState, Topic,
-    ViewEntry, ViewState,
+    PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState, StatusState,
+    Topic, ViewEntry, ViewState,
 };

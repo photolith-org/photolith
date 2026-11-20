@@ -787,3 +787,40 @@ mod input {
         assert!((scenario.zoom() - 1.0).abs() < 1e-9);
     }
 }
+
+#[test]
+fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
+    let mut scenario = Scenario::new();
+    scenario.settle();
+    let plain = |text: Option<photolith_app::Text>| {
+        text.map(|text| text.as_str().replace(['\u{2068}', '\u{2069}'], ""))
+    };
+    assert_eq!(scenario.app.board().status().state.zoom, None);
+
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 500,
+        height: 400,
+    });
+    scenario.send(Command::ViewActualSize { document });
+    scenario.settle();
+    let status = scenario.app.board().status().state;
+    assert_eq!(plain(status.zoom.clone()), Some("100%".to_owned()));
+    assert_eq!(plain(status.size.clone()), Some("700 × 300 px".to_owned()));
+
+    // the menu's items carry the command for this document
+    let menu = scenario.app.board().menu().state;
+    let fit = menu
+        .sections
+        .iter()
+        .flatten()
+        .find(|item| item.id == "fit")
+        .unwrap();
+    assert_eq!(fit.command, Some(Command::ViewFit { document }));
+    scenario.send(fit.command.clone().unwrap());
+    scenario.settle();
+    let status = scenario.app.board().status().state;
+    assert_eq!(plain(status.zoom.clone()), Some("71%".to_owned()));
+}

@@ -27,6 +27,7 @@ use crate::command::{
 use crate::error::Error;
 use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
 use crate::layout;
+use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
 use crate::preferences::{PreferenceValue, Preferences, Refusal};
@@ -36,7 +37,7 @@ use crate::text::Message;
 use crate::topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry, JobKind,
     JobState, JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry,
-    RejectionsState, ViewEntry, ViewState,
+    RejectionsState, StatusState, ViewEntry, ViewState,
 };
 
 /// How many ended jobs stay on the board, so that a user interface that
@@ -865,6 +866,33 @@ impl Application {
                 hint: self.catalog.text(&Message::EmptyHint {}),
             },
         });
+        self.publish_status();
+    }
+
+    fn publish_menu(&self) {
+        self.board
+            .publish_menu(menu::menu(self.active, &self.catalog));
+    }
+
+    /// The zoom and size of the document shown, as the status bar says them.
+    fn publish_status(&self) {
+        let shown = self
+            .documents
+            .iter()
+            .find(|open| Some(open.id) == self.active);
+        let status = shown.map_or_else(StatusState::default, |open| {
+            let canvas = open.document.canvas();
+            StatusState {
+                zoom: Some(self.catalog.text(&Message::StatusZoom {
+                    percent: percent(open.view.zoom().factor()),
+                })),
+                size: Some(self.catalog.text(&Message::StatusSize {
+                    width: canvas.width().to_string(),
+                    height: canvas.height().to_string(),
+                })),
+            }
+        });
+        self.board.publish_status(status);
     }
 
     fn publish_view(&self) {
@@ -877,6 +905,7 @@ impl Application {
             })
             .collect();
         self.board.publish_view(ViewState { views });
+        self.publish_status();
     }
 
     fn publish_jobs(&self) {
@@ -899,7 +928,14 @@ impl Application {
             })
             .collect();
         self.board.publish_commands(CommandsState { commands });
+        self.publish_menu();
     }
+}
+
+/// A zoom factor as a whole percent for the status bar; never 0%, so 1%
+/// shows as 1%.
+fn percent(factor: f64) -> String {
+    format!("{:.0}", (factor * 100.0).max(1.0))
 }
 
 /// Device pixels of touchpad scrolling that double or halve the zoom.

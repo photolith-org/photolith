@@ -12,9 +12,10 @@ use photolith_render::Frame;
 use crate::appearance::AppearanceState;
 use crate::command::DocumentId;
 use crate::layout::LayoutState;
+use crate::menu::MenuState;
 use crate::topics::{
     CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
-    Topic, ViewState,
+    StatusState, Topic, ViewState,
 };
 
 /// What changed on the board.
@@ -88,6 +89,8 @@ pub struct Board {
     layout: Slot<LayoutState>,
     appearance: Slot<AppearanceState>,
     rejections: Slot<RejectionsState>,
+    menu: Slot<MenuState>,
+    status: Slot<StatusState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -104,6 +107,8 @@ impl Board {
             layout: Slot::default(),
             appearance: Slot::default(),
             rejections: Slot::default(),
+            menu: Slot::default(),
+            status: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
@@ -163,6 +168,18 @@ impl Board {
         self.rejections.read()
     }
 
+    /// The menu and its shortcuts.
+    #[must_use]
+    pub fn menu(&self) -> Published<MenuState> {
+        self.menu.read()
+    }
+
+    /// The status bar's texts.
+    #[must_use]
+    pub fn status(&self) -> Published<StatusState> {
+        self.status.read()
+    }
+
     /// The latest frame of a document's view, when one has been made.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
@@ -213,6 +230,16 @@ impl Board {
     pub(crate) fn publish_rejections(&self, state: RejectionsState) {
         self.rejections.write(state);
         (self.signal)(Change::Topic(Topic::Rejections));
+    }
+
+    pub(crate) fn publish_menu(&self, state: MenuState) {
+        self.menu.write(state);
+        (self.signal)(Change::Topic(Topic::Menu));
+    }
+
+    pub(crate) fn publish_status(&self, state: StatusState) {
+        self.status.write(state);
+        (self.signal)(Change::Topic(Topic::Status));
     }
 
     /// Replaces a document's frame, or removes it when there is none.

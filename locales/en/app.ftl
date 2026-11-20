@@ -24,6 +24,20 @@ window-title = { $name } – { -app-name }
 empty-title = No Image Open
 empty-hint = Open an image to start.
 
+## The menu. An ellipsis means a dialog follows.
+
+menu-open = Open…
+menu-close = Close
+menu-zoom-in = Zoom In
+menu-zoom-out = Zoom Out
+menu-fit = Fit on Screen
+menu-actual-size = Actual Size
+
+## The status bar. $percent, $width and $height are whole numbers.
+
+status-zoom = { $percent }%
+status-size = { $width } × { $height } px
+
 ## Regions of the window, for accessibility.
 
 region-tools = Tools
