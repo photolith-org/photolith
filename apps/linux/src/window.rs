@@ -133,11 +133,13 @@ impl Window {
         // window size is machine state, kept from the next task on
         window.maximize();
 
+        // above a user stylesheet: the palette is the app's choice; what we
+        // leave unset (a system accent, the System theme) still follows it
         let style = gtk::CssProvider::new();
         gtk::style_context_add_provider_for_display(
             &WidgetExt::display(&window),
             &style,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
 
         let this = Rc::new(Self {
