@@ -54,4 +54,7 @@ pub struct Frame {
     pub tiles: Vec<FrameTile>,
     /// Tiles of the grid before, to draw first.
     pub stale: Vec<StaleTile>,
+    /// Whether every tile the view shows is in `tiles`; nothing more is
+    /// coming until the view or the document changes.
+    pub complete: bool,
 }

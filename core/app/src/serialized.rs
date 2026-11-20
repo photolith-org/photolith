@@ -75,6 +75,8 @@ pub struct FrameData {
     pub tiles: Vec<TileData>,
     /// Tiles of the grid before, drawn stretched beneath.
     pub stale: Vec<StaleData>,
+    /// Whether every tile the view shows is in `tiles`.
+    pub complete: bool,
 }
 
 /// A tile drawn unscaled. Pixels are 8-bit RGBA, premultiplied, rows from
@@ -180,6 +182,7 @@ impl Board {
             grid: frame.grid.0,
             tiles,
             stale,
+            complete: frame.complete,
         })
     }
 

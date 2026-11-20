@@ -254,12 +254,14 @@ fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
     scenario.stepper.step();
     let during = scenario.app.board().frame(document).unwrap();
     assert_ne!(during.grid, before.grid);
+    assert!(before.complete && !during.complete);
     assert!(during.tiles.is_empty());
     assert_eq!(during.stale.len(), before.tiles.len());
     assert!(during.stale.iter().all(|tile| tile.grid == before.grid));
 
     scenario.settle();
     let after = scenario.app.board().frame(document).unwrap();
+    assert!(after.complete);
     assert!(after.stale.is_empty());
     assert!(!after.tiles.is_empty());
     assert!(scenario.zoom() > 5.0 / 7.0);

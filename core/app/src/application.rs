@@ -863,10 +863,14 @@ fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
             tile: tile.clone(),
         })
     });
+    let complete = visible
+        .iter()
+        .all(|coord| open.screen.made.contains_key(coord));
     Frame {
         grid: open.screen.id,
         tiles,
         stale: stale.collect(),
+        complete,
     }
 }
 
