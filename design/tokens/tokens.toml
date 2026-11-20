@@ -19,6 +19,8 @@ checker-square = 8
 # widths of the side regions; chosen, revisit with the real tools and panels
 tools-width = 40
 panels-width = 280
+# space around and between parts; the GNOME guidelines' 12-pixel step
+spacing = 12
 
 # Interface themes: gray palettes for backgrounds and surfaces only.
 # Both are libadwaita 1.10's defaults with the blue removed at the same

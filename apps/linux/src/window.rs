@@ -1,0 +1,467 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The main window: header bar with document tabs, the regions the core's
+//! layout names, and either the documents or the empty state.
+
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::rc::{Rc, Weak};
+
+use adw::prelude::*;
+use gtk::gio;
+use photolith::{
+    AppearanceState, Board, Change, Command, DocumentId, DocumentsState, FileToken, LayoutState,
+    Mode, RegionEntry, Side, TokenEntry, TokenValue, Topic,
+};
+
+use crate::bridge;
+
+/// Which libadwaita variables each surface role sets.
+const SURFACES: [(&str, &[&str]); 10] = [
+    (
+        "window",
+        &["--window-bg-color", "--headerbar-backdrop-color"],
+    ),
+    ("view", &["--view-bg-color"]),
+    ("header", &["--headerbar-bg-color"]),
+    (
+        "sidebar",
+        &[
+            "--sidebar-bg-color",
+            "--sidebar-backdrop-color",
+            "--secondary-sidebar-bg-color",
+            "--secondary-sidebar-backdrop-color",
+            "--overview-bg-color",
+        ],
+    ),
+    ("card", &["--card-bg-color"]),
+    ("dialog", &["--dialog-bg-color"]),
+    ("popover", &["--popover-bg-color", "--thumbnail-bg-color"]),
+    (
+        "text",
+        &[
+            "--window-fg-color",
+            "--view-fg-color",
+            "--headerbar-fg-color",
+            "--headerbar-border-color",
+            "--sidebar-fg-color",
+            "--secondary-sidebar-fg-color",
+            "--card-fg-color",
+            "--overview-fg-color",
+            "--thumbnail-fg-color",
+            "--active-toggle-fg-color",
+            "--dialog-fg-color",
+            "--popover-fg-color",
+        ],
+    ),
+    (
+        "border",
+        &[
+            "--sidebar-border-color",
+            "--secondary-sidebar-border-color",
+            "--scrollbar-outline-color",
+        ],
+    ),
+    (
+        "shade",
+        &[
+            "--shade-color",
+            "--headerbar-shade-color",
+            "--headerbar-darker-shade-color",
+            "--sidebar-shade-color",
+            "--secondary-sidebar-shade-color",
+            "--card-shade-color",
+            "--popover-shade-color",
+        ],
+    ),
+];
+
+/// Which libadwaita variables each accent role sets.
+const ACCENT: [(&str, &str); 3] = [
+    ("background", "--accent-bg-color"),
+    ("foreground", "--accent-fg-color"),
+    ("text", "--accent-color"),
+];
+
+pub(crate) struct Window {
+    shell: adw::ApplicationWindow,
+    title: adw::WindowTitle,
+    tab_bar: adw::TabBar,
+    frame: adw::Bin,
+    center: gtk::Stack,
+    tabs: adw::TabView,
+    empty: adw::StatusPage,
+    open: gtk::Button,
+    style: gtk::CssProvider,
+    /// The tab of each open document.
+    pages: RefCell<Vec<(DocumentId, adw::TabPage)>>,
+    /// The documents as last published.
+    documents: RefCell<DocumentsState>,
+}
+
+impl Window {
+    pub(crate) fn new(app: &adw::Application, board: &Board) -> Rc<Self> {
+        let tabs = adw::TabView::new();
+        // tabs show even for one document, as editors usually do
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).build();
+        let title = adw::WindowTitle::new("", "");
+        let header = adw::HeaderBar::builder().title_widget(&title).build();
+
+        let open = gtk::Button::builder()
+            .css_classes(["pill", "suggested-action"])
+            .halign(gtk::Align::Center)
+            .build();
+        let empty = adw::StatusPage::builder()
+            .child(&open)
+            .vexpand(true)
+            .build();
+        let center = gtk::Stack::builder().hexpand(true).vexpand(true).build();
+        center.add_named(&empty, Some("empty"));
+        center.add_named(&tabs, Some("documents"));
+
+        let frame = adw::Bin::new();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&header);
+        view.add_top_bar(&tab_bar);
+        view.set_content(Some(&frame));
+
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .content(&view)
+            .build();
+        // window size is machine state, kept from the next task on
+        window.maximize();
+
+        let style = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &WidgetExt::display(&window),
+            &style,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+
+        let this = Rc::new(Self {
+            shell: window,
+            title,
+            tab_bar,
+            frame,
+            center,
+            tabs,
+            empty,
+            open,
+            style,
+            pages: RefCell::default(),
+            documents: RefCell::default(),
+        });
+        this.connect();
+        this.update(board, &Topic::ALL.map(Change::Topic));
+        this
+    }
+
+    pub(crate) fn present(&self) {
+        self.shell.present();
+    }
+
+    fn connect(self: &Rc<Self>) {
+        let window = self.shell.clone();
+        self.open.connect_clicked(move |_| choose_file(&window));
+
+        let this = Rc::downgrade(self);
+        self.tabs.connect_selected_page_notify(move |tabs| {
+            let (Some(this), Some(page)) = (this.upgrade(), tabs.selected_page()) else {
+                return;
+            };
+            let document = this.document_of(&page);
+            if document.is_some() && document != this.documents.borrow().active {
+                bridge::send(Command::DocumentActivate {
+                    document: document.unwrap_or(DocumentId(0)),
+                });
+            }
+        });
+
+        let this: Weak<Self> = Rc::downgrade(self);
+        self.tabs.connect_close_page(move |tabs, page| {
+            let Some(this) = this.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            let document = this.document_of(page);
+            let open = document.is_some_and(|id| {
+                this.documents
+                    .borrow()
+                    .documents
+                    .iter()
+                    .any(|entry| entry.id == id)
+            });
+            if open {
+                // the core decides; the tab goes when the document does
+                if let Some(document) = document {
+                    bridge::send(Command::DocumentClose { document });
+                }
+                tabs.close_page_finish(page, false);
+            } else {
+                this.pages.borrow_mut().retain(|(_, known)| known != page);
+                tabs.close_page_finish(page, true);
+            }
+            gtk::glib::Propagation::Stop
+        });
+    }
+
+    fn document_of(&self, page: &adw::TabPage) -> Option<DocumentId> {
+        self.pages
+            .borrow()
+            .iter()
+            .find(|(_, known)| known == page)
+            .map(|(id, _)| *id)
+    }
+
+    /// Shows what changed.
+    pub(crate) fn update(&self, board: &Board, changes: &[Change]) {
+        let touched = |topic| changes.contains(&Change::Topic(topic));
+        if touched(Topic::Documents) {
+            self.show_documents(&board.documents().state);
+        }
+        if touched(Topic::Commands) {
+            let commands = board.commands().state;
+            if let Some(open) = commands
+                .commands
+                .iter()
+                .find(|entry| entry.id == "document.open")
+            {
+                self.open.set_label(open.name.as_str());
+            }
+        }
+        if touched(Topic::Appearance) {
+            apply_appearance(&self.style, &board.appearance().state);
+        }
+        if touched(Topic::Layout) || touched(Topic::Appearance) {
+            self.arrange(&board.layout().state, &board.appearance().state.tokens);
+        }
+    }
+
+    fn show_documents(&self, state: &DocumentsState) {
+        self.documents.replace(state.clone());
+        self.title.set_title(state.title.as_str());
+        self.empty.set_title(state.empty.title.as_str());
+        self.empty.set_description(Some(state.empty.hint.as_str()));
+
+        for entry in &state.documents {
+            let known = self
+                .pages
+                .borrow()
+                .iter()
+                .find(|(id, _)| *id == entry.id)
+                .map(|(_, page)| page.clone());
+            let page = known.unwrap_or_else(|| {
+                // the canvas presenter comes with the next tasks
+                let canvas = gtk::Box::builder().hexpand(true).vexpand(true).build();
+                let page = self.tabs.append(&canvas);
+                self.pages.borrow_mut().push((entry.id, page.clone()));
+                page
+            });
+            page.set_title(&entry.name);
+        }
+        let gone: Vec<adw::TabPage> = self
+            .pages
+            .borrow()
+            .iter()
+            .filter(|(id, _)| !state.documents.iter().any(|entry| entry.id == *id))
+            .map(|(_, page)| page.clone())
+            .collect();
+        for page in gone {
+            self.tabs.close_page(&page);
+        }
+        let active = state.active.and_then(|id| {
+            self.pages
+                .borrow()
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map(|(_, page)| page.clone())
+        });
+        if let Some(page) = active {
+            self.tabs.set_selected_page(&page);
+        }
+        self.tab_bar.set_visible(!state.documents.is_empty());
+        self.center
+            .set_visible_child_name(if state.documents.is_empty() {
+                "empty"
+            } else {
+                "documents"
+            });
+    }
+
+    /// Wraps the center in the regions, outermost first, each on its side.
+    fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
+        if let Some(parent) = self.center.parent().and_downcast::<gtk::Box>() {
+            parent.remove(&self.center);
+        }
+        let mut inner: gtk::Widget = self.center.clone().upcast();
+        for entry in layout.regions.iter().rev() {
+            let (orientation, first) = match entry.side {
+                Side::Top => (gtk::Orientation::Vertical, true),
+                Side::Bottom => (gtk::Orientation::Vertical, false),
+                Side::Left => (gtk::Orientation::Horizontal, true),
+                Side::Right => (gtk::Orientation::Horizontal, false),
+            };
+            let wrapper = gtk::Box::new(orientation, 0);
+            // the core already mirrored the sides for right-to-left text
+            wrapper.set_direction(gtk::TextDirection::Ltr);
+            let region = region(entry, tokens);
+            let pieces: Vec<gtk::Widget> = match (&region, first) {
+                (Some(region), true) => vec![region.clone(), separator(orientation), inner],
+                (Some(region), false) => vec![inner, separator(orientation), region.clone()],
+                (None, _) => vec![inner],
+            };
+            for piece in &pieces {
+                wrapper.append(piece);
+            }
+            inner = wrapper.upcast();
+        }
+        self.frame.set_child(Some(&inner));
+    }
+}
+
+/// The widget for one region, or `None` while it has nothing to show.
+fn region(entry: &RegionEntry, tokens: &[TokenEntry]) -> Option<gtk::Widget> {
+    let width_key = match entry.region {
+        photolith::Region::Tools => "layout.tools-width",
+        photolith::Region::Panels => "layout.panels-width",
+        // the options and status bars get content in later tasks
+        photolith::Region::Options | photolith::Region::Status => return None,
+    };
+    let width = length(tokens, width_key)?;
+    let spacing = length(tokens, "layout.spacing")?;
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .width_request(width)
+        .hexpand(false)
+        .accessible_role(gtk::AccessibleRole::Group)
+        .build();
+    column.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
+    // libadwaita's group gives the spacing, so no metric of ours
+    for panel in &entry.panels {
+        let group = adw::PreferencesGroup::builder()
+            .title(panel.name.as_str())
+            .margin_start(spacing)
+            .margin_end(spacing)
+            .margin_top(spacing)
+            .build();
+        column.append(&group);
+    }
+    Some(column.upcast())
+}
+
+/// A length token in pixels, if published and in range.
+fn length(tokens: &[TokenEntry], key: &str) -> Option<i32> {
+    tokens
+        .iter()
+        .find(|token| token.key == key)
+        .and_then(|token| match token.value {
+            TokenValue::Length(length) => i32::try_from(length).ok(),
+            TokenValue::Color(_) => None,
+        })
+}
+
+fn separator(orientation: gtk::Orientation) -> gtk::Widget {
+    let across = match orientation {
+        gtk::Orientation::Horizontal => gtk::Orientation::Vertical,
+        _ => gtk::Orientation::Horizontal,
+    };
+    gtk::Separator::new(across).upcast()
+}
+
+/// Sets the toolkit's mode and the stylesheet the published tokens ask for.
+fn apply_appearance(style: &gtk::CssProvider, state: &AppearanceState) {
+    let scheme = match state.mode {
+        Some(Mode::Dark) => adw::ColorScheme::ForceDark,
+        Some(Mode::Light) => adw::ColorScheme::ForceLight,
+        // the system theme follows the desktop
+        None => adw::ColorScheme::PreferLight,
+    };
+    adw::StyleManager::default().set_color_scheme(scheme);
+    style.load_from_string(&stylesheet(&state.tokens));
+}
+
+/// libadwaita's color variables, set from the surface and accent tokens.
+fn stylesheet(tokens: &[TokenEntry]) -> String {
+    let mut css = String::from(":root {\n");
+    let mut set = |variable: &str, value: TokenValue| {
+        if let TokenValue::Color([red, green, blue, alpha]) = value {
+            let alpha = f64::from(alpha) / 255.0;
+            // writing to a String cannot fail
+            let _ = writeln!(
+                css,
+                "  {variable}: rgba({red}, {green}, {blue}, {alpha:.3});"
+            );
+        }
+    };
+    for token in tokens {
+        if let Some(role) = token.key.strip_prefix("surface.") {
+            let variables = SURFACES
+                .iter()
+                .find(|(known, _)| *known == role)
+                .map_or(&[][..], |(_, variables)| variables);
+            for variable in variables {
+                set(variable, token.value);
+            }
+        } else if let Some(role) = token.key.strip_prefix("accent.")
+            && let Some((_, variable)) = ACCENT.iter().find(|(known, _)| *known == role)
+        {
+            set(variable, token.value);
+        }
+    }
+    css.push('}');
+    css
+}
+
+/// Asks for a file and opens it.
+fn choose_file(window: &adw::ApplicationWindow) {
+    let dialog = gtk::FileDialog::new();
+    dialog.open(
+        Some(window),
+        gio::Cancellable::NONE,
+        |chosen| match chosen {
+            Ok(file) => bridge::send(Command::DocumentOpen {
+                file: FileToken(file.uri().to_string()),
+            }),
+            Err(error) if error.matches(gtk::DialogError::Dismissed) => {}
+            Err(error) => log::warn!("the file dialog failed: {error}"),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use photolith::{TokenEntry, TokenValue};
+
+    use super::stylesheet;
+
+    fn token(key: &str, value: [u8; 4]) -> TokenEntry {
+        TokenEntry {
+            key: key.to_owned(),
+            value: TokenValue::Color(value),
+        }
+    }
+
+    #[test]
+    fn surface_and_accent_tokens_become_libadwaita_variables() {
+        let css = stylesheet(&[
+            token("surface.view", [29, 29, 29, 255]),
+            token("accent.background", [0, 0, 0, 255]),
+            token("canvas.surround", [128, 128, 128, 255]),
+        ]);
+        assert!(
+            css.contains("--view-bg-color: rgba(29, 29, 29, 1.000);"),
+            "{css}"
+        );
+        assert!(
+            css.contains("--accent-bg-color: rgba(0, 0, 0, 1.000);"),
+            "{css}"
+        );
+        assert!(!css.contains("128"), "{css}");
+    }
+
+    #[test]
+    fn no_tokens_leave_the_platform_colors_alone() {
+        assert_eq!(stylesheet(&[]), ":root {\n}");
+    }
+}

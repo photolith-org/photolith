@@ -669,6 +669,7 @@ version = "0.0.0"
 dependencies = [
  "gtk4",
  "libadwaita",
+ "log",
  "photolith",
 ]
 

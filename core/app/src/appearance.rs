@@ -201,7 +201,7 @@ fn read(file: &str) -> Result<Tokens, String> {
     tokens.push(canvas.length("checker-square", "canvas.checker-square".to_owned())?);
     canvas.finish()?;
     let mut layout = Group::new(&table, "layout".to_owned())?;
-    for key in ["tools-width", "panels-width"] {
+    for key in ["tools-width", "panels-width", "spacing"] {
         tokens.push(layout.length(key, format!("layout.{key}"))?);
     }
     layout.finish()?;

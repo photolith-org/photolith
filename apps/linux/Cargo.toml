@@ -16,4 +16,5 @@ workspace = true
 [dependencies]
 adw.workspace = true
 gtk.workspace = true
+log.workspace = true
 photolith.workspace = true
