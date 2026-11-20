@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The project's one icon set (ARCHITECTURE: icons): where each icon comes from
+# and under which license. The drawings beside this file are the sources;
+# `cargo xtask icons` turns them into each platform's form.
+#
+# An upstream icon is copied unchanged from the release named under
+# `upstream`, with SPDX lines added at its top. An icon the release says is
+# derived from Feather is also under Feather's MIT license.
+
+[upstream.lucide]
+package = "lucide-static"
+version = "1.69.0"
+copyright = "2026 Lucide Icons and Contributors"
+license = "ISC"
+
+[upstream.feather]
+copyright = "2013-present Cole Bemis"
+license = "MIT"
+
+# name = the upstream sets it comes from, its own first
+[icons]
+chevrons-left = ["lucide", "feather"]
+chevrons-right = ["lucide", "feather"]
+ellipsis-vertical = ["lucide", "feather"]
+history = ["lucide"]

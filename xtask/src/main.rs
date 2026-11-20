@@ -12,6 +12,7 @@
 mod check;
 mod command;
 mod golden;
+mod icons;
 mod layering;
 mod names;
 mod setup;
@@ -23,7 +24,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 7] = [
+const COMMANDS: [(&str, &str); 8] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -40,6 +41,7 @@ const COMMANDS: [(&str, &str); 7] = [
         "golden",
         "show, store or discard the pictures that tests left to look at",
     ),
+    ("icons", "make each platform's icons from design/icons"),
 ];
 
 /// Options of `check`, with the line shown by `cargo xtask help`.
@@ -64,7 +66,7 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
 ];
 
 /// Commands reserved for work that has not started.
-const PLANNED: [&str; 5] = ["fuzz", "bench", "corpus", "ui-shot", "icons"];
+const PLANNED: [&str; 4] = ["fuzz", "bench", "corpus", "ui-shot"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -97,6 +99,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "names" => without_options(command, options).and_then(|()| names::check()),
         "layering" => without_options(command, options).and_then(|()| layering::check()),
         "golden" => golden::run(&golden::action(options)?),
+        "icons" => without_options(command, options).and_then(|()| icons::run()),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))
         }

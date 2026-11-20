@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- made by `cargo xtask icons` -->
+<gresources>
+  <gresource prefix="/org/photolith/editor/icons/scalable/actions">
+    <file compressed="true">chevrons-left-symbolic.svg</file>
+    <file compressed="true">chevrons-right-symbolic.svg</file>
+    <file compressed="true">ellipsis-vertical-symbolic.svg</file>
+    <file compressed="true">history-symbolic.svg</file>
+  </gresource>
+</gresources>
