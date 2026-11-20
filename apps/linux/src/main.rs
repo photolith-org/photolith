@@ -8,6 +8,7 @@ mod bridge;
 mod canvas;
 #[cfg(feature = "devtools")]
 mod devtools;
+mod menu;
 mod services;
 mod window;
 

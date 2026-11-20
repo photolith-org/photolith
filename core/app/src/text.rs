@@ -171,6 +171,8 @@ messages! {
     RegionPanels = "region-panels" {}
     /// The name of the status bar.
     RegionStatus = "region-status" {}
+    /// The main menu's name.
+    MenuMain = "menu-main" {}
     /// The menu item that opens a file.
     MenuOpen = "menu-open" {}
     /// The menu item that closes the document shown.

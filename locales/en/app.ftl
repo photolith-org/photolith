@@ -26,6 +26,7 @@ empty-hint = Open an image to start.
 
 ## The menu. An ellipsis means a dialog follows.
 
+menu-main = Main Menu
 menu-open = Open…
 menu-close = Close
 menu-zoom-in = Zoom In

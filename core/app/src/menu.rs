@@ -35,6 +35,8 @@ pub enum Ask {
 /// The menu, in sections.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuState {
+    /// The menu's own name, for its button.
+    pub name: Text,
     /// Groups of items, in order.
     pub sections: Vec<Vec<MenuItem>>,
 }
@@ -150,7 +152,10 @@ pub(crate) fn menu(active: Option<DocumentId>, catalog: &Catalog) -> MenuState {
                 .collect()
         })
         .collect();
-    MenuState { sections }
+    MenuState {
+        name: catalog.text(&Message::MenuMain {}),
+        sections,
+    }
 }
 
 #[cfg(test)]

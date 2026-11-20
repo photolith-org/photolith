@@ -17,6 +17,7 @@ use photolith::{
 
 use crate::bridge;
 use crate::canvas::Canvas;
+use crate::menu::Menu;
 
 /// Which libadwaita variables each surface role sets.
 const SURFACES: [(&str, &[&str]); 10] = [
@@ -94,6 +95,12 @@ pub(crate) struct Window {
     tabs: adw::TabView,
     empty: adw::StatusPage,
     open: gtk::Button,
+    header_open: gtk::Button,
+    menu: Menu,
+    /// The status bar and its two texts.
+    status: gtk::Box,
+    zoom: gtk::Label,
+    size: gtk::Label,
     style: gtk::CssProvider,
     /// The tab of each open document.
     pages: RefCell<Vec<(DocumentId, adw::TabPage)>>,
@@ -112,7 +119,10 @@ impl Window {
         let open = gtk::Button::builder()
             .css_classes(["pill", "suggested-action"])
             .halign(gtk::Align::Center)
+            .action_name("app.open")
             .build();
+        let header_open = gtk::Button::builder().action_name("app.open").build();
+        header.pack_start(&header_open);
         let empty = adw::StatusPage::builder()
             .child(&open)
             .vexpand(true)
@@ -122,15 +132,23 @@ impl Window {
         center.add_named(&tabs, Some("documents"));
 
         let frame = adw::Bin::new();
+        let zoom = gtk::Label::builder().css_classes(["caption"]).build();
+        let size = gtk::Label::builder().css_classes(["caption"]).build();
+        let status = gtk::Box::builder().visible(false).build();
+        status.append(&zoom);
+        status.append(&size);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.add_top_bar(&tab_bar);
+        view.add_bottom_bar(&status);
         view.set_content(Some(&frame));
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .content(&view)
             .build();
+        let menu = Menu::new(app, &window);
+        header.pack_end(menu.button());
         // window size is machine state, kept from the next task on
         window.maximize();
 
@@ -152,6 +170,11 @@ impl Window {
             tabs,
             empty,
             open,
+            header_open,
+            menu,
+            status,
+            zoom,
+            size,
             style,
             pages: RefCell::default(),
             documents: RefCell::default(),
@@ -166,9 +189,6 @@ impl Window {
     }
 
     fn connect(self: &Rc<Self>) {
-        let window = self.shell.clone();
-        self.open.connect_clicked(move |_| choose_file(&window));
-
         let this = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |tabs| {
             let (Some(this), Some(page)) = (this.upgrade(), tabs.selected_page()) else {
@@ -223,15 +243,26 @@ impl Window {
         if touched(Topic::Documents) {
             self.show_documents(&board.documents().state);
         }
-        if touched(Topic::Commands) {
-            let commands = board.commands().state;
-            if let Some(open) = commands
-                .commands
+        if touched(Topic::Menu) {
+            let menu = board.menu().state;
+            self.menu.show(&menu);
+            if let Some(open) = menu
+                .sections
                 .iter()
-                .find(|entry| entry.id == "document.open")
+                .flatten()
+                .find(|item| item.id == "open")
             {
                 self.open.set_label(open.name.as_str());
+                self.header_open.set_label(open.name.as_str());
             }
+        }
+        if touched(Topic::Status) {
+            let status = board.status().state;
+            self.zoom
+                .set_label(status.zoom.as_ref().map_or("", |text| text.as_str()));
+            self.size
+                .set_label(status.size.as_ref().map_or("", |text| text.as_str()));
+            self.status.set_visible(status.zoom.is_some());
         }
         for change in changes {
             if let Change::Frame(document) = change
@@ -310,6 +341,11 @@ impl Window {
     /// Wraps the center in the side regions, outermost first, each in
     /// libadwaita's own sidebar container; only the widths are ours.
     fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
+        if let Some(spacing) = length(tokens, "layout.spacing") {
+            self.status.set_spacing(spacing);
+            self.status.set_margin_start(spacing);
+            self.status.set_margin_end(spacing);
+        }
         // free the center from the previous arrangement; a split view keeps
         // its content inside a widget of its own
         let holder = self.center.ancestor(adw::OverlaySplitView::static_type());
@@ -428,7 +464,7 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
 }
 
 /// Asks for a file and opens it.
-fn choose_file(window: &adw::ApplicationWindow) {
+pub(crate) fn choose_file(window: &adw::ApplicationWindow) {
     let dialog = gtk::FileDialog::new();
     dialog.open(
         Some(window),
