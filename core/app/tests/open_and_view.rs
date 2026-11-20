@@ -826,6 +826,34 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
 }
 
 #[test]
+fn the_status_bar_shows_a_job_until_it_ends() {
+    let mut scenario = Scenario::new();
+    scenario.send(Command::DocumentOpen {
+        file: FileToken("/pictures/wide.png".to_owned()),
+    });
+    // the command alone: the open waits for a worker
+    scenario.stepper.step();
+    let status = scenario.app.board().status().state;
+    assert!(!status.is_empty());
+    let work = status.work[0].clone();
+    assert_eq!(work.label.id(), "job-open");
+    assert_eq!(work.stage.id(), "job-stage-waiting");
+    assert_eq!(
+        work.cancel.as_ref().map(photolith_app::Text::id),
+        Some("command-job-cancel")
+    );
+
+    scenario.send(Command::JobCancel { job: work.job });
+    scenario.stepper.step();
+    let work = scenario.app.board().status().state.work[0].clone();
+    assert_eq!(work.stage.id(), "job-stage-stopping");
+    assert_eq!(work.cancel, None);
+
+    scenario.settle();
+    assert!(scenario.app.board().status().state.is_empty());
+}
+
+#[test]
 fn a_view_stays_fitted_as_it_resizes_until_the_user_moves_it() {
     let mut scenario = Scenario::new();
     scenario.open("/pictures/wide.png");

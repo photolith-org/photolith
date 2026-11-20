@@ -37,7 +37,7 @@ use crate::text::Message;
 use crate::topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry, JobKind,
     JobState, JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry,
-    RejectionsState, StatusState, ViewEntry, ViewState,
+    RejectionsState, StatusState, ViewEntry, ViewState, WorkEntry,
 };
 
 /// How many ended jobs stay on the board, so that a user interface that
@@ -888,25 +888,51 @@ impl Application {
             .publish_menu(menu::menu(self.active, &self.catalog));
     }
 
-    /// The zoom and size of the document shown, as the status bar says them.
+    /// The zoom and size of the document shown and the work in progress, as
+    /// the status bar says them.
     fn publish_status(&self) {
         let shown = self
             .documents
             .iter()
             .find(|open| Some(open.id) == self.active);
-        let status = shown.map_or_else(StatusState::default, |open| {
-            let canvas = open.document.canvas();
-            StatusState {
-                zoom: Some(self.catalog.text(&Message::StatusZoom {
-                    percent: percent(open.view.zoom().factor()),
-                })),
-                size: Some(self.catalog.text(&Message::StatusSize {
-                    width: canvas.width().to_string(),
-                    height: canvas.height().to_string(),
-                })),
-            }
+        let zoom = shown.map(|open| {
+            self.catalog.text(&Message::StatusZoom {
+                percent: percent(open.view.zoom().factor()),
+            })
         });
-        self.board.publish_status(status);
+        let size = shown.map(|open| {
+            let canvas = open.document.canvas();
+            self.catalog.text(&Message::StatusSize {
+                width: canvas.width().to_string(),
+                height: canvas.height().to_string(),
+            })
+        });
+        let work = self
+            .jobs
+            .iter()
+            .filter_map(|job| self.work(&job.entry))
+            .collect();
+        self.board.publish_status(StatusState { zoom, size, work });
+    }
+
+    /// A job as the status bar shows it; `None` once it has ended.
+    fn work(&self, job: &JobEntry) -> Option<WorkEntry> {
+        let (stage, progress) = match &job.state {
+            JobState::Queued => (self.catalog.text(&Message::JobStageWaiting {}), None),
+            JobState::Preparing { stage } => (stage.clone(), None),
+            JobState::Running { stage, progress } => (stage.clone(), *progress),
+            JobState::Cancelling => (self.catalog.text(&Message::JobStageStopping {}), None),
+            JobState::Done | JobState::Failed { .. } | JobState::Cancelled => return None,
+        };
+        Some(WorkEntry {
+            job: job.id,
+            label: job.label.clone(),
+            stage,
+            progress,
+            cancel: job
+                .cancellable
+                .then(|| self.catalog.text(&Message::CommandJobCancel {})),
+        })
     }
 
     fn publish_view(&self) {
@@ -925,6 +951,7 @@ impl Application {
     fn publish_jobs(&self) {
         let jobs = self.jobs.iter().map(|job| job.entry.clone()).collect();
         self.board.publish_jobs(JobsState { jobs });
+        self.publish_status();
     }
 
     fn publish_commands(&self) {

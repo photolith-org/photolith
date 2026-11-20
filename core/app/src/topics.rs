@@ -330,11 +330,37 @@ pub struct RejectionEntry {
     pub rejection: Rejection,
 }
 
-/// The status bar's texts for the document shown; empty with none.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What the status bar shows: the zoom and size of the document shown, and
+/// the work in progress.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusState {
     /// The zoom, such as "67%".
     pub zoom: Option<Text>,
     /// The canvas size, such as "700 × 300 px".
     pub size: Option<Text>,
+    /// The jobs that have not ended, the oldest first.
+    pub work: Vec<WorkEntry>,
+}
+
+impl StatusState {
+    /// Whether there is nothing to show, so the bar can hide.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.zoom.is_none() && self.size.is_none() && self.work.is_empty()
+    }
+}
+
+/// One job as the status bar shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkEntry {
+    /// The job; `job.cancel` with it stops the job.
+    pub job: JobId,
+    /// What the job does, such as "Opening “photo.png”".
+    pub label: Text,
+    /// What it does now, such as "Decoding the image".
+    pub stage: Text,
+    /// How much of the stage is done, from 0 to 1, when that is known.
+    pub progress: Option<f64>,
+    /// The cancel button's text, while the job can be stopped.
+    pub cancel: Option<Text>,
 }

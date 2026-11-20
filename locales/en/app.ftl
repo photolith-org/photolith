@@ -84,6 +84,8 @@ job-open = Opening “{ $name }”
 job-stage-reading = Reading the file
 job-stage-decoding = Decoding the image
 job-stage-preparing = Preparing the view
+job-stage-waiting = Waiting to start
+job-stage-stopping = Stopping
 
 ## Sizes of memory and files. $amount is a number, with at most one digit
 ## after the decimal point from kilobytes up.

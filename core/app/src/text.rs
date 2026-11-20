@@ -214,6 +214,10 @@ messages! {
     JobStageDecoding = "job-stage-decoding" {}
     /// The stage of preparing the view of an image.
     JobStagePreparing = "job-stage-preparing" {}
+    /// A job waits for a worker.
+    JobStageWaiting = "job-stage-waiting" {}
+    /// A job was asked to stop and is stopping.
+    JobStageStopping = "job-stage-stopping" {}
     /// A file is not in a format the app reads.
     Unrecognized = "error-unrecognized" {
         /// The name of the file.
