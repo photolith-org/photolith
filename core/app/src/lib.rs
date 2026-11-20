@@ -52,5 +52,5 @@ pub use topics::{
     ChoiceEntry, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry,
     JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry,
     PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState, StatusState,
-    Topic, ViewEntry, ViewState, WorkEntry,
+    Topic, ViewEntry, ViewState, WorkEntry, ZoomEntry,
 };

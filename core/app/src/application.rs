@@ -37,7 +37,7 @@ use crate::text::Message;
 use crate::topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry, JobKind,
     JobState, JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry,
-    RejectionsState, StatusState, ViewEntry, ViewState, WorkEntry,
+    RejectionsState, StatusState, ViewEntry, ViewState, WorkEntry, ZoomEntry,
 };
 
 /// How many ended jobs stay on the board, so that a user interface that
@@ -895,10 +895,12 @@ impl Application {
             .documents
             .iter()
             .find(|open| Some(open.id) == self.active);
-        let zoom = shown.map(|open| {
-            self.catalog.text(&Message::StatusZoom {
+        let zoom = shown.map(|open| ZoomEntry {
+            percent: self.catalog.text(&Message::StatusZoom {
                 percent: percent(open.view.zoom().factor()),
-            })
+            }),
+            name: self.catalog.text(&Message::CommandViewZoom {}),
+            items: menu::zoom_items(self.active, &self.catalog),
         });
         let size = shown.map(|open| {
             let canvas = open.document.canvas();

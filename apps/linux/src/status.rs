@@ -1,19 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The status bar: the zoom and size of the document shown, and a row per
-//! job in progress with its stage, how far it is and a cancel button.
+//! The status bar: the zoom control and size of the document shown, and a
+//! row per job in progress with its stage, how far it is and a cancel
+//! button.
 
 use std::cell::RefCell;
 
 use adw::prelude::*;
-use photolith::{Command, JobId, StatusState, WorkEntry};
+use gtk::gio;
+use photolith::{Command, JobId, StatusState, WorkEntry, ZoomEntry};
 
 use crate::bridge;
 
 pub(crate) struct StatusBar {
     bar: gtk::Box,
-    zoom: gtk::Label,
+    /// Says the zoom and offers the zoom items through the app's actions,
+    /// which the main menu made.
+    zoom: gtk::MenuButton,
+    zoom_model: gio::Menu,
+    /// The ids and names the zoom menu was built from.
+    zoom_items: RefCell<Vec<(String, String)>>,
     size: gtk::Label,
     work: gtk::Box,
     rows: RefCell<Vec<WorkRow>>,
@@ -34,7 +41,12 @@ struct WorkRow {
 
 impl StatusBar {
     pub(crate) fn new() -> Self {
-        let zoom = gtk::Label::new(None);
+        let zoom_model = gio::Menu::new();
+        let zoom = gtk::MenuButton::builder()
+            .menu_model(&zoom_model)
+            .has_frame(false)
+            .direction(gtk::ArrowType::Up)
+            .build();
         let size = gtk::Label::new(None);
         let work = gtk::Box::builder()
             .hexpand(true)
@@ -47,6 +59,8 @@ impl StatusBar {
         Self {
             bar,
             zoom,
+            zoom_model,
+            zoom_items: RefCell::default(),
             size,
             work,
             rows: RefCell::default(),
@@ -65,10 +79,13 @@ impl StatusBar {
     }
 
     pub(crate) fn show(&self, state: &StatusState) {
-        for (label, text) in [(&self.zoom, &state.zoom), (&self.size, &state.size)] {
-            label.set_label(text.as_ref().map_or("", |text| text.as_str()));
-            label.set_visible(text.is_some());
+        self.zoom.set_visible(state.zoom.is_some());
+        if let Some(zoom) = &state.zoom {
+            self.show_zoom(zoom);
         }
+        self.size
+            .set_label(state.size.as_ref().map_or("", |size| size.as_str()));
+        self.size.set_visible(state.size.is_some());
         let mut rows = self.rows.borrow_mut();
         rows.retain(|row| {
             let running = state.work.iter().any(|entry| entry.job == row.job);
@@ -87,6 +104,26 @@ impl StatusBar {
             }
         }
         self.bar.set_visible(!state.is_empty());
+    }
+
+    fn show_zoom(&self, zoom: &ZoomEntry) {
+        self.zoom.set_label(zoom.percent.as_str());
+        self.zoom.set_tooltip_text(Some(zoom.name.as_str()));
+        let items: Vec<(String, String)> = zoom
+            .items
+            .iter()
+            .map(|item| (item.id.clone(), item.name.as_str().to_owned()))
+            .collect();
+        // rebuilt only when it changed, so an open menu stays open
+        if *self.zoom_items.borrow() == items {
+            return;
+        }
+        self.zoom_model.remove_all();
+        for (id, name) in &items {
+            self.zoom_model
+                .append(Some(name.as_str()), Some(&format!("app.{id}")));
+        }
+        self.zoom_items.replace(items);
     }
 }
 

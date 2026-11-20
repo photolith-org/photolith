@@ -792,10 +792,8 @@ mod input {
 fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
     let mut scenario = Scenario::new();
     scenario.settle();
-    let plain = |text: Option<photolith_app::Text>| {
-        text.map(|text| text.as_str().replace(['\u{2068}', '\u{2069}'], ""))
-    };
-    assert_eq!(scenario.app.board().status().state.zoom, None);
+    let plain = |text: &photolith_app::Text| text.as_str().replace(['\u{2068}', '\u{2069}'], "");
+    assert!(scenario.app.board().status().state.is_empty());
 
     scenario.open("/pictures/wide.png");
     let document = scenario.active();
@@ -807,22 +805,20 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
     scenario.send(Command::ViewActualSize { document });
     scenario.settle();
     let status = scenario.app.board().status().state;
-    assert_eq!(plain(status.zoom.clone()), Some("100%".to_owned()));
-    assert_eq!(plain(status.size.clone()), Some("700 × 300 px".to_owned()));
+    let zoom = status.zoom.clone().unwrap();
+    assert_eq!(plain(&zoom.percent), "100%");
+    assert_eq!(status.size.as_ref().map(plain).unwrap(), "700 × 300 px");
 
-    // the menu's items carry the command for this document
+    // the zoom control offers the menu's items, with the command for this
+    // document
     let menu = scenario.app.board().menu().state;
-    let fit = menu
-        .sections
-        .iter()
-        .flatten()
-        .find(|item| item.id == "fit")
-        .unwrap();
+    let fit = zoom.items.iter().find(|item| item.id == "fit").unwrap();
+    assert!(menu.sections.iter().flatten().any(|item| item == fit));
     assert_eq!(fit.command, Some(Command::ViewFit { document }));
     scenario.send(fit.command.clone().unwrap());
     scenario.settle();
-    let status = scenario.app.board().status().state;
-    assert_eq!(plain(status.zoom.clone()), Some("71%".to_owned()));
+    let zoom = scenario.app.board().status().state.zoom.clone().unwrap();
+    assert_eq!(plain(&zoom.percent), "71%");
 }
 
 #[test]

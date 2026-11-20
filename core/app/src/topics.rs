@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::command::{DocumentId, JobId, Ticket};
+use crate::menu::MenuItem;
 use crate::preferences::PreferenceValue;
 use crate::text::Text;
 
@@ -334,8 +335,8 @@ pub struct RejectionEntry {
 /// the work in progress.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusState {
-    /// The zoom, such as "67%".
-    pub zoom: Option<Text>,
+    /// The zoom control, while a document is shown.
+    pub zoom: Option<ZoomEntry>,
     /// The canvas size, such as "700 × 300 px".
     pub size: Option<Text>,
     /// The jobs that have not ended, the oldest first.
@@ -348,6 +349,18 @@ impl StatusState {
     pub const fn is_empty(&self) -> bool {
         self.zoom.is_none() && self.size.is_none() && self.work.is_empty()
     }
+}
+
+/// The status bar's zoom control: a button saying the zoom that offers the
+/// zoom commands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ZoomEntry {
+    /// The zoom, such as "67%".
+    pub percent: Text,
+    /// The control's name, for accessibility.
+    pub name: Text,
+    /// The commands it offers, as the menu has them.
+    pub items: Vec<MenuItem>,
 }
 
 /// One job as the status bar shows it.

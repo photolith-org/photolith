@@ -90,72 +90,82 @@ impl Does {
     }
 }
 
-/// The menu: id, name, shortcut keys (each with the primary modifier),
-/// what it does. Each section is one group. Adding an item means adding
-/// its row; the shortcuts are the usual ones of image editors.
-#[expect(clippy::type_complexity, reason = "a table, read once")]
-const MENU: [&[(&str, Message, &[&str], Does)]; 2] = [
-    &[
-        ("open", Message::MenuOpen {}, &["o"], Does::Open),
-        ("close", Message::MenuClose {}, &["w"], Does::Close),
-    ],
-    &[
-        (
-            "zoom-in",
-            Message::MenuZoomIn {},
-            &["plus", "equal"],
-            Does::ZoomIn,
-        ),
-        (
-            "zoom-out",
-            Message::MenuZoomOut {},
-            &["minus"],
-            Does::ZoomOut,
-        ),
-        ("fit", Message::MenuFit {}, &["0"], Does::Fit),
-        (
-            "actual-size",
-            Message::MenuActualSize {},
-            &["1"],
-            Does::ActualSize,
-        ),
-    ],
+/// One menu row: id, name, shortcut keys (each with the primary modifier),
+/// what it does. The shortcuts are the usual ones of image editors.
+type Row = (&'static str, Message, &'static [&'static str], Does);
+
+/// Opening and closing.
+const FILE: &[Row] = &[
+    ("open", Message::MenuOpen {}, &["o"], Does::Open),
+    ("close", Message::MenuClose {}, &["w"], Does::Close),
 ];
+
+/// The zoom commands, also offered by the status bar's zoom control.
+const ZOOM: &[Row] = &[
+    (
+        "zoom-in",
+        Message::MenuZoomIn {},
+        &["plus", "equal"],
+        Does::ZoomIn,
+    ),
+    (
+        "zoom-out",
+        Message::MenuZoomOut {},
+        &["minus"],
+        Does::ZoomOut,
+    ),
+    ("fit", Message::MenuFit {}, &["0"], Does::Fit),
+    (
+        "actual-size",
+        Message::MenuActualSize {},
+        &["1"],
+        Does::ActualSize,
+    ),
+];
+
+/// The menu's sections, in order. Adding an item means adding its row.
+const MENU: [&[Row]; 2] = [FILE, ZOOM];
 
 /// The menu with `active` as the document shown.
 pub(crate) fn menu(active: Option<DocumentId>, catalog: &Catalog) -> MenuState {
-    let sections = MENU
-        .iter()
-        .map(|section| {
-            section
-                .iter()
-                .map(|(id, name, shortcuts, does)| {
-                    let ask = matches!(does, Does::Open).then_some(Ask::FileToOpen);
-                    let command = does.command(active);
-                    MenuItem {
-                        id: (*id).to_owned(),
-                        name: catalog.text(name),
-                        shortcuts: shortcuts
-                            .iter()
-                            .map(|key| Chord {
-                                primary: true,
-                                shift: false,
-                                alt: false,
-                                key: (*key).to_owned(),
-                            })
-                            .collect(),
-                        enabled: ask.is_some() || command.is_some(),
-                        command,
-                        ask,
-                    }
-                })
-                .collect()
-        })
-        .collect();
     MenuState {
         name: catalog.text(&Message::MenuMain {}),
-        sections,
+        sections: MENU
+            .iter()
+            .map(|section| items(section, active, catalog))
+            .collect(),
     }
+}
+
+/// The zoom items with `active` as the document shown.
+pub(crate) fn zoom_items(active: Option<DocumentId>, catalog: &Catalog) -> Vec<MenuItem> {
+    items(ZOOM, active, catalog)
+}
+
+fn items(section: &[Row], active: Option<DocumentId>, catalog: &Catalog) -> Vec<MenuItem> {
+    section
+        .iter()
+        .map(|(id, name, shortcuts, does)| {
+            let ask = matches!(does, Does::Open).then_some(Ask::FileToOpen);
+            let command = does.command(active);
+            MenuItem {
+                id: (*id).to_owned(),
+                name: catalog.text(name),
+                shortcuts: shortcuts
+                    .iter()
+                    .map(|key| Chord {
+                        primary: true,
+                        shift: false,
+                        alt: false,
+                        key: (*key).to_owned(),
+                    })
+                    .collect(),
+                enabled: ask.is_some() || command.is_some(),
+                command,
+                ask,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
