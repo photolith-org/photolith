@@ -824,3 +824,42 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
     let status = scenario.app.board().status().state;
     assert_eq!(plain(status.zoom.clone()), Some("71%".to_owned()));
 }
+
+#[test]
+fn a_view_stays_fitted_as_it_resizes_until_the_user_moves_it() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    // sizes come and go while a window settles
+    for (width, height) in [(1, 1), (350, 900), (700, 300)] {
+        scenario.send(Command::ViewResize {
+            document,
+            width,
+            height,
+        });
+    }
+    scenario.settle();
+    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+
+    scenario.send(Command::ViewPan {
+        document,
+        right: 10.0,
+        down: 0.0,
+    });
+    scenario.send(Command::ViewResize {
+        document,
+        width: 350,
+        height: 150,
+    });
+    scenario.settle();
+    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+
+    scenario.send(Command::ViewFit { document });
+    scenario.send(Command::ViewResize {
+        document,
+        width: 1400,
+        height: 600,
+    });
+    scenario.settle();
+    assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+}

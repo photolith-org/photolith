@@ -96,6 +96,15 @@ fn bad(field: &str) -> Rejection {
 /// How many rejections stay on the board.
 const REJECTIONS_KEPT: usize = 16;
 
+/// What a view does when its viewport changes size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    /// Keeps the whole canvas in view: a new document, or after Fit.
+    Fit,
+    /// Stays where the user put it.
+    Free,
+}
+
 /// The screen tiles of one grid that the actor knows about.
 struct Screen {
     id: GridId,
@@ -122,6 +131,7 @@ struct Open {
     /// current one covers the view.
     stale: Option<Screen>,
     /// Where the current drag was last, and the pinch's scale so far.
+    hold: Hold,
     dragged: Option<Position>,
     pinched: Option<f64>,
     /// Wheel notches not yet a whole step; fine wheels send fractions.
@@ -319,7 +329,7 @@ impl Application {
                 if !(anchor.x.is_finite() && anchor.y.is_finite()) {
                     return Err(bad("anchor"));
                 }
-                self.change_view(document, view.zoomed(zoom, anchor))
+                self.change_view(document, view.zoomed(zoom, anchor), Hold::Free)
             }
             Command::ViewPan {
                 document,
@@ -330,16 +340,20 @@ impl Application {
                     return Err(bad("right, down"));
                 }
                 let view = self.find(document)?.view;
-                self.change_view(document, view.panned(right, down))
+                self.change_view(document, view.panned(right, down), Hold::Free)
             }
             Command::ViewFit { document } => {
                 let open = self.find(document)?;
                 let fitted = View::fit(open.document.canvas(), open.view.viewport());
-                self.change_view(document, fitted)
+                self.change_view(document, fitted, Hold::Fit)
             }
             Command::ViewActualSize { document } => {
                 let view = self.find(document)?.view;
-                self.change_view(document, view.zoomed(Zoom::ACTUAL, view.center()))
+                self.change_view(
+                    document,
+                    view.zoomed(Zoom::ACTUAL, view.center()),
+                    Hold::Free,
+                )
             }
             Command::ViewResize {
                 document,
@@ -348,20 +362,13 @@ impl Application {
             } => {
                 let open = self.find(document)?;
                 let size = ViewportSize { width, height };
-                // A document opened before its view had a size was fitted
-                // to nothing; the first real size fits it again.
-                let never_sized = open.view.viewport()
-                    == ViewportSize {
-                        width: 0,
-                        height: 0,
-                    };
-                let view = if never_sized {
-                    View::fit(open.document.canvas(), size)
-                } else {
-                    open.view.resized(size)
+                let view = match open.hold {
+                    Hold::Fit => View::fit(open.document.canvas(), size),
+                    Hold::Free => open.view.resized(size),
                 };
+                let hold = open.hold;
                 self.viewport = size;
-                self.change_view(document, view)
+                self.change_view(document, view, hold)
             }
             Command::JobCancel { job } => self.cancel(job),
             Command::PreferenceSet { key, value } => self.set_preference(&key, value),
@@ -528,6 +535,7 @@ impl Application {
             view,
             screen,
             stale: None,
+            hold: Hold::Fit,
             dragged: None,
             pinched: None,
             notches: 0.0,
@@ -612,17 +620,23 @@ impl Application {
                 }
             };
         }
-        if let Err(rejection) = self.change_view(document, view) {
+        if let Err(rejection) = self.change_view(document, view, Hold::Free) {
             log::error!("input lost its view: {rejection}");
         }
     }
 
-    fn change_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejection> {
+    fn change_view(
+        &mut self,
+        document: DocumentId,
+        view: View,
+        hold: Hold,
+    ) -> Result<(), Rejection> {
         let open = self
             .find_mut(document)
             .ok_or(Rejection::UnknownDocument { document })?;
         let zoomed = open.view.zoom() != view.zoom();
         open.view = view;
+        open.hold = hold;
         if zoomed {
             self.publish_view();
         }
