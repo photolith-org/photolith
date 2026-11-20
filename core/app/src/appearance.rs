@@ -201,7 +201,7 @@ fn read(file: &str) -> Result<Tokens, String> {
     tokens.push(canvas.length("checker-square", "canvas.checker-square".to_owned())?);
     canvas.finish()?;
     let mut layout = Group::new(&table, "layout".to_owned())?;
-    for key in ["tools-width", "panels-width", "spacing"] {
+    for key in ["tools-width", "panels-width", "group-height", "spacing"] {
         tokens.push(layout.length(key, format!("layout.{key}"))?);
     }
     layout.finish()?;
@@ -405,10 +405,11 @@ mod tests {
                 .iter()
                 .all(|token| !token.key.starts_with("surface."))
         );
-        assert_eq!(
+        // layout is the app's own under every theme
+        assert!(matches!(
             value(&system, "layout.panels-width"),
-            Some(TokenValue::Length(280))
-        );
+            Some(TokenValue::Length(_))
+        ));
     }
 
     #[test]

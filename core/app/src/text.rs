@@ -197,10 +197,66 @@ messages! {
         /// Pixel rows.
         height: String,
     }
-    /// The name of the layers panel.
+    /// The name of the Color panel.
+    PanelColor = "panel-color" {}
+    /// The name of the Swatches panel.
+    PanelSwatches = "panel-swatches" {}
+    /// The name of the Gradients panel.
+    PanelGradients = "panel-gradients" {}
+    /// The name of the Patterns panel.
+    PanelPatterns = "panel-patterns" {}
+    /// The name of the Properties panel.
+    PanelProperties = "panel-properties" {}
+    /// The name of the Adjustments panel.
+    PanelAdjustments = "panel-adjustments" {}
+    /// The name of the Layers panel.
     PanelLayers = "panel-layers" {}
-    /// The name of the history panel.
+    /// The name of the Channels panel.
+    PanelChannels = "panel-channels" {}
+    /// The name of the Paths panel.
+    PanelPaths = "panel-paths" {}
+    /// The name of the History panel.
     PanelHistory = "panel-history" {}
+    /// The name of the Actions panel.
+    PanelActions = "panel-actions" {}
+    /// The name of the Brush Settings panel.
+    PanelBrushSettings = "panel-brush-settings" {}
+    /// The name of the Brushes panel.
+    PanelBrushes = "panel-brushes" {}
+    /// The name of the Character panel.
+    PanelCharacter = "panel-character" {}
+    /// The name of the Character Styles panel.
+    PanelCharacterStyles = "panel-character-styles" {}
+    /// The name of the Clone Source panel.
+    PanelCloneSource = "panel-clone-source" {}
+    /// The name of the Glyphs panel.
+    PanelGlyphs = "panel-glyphs" {}
+    /// The name of the Histogram panel.
+    PanelHistogram = "panel-histogram" {}
+    /// The name of the Info panel.
+    PanelInfo = "panel-info" {}
+    /// The name of the Layer Compositions panel.
+    PanelLayerCompositions = "panel-layer-compositions" {}
+    /// The name of the Measurement Log panel.
+    PanelMeasurementLog = "panel-measurement-log" {}
+    /// The name of the Navigator panel.
+    PanelNavigator = "panel-navigator" {}
+    /// The name of the Notes panel.
+    PanelNotes = "panel-notes" {}
+    /// The name of the Paragraph panel.
+    PanelParagraph = "panel-paragraph" {}
+    /// The name of the Paragraph Styles panel.
+    PanelParagraphStyles = "panel-paragraph-styles" {}
+    /// The name of the Shapes panel.
+    PanelShapes = "panel-shapes" {}
+    /// The name of the Styles panel.
+    PanelStyles = "panel-styles" {}
+    /// The name of the Timeline panel.
+    PanelTimeline = "panel-timeline" {}
+    /// The name of the Tool Presets panel.
+    PanelToolPresets = "panel-tool-presets" {}
+    /// Said in a panel that is not built yet.
+    PanelUnavailable = "panel-unavailable" {}
     /// The name of the command that reports the user's settings.
     CommandEnvironmentChange = "command-environment-change" {}
     /// What a job that opens a file does.

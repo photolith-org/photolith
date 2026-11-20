@@ -26,7 +26,7 @@ use crate::command::{
 };
 use crate::error::Error;
 use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
-use crate::layout;
+use crate::layout::{self, Workspace};
 use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
@@ -175,6 +175,8 @@ pub(crate) struct Application {
     languages: Vec<String>,
     /// Which way the user's text runs.
     direction: Direction,
+    /// Where the panels are.
+    workspace: Workspace,
     /// The system's own mode; matters under the system theme only.
     platform_dark: bool,
     log: String,
@@ -217,6 +219,7 @@ impl Application {
             catalog,
             languages,
             direction,
+            workspace: Workspace::default(),
             platform_dark,
             log: setup.log,
             next_id: 1,
@@ -832,8 +835,11 @@ impl Application {
     }
 
     fn publish_layout(&self) {
-        self.board
-            .publish_layout(layout::desktop(self.direction, &self.catalog));
+        self.board.publish_layout(layout::desktop(
+            &self.workspace,
+            self.direction,
+            &self.catalog,
+        ));
     }
 
     fn trim_jobs(&mut self) {

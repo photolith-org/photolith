@@ -37,7 +37,10 @@ pub use command::{
 };
 pub use error::Error;
 pub use input::{InputEvent, Modifiers, Phase, Scroll, ScrollUnit};
-pub use layout::{Design, LayoutState, Panel, PanelEntry, Region, RegionEntry, Side};
+pub use layout::{
+    ColumnEntry, Design, Fold, GroupEntry, LayoutState, Panel, PanelEntry, Region, RegionEntry,
+    Side,
+};
 pub use logging::log_to;
 pub use menu::{Ask, Chord, MenuItem, MenuState};
 pub use panics::log_panics;

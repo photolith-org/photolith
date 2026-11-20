@@ -16,9 +16,14 @@ checker-dark = "#cccccc"
 checker-square = 8
 
 [layout]
-# widths of the side regions; chosen, revisit with the real tools and panels
+# widths of the side regions. Tools: chosen. Panels: the widest default
+# group's four tabs, measured in GTK 4.24 at the default text size (367);
+# with larger text the tabs scroll
 tools-width = 40
-panels-width = 280
+panels-width = 368
+# starting height of each panel group but the lowest, which takes the rest
+# of its column, as the layers group does; chosen
+group-height = 240
 # space around and between parts; the GNOME guidelines' 12-pixel step
 spacing = 12
 

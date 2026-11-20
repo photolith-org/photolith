@@ -48,8 +48,36 @@ region-status = Status Bar
 
 ## Panels.
 
+panel-color = Color
+panel-swatches = Swatches
+panel-gradients = Gradients
+panel-patterns = Patterns
+panel-properties = Properties
+panel-adjustments = Adjustments
 panel-layers = Layers
+panel-channels = Channels
+panel-paths = Paths
 panel-history = History
+panel-actions = Actions
+panel-brush-settings = Brush Settings
+panel-brushes = Brushes
+panel-character = Character
+panel-character-styles = Character Styles
+panel-clone-source = Clone Source
+panel-glyphs = Glyphs
+panel-histogram = Histogram
+panel-info = Info
+panel-layer-compositions = Layer Compositions
+panel-measurement-log = Measurement Log
+panel-navigator = Navigator
+panel-notes = Notes
+panel-paragraph = Paragraph
+panel-paragraph-styles = Paragraph Styles
+panel-shapes = Shapes
+panel-styles = Styles
+panel-timeline = Timeline
+panel-tool-presets = Tool Presets
+panel-unavailable = Not available in this version.
 
 ## Preferences: a name, and a sentence saying what it does.
 

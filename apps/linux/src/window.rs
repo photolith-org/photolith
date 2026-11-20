@@ -12,11 +12,12 @@ use adw::prelude::*;
 use gtk::gio;
 use photolith::{
     AppearanceState, Board, Change, Command, DocumentId, DocumentsState, FileToken, LayoutState,
-    Mode, NoticeId, NoticesState, RegionEntry, Side, TokenEntry, TokenValue, Topic,
+    Mode, NoticeId, NoticesState, Region, Side, TokenEntry, TokenValue, Topic,
 };
 
 use crate::bridge;
 use crate::canvas::Canvas;
+use crate::dock::{self, Dock};
 use crate::menu::Menu;
 use crate::status::StatusBar;
 
@@ -92,7 +93,12 @@ pub(crate) struct Window {
     title: adw::WindowTitle,
     tab_bar: adw::TabBar,
     frame: adw::Bin,
+    /// The documents: their tabs over the canvas, or the empty state.
+    area: gtk::Box,
     center: gtk::Stack,
+    /// The tools region, empty until the tools come.
+    tools: gtk::Box,
+    dock: Dock,
     tabs: adw::TabView,
     empty: adw::StatusPage,
     open: gtk::Button,
@@ -131,15 +137,21 @@ impl Window {
         let center = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         center.add_named(&empty, Some("empty"));
         center.add_named(&tabs, Some("documents"));
+        // the tabs sit over the documents only, not over the side columns
+        let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        area.append(&tab_bar);
+        area.append(&center);
 
         let frame = adw::Bin::new();
         let status = StatusBar::new();
+        let tools = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&frame));
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
-        view.add_top_bar(&tab_bar);
-        view.add_bottom_bar(status.widget());
         view.set_content(Some(&toasts));
 
         let window = adw::ApplicationWindow::builder()
@@ -165,7 +177,10 @@ impl Window {
             title,
             tab_bar,
             frame,
+            area,
             center,
+            tools,
+            dock: Dock::new(),
             tabs,
             empty,
             open,
@@ -351,72 +366,114 @@ impl Window {
         }
     }
 
-    /// Wraps the center in the side regions, outermost first, each in
-    /// libadwaita's own sidebar container; only the widths are ours.
+    /// Builds the regions around the documents in the core's order, each
+    /// taking its side of what the ones before it left. Side regions sit in
+    /// libadwaita's sidebar containers; only their widths are ours.
     fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
-        if let Some(spacing) = length(tokens, "layout.spacing") {
-            self.status.set_spacing(spacing);
+        let (Some(tools_width), Some(panels_width), Some(group_height), Some(spacing)) = (
+            length(tokens, "layout.tools-width"),
+            length(tokens, "layout.panels-width"),
+            length(tokens, "layout.group-height"),
+            length(tokens, "layout.spacing"),
+        ) else {
+            return;
+        };
+        self.status.set_spacing(spacing);
+        for part in [
+            self.area.upcast_ref::<gtk::Widget>(),
+            self.status.widget().upcast_ref(),
+            self.tools.upcast_ref(),
+            self.dock.widget().upcast_ref(),
+        ] {
+            detach(part);
         }
-        // free the center from the previous arrangement; a split view keeps
-        // its content inside a widget of its own
-        let holder = self.center.ancestor(adw::OverlaySplitView::static_type());
-        if let Some(split) = holder.and_downcast::<adw::OverlaySplitView>() {
-            split.set_content(gtk::Widget::NONE);
-        } else if self.frame.child().as_ref() == Some(self.center.upcast_ref()) {
-            self.frame.set_child(gtk::Widget::NONE);
-        }
-        let mut inner: gtk::Widget = self.center.clone().upcast();
+        let mut inner: gtk::Widget = self.area.clone().upcast();
+        let mut dock_split = None;
         for entry in layout.regions.iter().rev() {
-            let position = match entry.side {
-                Side::Left => gtk::PackType::Start,
-                Side::Right => gtk::PackType::End,
-                // the options and status bars become toolbar-view bars once
-                // they have content
-                Side::Top | Side::Bottom => continue,
+            let part: gtk::Widget = match entry.region {
+                Region::Status => self.status.widget().clone().upcast(),
+                Region::Tools => self.tools.clone().upcast(),
+                Region::Panels => {
+                    let sizes = dock::Sizes {
+                        width: panels_width,
+                        group_height,
+                    };
+                    self.dock.show(layout, entry.side, sizes);
+                    self.dock.widget().clone().upcast()
+                }
+                // the tool options come with the tools
+                Region::Options => continue,
             };
-            let Some((sidebar, width)) = column(entry, tokens) else {
-                continue;
+            part.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
+            inner = match entry.side {
+                Side::Top | Side::Bottom => {
+                    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    if entry.side == Side::Top {
+                        column.append(&part);
+                        column.append(&inner);
+                    } else {
+                        column.append(&inner);
+                        column.append(&part);
+                    }
+                    column.upcast()
+                }
+                Side::Left | Side::Right => {
+                    let split = adw::OverlaySplitView::builder()
+                        .sidebar(&part)
+                        .content(&inner)
+                        .sidebar_position(if entry.side == Side::Left {
+                            gtk::PackType::Start
+                        } else {
+                            gtk::PackType::End
+                        })
+                        .build();
+                    // the core already mirrored the sides for right-to-left text
+                    split.set_direction(gtk::TextDirection::Ltr);
+                    if entry.region == Region::Panels {
+                        dock_split = Some(split.clone());
+                    } else {
+                        set_width(&split, tools_width);
+                    }
+                    split.upcast()
+                }
             };
-            let split = adw::OverlaySplitView::builder()
-                .sidebar(&sidebar)
-                .content(&inner)
-                .sidebar_position(position)
-                .min_sidebar_width(width)
-                .max_sidebar_width(width)
-                .build();
-            // the core already mirrored the sides for right-to-left text
-            split.set_direction(gtk::TextDirection::Ltr);
-            inner = split.upcast();
         }
         self.frame.set_child(Some(&inner));
+        // folded dock columns are as wide as their icons, which can be
+        // measured once the dock is in the window
+        if let Some(split) = dock_split {
+            set_width(&split, self.dock.width(panels_width));
+        }
     }
 }
 
-/// The content of one side column and its width, or `None` without the
-/// tokens for it.
-fn column(entry: &RegionEntry, tokens: &[TokenEntry]) -> Option<(gtk::Widget, f64)> {
-    let width_key = match entry.region {
-        photolith::Region::Tools => "layout.tools-width",
-        photolith::Region::Panels => "layout.panels-width",
-        photolith::Region::Options | photolith::Region::Status => return None,
+/// Takes `part` out of the previous arrangement.
+fn detach(part: &gtk::Widget) {
+    let Some(parent) = part.parent() else {
+        return;
     };
-    let width = length(tokens, width_key)?;
-    let spacing = length(tokens, "layout.spacing")?;
-    let column = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .accessible_role(gtk::AccessibleRole::Group)
-        .build();
-    column.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
-    for panel in &entry.panels {
-        let group = adw::PreferencesGroup::builder()
-            .title(panel.name.as_str())
-            .margin_start(spacing)
-            .margin_end(spacing)
-            .margin_top(spacing)
-            .build();
-        column.append(&group);
+    // a split view keeps each child inside a widget of its own
+    let split = part
+        .ancestor(adw::OverlaySplitView::static_type())
+        .and_downcast::<adw::OverlaySplitView>();
+    if let Some(split) = split {
+        if split.sidebar().as_ref() == Some(part) {
+            split.set_sidebar(gtk::Widget::NONE);
+            return;
+        }
+        if split.content().as_ref() == Some(part) {
+            split.set_content(gtk::Widget::NONE);
+            return;
+        }
     }
-    Some((column.upcast(), f64::from(width)))
+    if let Some(column) = parent.downcast_ref::<gtk::Box>() {
+        column.remove(part);
+    }
+}
+
+fn set_width(split: &adw::OverlaySplitView, width: i32) {
+    split.set_min_sidebar_width(f64::from(width));
+    split.set_max_sidebar_width(f64::from(width));
 }
 
 /// A length token in pixels, if published and in range.
