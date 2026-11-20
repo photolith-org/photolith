@@ -307,54 +307,59 @@ impl Window {
     }
 
     /// Wraps the center in the regions, outermost first, each on its side.
+    /// Wraps the center in the side regions, outermost first, each in
+    /// libadwaita's own sidebar container; only the widths are ours.
     fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
-        if let Some(parent) = self.center.parent().and_downcast::<gtk::Box>() {
-            parent.remove(&self.center);
+        // free the center from the previous arrangement; a split view keeps
+        // its content inside a widget of its own
+        let holder = self.center.ancestor(adw::OverlaySplitView::static_type());
+        if let Some(split) = holder.and_downcast::<adw::OverlaySplitView>() {
+            split.set_content(gtk::Widget::NONE);
+        } else if self.frame.child().as_ref() == Some(self.center.upcast_ref()) {
+            self.frame.set_child(gtk::Widget::NONE);
         }
         let mut inner: gtk::Widget = self.center.clone().upcast();
         for entry in layout.regions.iter().rev() {
-            let (orientation, first) = match entry.side {
-                Side::Top => (gtk::Orientation::Vertical, true),
-                Side::Bottom => (gtk::Orientation::Vertical, false),
-                Side::Left => (gtk::Orientation::Horizontal, true),
-                Side::Right => (gtk::Orientation::Horizontal, false),
+            let position = match entry.side {
+                Side::Left => gtk::PackType::Start,
+                Side::Right => gtk::PackType::End,
+                // the options and status bars become toolbar-view bars once
+                // they have content
+                Side::Top | Side::Bottom => continue,
             };
-            let wrapper = gtk::Box::new(orientation, 0);
+            let Some((sidebar, width)) = column(entry, tokens) else {
+                continue;
+            };
+            let split = adw::OverlaySplitView::builder()
+                .sidebar(&sidebar)
+                .content(&inner)
+                .sidebar_position(position)
+                .min_sidebar_width(width)
+                .max_sidebar_width(width)
+                .build();
             // the core already mirrored the sides for right-to-left text
-            wrapper.set_direction(gtk::TextDirection::Ltr);
-            let region = region(entry, tokens);
-            let pieces: Vec<gtk::Widget> = match (&region, first) {
-                (Some(region), true) => vec![region.clone(), separator(orientation), inner],
-                (Some(region), false) => vec![inner, separator(orientation), region.clone()],
-                (None, _) => vec![inner],
-            };
-            for piece in &pieces {
-                wrapper.append(piece);
-            }
-            inner = wrapper.upcast();
+            split.set_direction(gtk::TextDirection::Ltr);
+            inner = split.upcast();
         }
         self.frame.set_child(Some(&inner));
     }
 }
 
-/// The widget for one region, or `None` while it has nothing to show.
-fn region(entry: &RegionEntry, tokens: &[TokenEntry]) -> Option<gtk::Widget> {
+/// The content of one side column and its width, or `None` without the
+/// tokens for it.
+fn column(entry: &RegionEntry, tokens: &[TokenEntry]) -> Option<(gtk::Widget, f64)> {
     let width_key = match entry.region {
         photolith::Region::Tools => "layout.tools-width",
         photolith::Region::Panels => "layout.panels-width",
-        // the options and status bars get content in later tasks
         photolith::Region::Options | photolith::Region::Status => return None,
     };
     let width = length(tokens, width_key)?;
     let spacing = length(tokens, "layout.spacing")?;
     let column = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .width_request(width)
-        .hexpand(false)
         .accessible_role(gtk::AccessibleRole::Group)
         .build();
     column.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
-    // libadwaita's group gives the spacing, so no metric of ours
     for panel in &entry.panels {
         let group = adw::PreferencesGroup::builder()
             .title(panel.name.as_str())
@@ -364,7 +369,7 @@ fn region(entry: &RegionEntry, tokens: &[TokenEntry]) -> Option<gtk::Widget> {
             .build();
         column.append(&group);
     }
-    Some(column.upcast())
+    Some((column.upcast(), f64::from(width)))
 }
 
 /// A length token in pixels, if published and in range.
@@ -376,14 +381,6 @@ fn length(tokens: &[TokenEntry], key: &str) -> Option<i32> {
             TokenValue::Length(length) => i32::try_from(length).ok(),
             TokenValue::Color(_) => None,
         })
-}
-
-fn separator(orientation: gtk::Orientation) -> gtk::Widget {
-    let across = match orientation {
-        gtk::Orientation::Horizontal => gtk::Orientation::Vertical,
-        _ => gtk::Orientation::Horizontal,
-    };
-    gtk::Separator::new(across).upcast()
 }
 
 /// Sets the toolkit's mode and the stylesheet the published tokens ask for.
