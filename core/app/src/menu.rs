@@ -35,6 +35,9 @@ pub struct Chord {
 pub enum Ask {
     /// A file to open; then send `document.open` with it.
     FileToOpen,
+    /// Values for the preferences, shown from the `preferences` topic; send
+    /// `preference.set` for each change.
+    Preferences,
 }
 
 /// The menus.
@@ -97,16 +100,26 @@ enum Does {
     Fit,
     ActualSize,
     ResetWorkspace,
+    Preferences,
     /// Its command is not built yet.
     Later,
 }
 
 impl Does {
+    /// What to ask the user before anything is sent, if anything.
+    const fn ask(self) -> Option<Ask> {
+        match self {
+            Self::Open => Some(Ask::FileToOpen),
+            Self::Preferences => Some(Ask::Preferences),
+            _ => None,
+        }
+    }
+
     /// The command for the document shown, if it needs one and there is one.
     fn command(self, active: Option<DocumentId>) -> Option<Command> {
         match self {
             Self::ResetWorkspace => return Some(Command::DockReset),
-            Self::Open | Self::Later => return None,
+            Self::Open | Self::Preferences | Self::Later => return None,
             _ => {}
         }
         let document = active?;
@@ -117,7 +130,7 @@ impl Does {
             anchor: None,
         };
         Some(match self {
-            Self::Open | Self::Later | Self::ResetWorkspace => return None,
+            Self::Open | Self::Preferences | Self::Later | Self::ResetWorkspace => return None,
             Self::Close => Command::DocumentClose { document },
             Self::ZoomIn => zoom(ZoomChange::StepIn),
             Self::ZoomOut => zoom(ZoomChange::StepOut),
@@ -316,7 +329,7 @@ const EDIT: &[&[Entry]] = &[
             "preferences",
             Message::MenuPreferences {},
             &["primary k"],
-            Does::Later,
+            Does::Preferences,
         ),
     ],
 ];
@@ -1381,7 +1394,7 @@ impl Entry {
         let Self::Item(id, name, shortcuts, does) = self else {
             return None;
         };
-        let ask = matches!(does, Does::Open).then_some(Ask::FileToOpen);
+        let ask = does.ask();
         let command = does.command(active);
         Some(MenuItem {
             id: (*id).to_owned(),
@@ -1515,7 +1528,7 @@ mod tests {
     }
 
     #[test]
-    fn with_nothing_open_only_open_and_the_window_menu_work() {
+    fn with_nothing_open_only_open_preferences_and_the_window_menu_work() {
         let state = state(None);
         let enabled: Vec<&str> = items(&state.bar)
             .into_iter()
@@ -1523,12 +1536,15 @@ mod tests {
             .map(|item| item.id.as_str())
             .filter(|id| !id.starts_with("panel-"))
             .collect();
-        assert_eq!(enabled, ["open", "reset-workspace"]);
-        let open = items(&state.bar)
-            .into_iter()
-            .find(|item| item.id == "open")
-            .unwrap();
-        assert_eq!(open.ask, Some(Ask::FileToOpen));
+        assert_eq!(enabled, ["open", "preferences", "reset-workspace"]);
+        let asks = |id: &str| {
+            items(&state.bar)
+                .into_iter()
+                .find(|item| item.id == id)
+                .and_then(|item| item.ask)
+        };
+        assert_eq!(asks("open"), Some(Ask::FileToOpen));
+        assert_eq!(asks("preferences"), Some(Ask::Preferences));
     }
 
     #[test]

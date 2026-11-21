@@ -414,16 +414,22 @@ dock-close-group = Close Tab Group
 dock-one-lane = Show Tools in One Column
 dock-two-lanes = Show Tools in Two Columns
 
-## Preferences: a name, and a sentence saying what it does.
+## Preferences: the window's title, its areas, and each preference's name
+## and a sentence saying what it does.
 
+preferences-title = Preferences
+preference-area-appearance = Appearance
+preference-area-memory = Memory
 preference-theme = Theme
 preference-theme-about = The gray tones of windows and panels. “System” uses your desktop’s own colors and its light or dark setting.
 preference-accent = Accent color
-preference-accent-about = The color of highlighted controls. “System” uses your desktop’s accent color.
+preference-accent-about = The color of highlighted controls.
 preference-panels = Panels
 preference-panels-about = How the panels and bars over the image look. “Translucent” lets the image show through them, blurred.
+preference-memory-limit = Memory limit
+preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 
-## Values of the theme and accent preferences.
+## Values of the theme, panels and accent preferences.
 
 theme-dark = Dark
 theme-light = Light
@@ -442,8 +448,6 @@ accent-purple = Purple
 accent-slate = Slate
 # shown black on light themes
 accent-white = White
-preference-memory-limit = Memory limit
-preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 
 ## Work in progress. $name is the name of a file as the system shows it.
 

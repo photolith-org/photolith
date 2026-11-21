@@ -10,7 +10,9 @@ use toml::{Table, Value};
 use crate::appearance::{ACCENTS, PANELS, THEMES};
 use crate::catalog::Catalog;
 use crate::text::Message;
-use crate::topics::{ChoiceEntry, PreferenceEntry, PreferenceRange, PreferencesState};
+use crate::topics::{
+    ChoiceEntry, PreferenceArea, PreferenceEntry, PreferenceRange, PreferencesState,
+};
 
 /// A value of a preference, as a command carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +96,13 @@ pub(crate) static PREFERENCES: [Preference; 4] = [
         label: Message::PreferenceMemoryLimit {},
         description: Message::PreferenceMemoryLimitAbout {},
     },
+];
+
+/// The areas, in the order a preferences window shows them: the part of a
+/// key before its dot, and the area's name.
+static AREAS: [(&str, Message); 2] = [
+    ("appearance", Message::PreferenceAreaAppearance {}),
+    ("memory", Message::PreferenceAreaMemory {}),
 ];
 
 /// Why a preference could not be set.
@@ -181,32 +190,47 @@ impl Preferences {
         Some(valid.unwrap_or_else(|| preference.default()))
     }
 
-    /// Every preference with its value, in the words of `catalog`.
+    /// Every preference with its value, by area, in the words of
+    /// `catalog`.
     pub(crate) fn state(&self, catalog: &Catalog) -> PreferencesState {
-        let preferences = PREFERENCES
+        let areas = AREAS
             .iter()
-            .map(|preference| PreferenceEntry {
-                key: preference.key.to_owned(),
-                label: catalog.text(&preference.label),
-                description: catalog.text(&preference.description),
-                range: match preference.kind {
-                    Kind::Choice { choices, .. } => PreferenceRange::Choice {
-                        choices: choices
-                            .iter()
-                            .map(|choice| ChoiceEntry {
-                                id: choice.id.to_owned(),
-                                name: catalog.text(&choice.name),
-                            })
-                            .collect(),
-                    },
-                    Kind::Number { min, max, .. } => PreferenceRange::Number { min, max },
-                },
-                value: self
-                    .value(preference.key)
-                    .unwrap_or_else(|| preference.default()),
+            .map(|(area, name)| PreferenceArea {
+                name: catalog.text(name),
+                preferences: PREFERENCES
+                    .iter()
+                    .filter(|preference| split(preference.key).0 == *area)
+                    .map(|preference| self.entry(preference, catalog))
+                    .collect(),
             })
             .collect();
-        PreferencesState { preferences }
+        PreferencesState {
+            title: catalog.text(&Message::PreferencesTitle {}),
+            areas,
+        }
+    }
+
+    fn entry(&self, preference: &Preference, catalog: &Catalog) -> PreferenceEntry {
+        PreferenceEntry {
+            key: preference.key.to_owned(),
+            label: catalog.text(&preference.label),
+            description: catalog.text(&preference.description),
+            range: match preference.kind {
+                Kind::Choice { choices, .. } => PreferenceRange::Choice {
+                    choices: choices
+                        .iter()
+                        .map(|choice| ChoiceEntry {
+                            id: choice.id.to_owned(),
+                            name: catalog.text(&choice.name),
+                        })
+                        .collect(),
+                },
+                Kind::Number { min, max, .. } => PreferenceRange::Number { min, max },
+            },
+            value: self
+                .value(preference.key)
+                .unwrap_or_else(|| preference.default()),
+        }
     }
 
     /// The interface theme's id.
@@ -274,7 +298,8 @@ impl Preferences {
 
 #[cfg(test)]
 mod tests {
-    use super::{PREFERENCES, PreferenceValue, Preferences, Refusal};
+    use super::{AREAS, PREFERENCES, PreferenceValue, Preferences, Refusal};
+    use crate::catalog::Catalog;
     use crate::settings::{PREFERENCES_FILE, render};
 
     fn number(value: i64) -> PreferenceValue {
@@ -282,11 +307,13 @@ mod tests {
     }
 
     #[test]
-    fn every_key_is_an_area_and_a_name_and_every_default_is_accepted() {
+    fn every_key_is_a_known_area_and_a_name_and_every_default_is_accepted() {
         for preference in &PREFERENCES {
             let (area, name) = preference.key.split_once('.').unwrap();
             assert!(
-                !area.is_empty() && !name.is_empty() && !name.contains('.'),
+                AREAS.iter().any(|(known, _)| *known == area)
+                    && !name.is_empty()
+                    && !name.contains('.'),
                 "{}",
                 preference.key
             );
@@ -296,6 +323,25 @@ mod tests {
                 preference.key
             );
         }
+    }
+
+    #[test]
+    fn the_window_shows_every_preference_once_in_its_area() {
+        let state = Preferences::default().state(&Catalog::new(&[]));
+        let names: Vec<&str> = state.areas.iter().map(|area| area.name.as_str()).collect();
+        assert_eq!(names, ["Appearance", "Memory"]);
+        let keys: Vec<&str> = state
+            .areas
+            .iter()
+            .flat_map(|area| &area.preferences)
+            .map(|entry| entry.key.as_str())
+            .collect();
+        let table: Vec<&str> = PREFERENCES
+            .iter()
+            .map(|preference| preference.key)
+            .collect();
+        assert_eq!(keys, table);
+        assert_eq!(state.title.as_str(), "Preferences");
     }
 
     #[test]

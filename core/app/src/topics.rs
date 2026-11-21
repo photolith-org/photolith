@@ -250,10 +250,22 @@ pub struct CommandEntry {
     pub enabled: bool,
 }
 
-/// Every preference, in a fixed order, with its value now.
+/// Every preference with its value now, by area, in the order a
+/// preferences window shows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreferencesState {
-    /// One entry per preference.
+    /// The title of a window showing them.
+    pub title: Text,
+    /// The areas, each with its preferences.
+    pub areas: Vec<PreferenceArea>,
+}
+
+/// The preferences of one area, which a window shows as a group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferenceArea {
+    /// Its name.
+    pub name: Text,
+    /// Its preferences, in order.
     pub preferences: Vec<PreferenceEntry>,
 }
 

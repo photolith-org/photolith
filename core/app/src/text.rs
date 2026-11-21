@@ -107,6 +107,12 @@ messages! {
     CommandJobCancel = "command-job-cancel" {}
     /// The name of the command that changes a preference.
     CommandPreferenceSet = "command-preference-set" {}
+    /// The title of the preferences window.
+    PreferencesTitle = "preferences-title" {}
+    /// The preferences for how the app looks.
+    PreferenceAreaAppearance = "preference-area-appearance" {}
+    /// The preferences for how much memory the app uses.
+    PreferenceAreaMemory = "preference-area-memory" {}
     /// The name of the preference for the look of the app.
     PreferenceTheme = "preference-theme" {}
     /// What the preference for the look of the app does.

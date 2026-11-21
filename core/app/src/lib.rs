@@ -57,8 +57,8 @@ pub use text::{Bytes, Message, Text};
 pub use toolbox::{ControlEntry, Foot, SlotEntry, SwatchEntry, Tool, ToolEntry, ToolsState};
 pub use topics::{
     ChoiceEntry, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry,
-    JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry,
-    PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState, ScrollSpan,
-    StatusState, Topic, ViewEntry, ViewState, WorkEntry, ZoomEntry,
+    JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceArea,
+    PreferenceEntry, PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState,
+    ScrollSpan, StatusState, Topic, ViewEntry, ViewState, WorkEntry, ZoomEntry,
 };
 pub use workspace::{ColumnId, DockItem, DockPlace, Edge, GroupId, Lanes};

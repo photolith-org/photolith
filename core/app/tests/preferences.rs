@@ -48,8 +48,9 @@ fn stored(store: &MemoryStore) -> Option<String> {
 fn value(app: &App, key: &str) -> PreferenceValue {
     let state = app.board().preferences().state;
     state
-        .preferences
+        .areas
         .iter()
+        .flat_map(|area| &area.preferences)
         .find(|entry| entry.key == key)
         .unwrap()
         .value
@@ -74,8 +75,9 @@ fn a_changed_preference_is_published_and_written() {
 
     let state = app.board().preferences().state;
     let entry = state
-        .preferences
+        .areas
         .iter()
+        .flat_map(|area| &area.preferences)
         .find(|entry| entry.key == "memory.limit")
         .unwrap()
         .clone();

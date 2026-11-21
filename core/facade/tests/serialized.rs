@@ -126,8 +126,9 @@ fn a_command_in_serialized_form_drives_the_core() {
     while stepper.step() == Step::Worked {}
     let state = app.board().preferences().state;
     let limit = state
-        .preferences
+        .areas
         .iter()
+        .flat_map(|area| &area.preferences)
         .find(|entry| entry.key == "memory.limit")
         .unwrap();
     assert_eq!(limit.value, PreferenceValue::Number(40));
