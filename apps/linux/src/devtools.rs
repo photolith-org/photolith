@@ -3,9 +3,9 @@
 
 //! Development tools, never in a release build. `--screenshot <out.png>
 //! [--open <file>] [--size WxH] [--arrange <steps>]` shows the window,
-//! rearranges the dock by the comma-separated steps named in [`step`],
-//! waits until it has painted what the core published, writes it to a PNG
-//! and quits.
+//! rearranges it by the comma-separated steps named in [`step`] (or opens
+//! the preferences, step `preferences`), waits until it has painted what
+//! the core published, writes it to a PNG and quits.
 
 #![allow(
     clippy::print_stdout,
@@ -120,7 +120,8 @@ impl Screenshot {
 }
 
 /// The steps `--arrange` takes.
-const STEPS: [&str; 9] = [
+const STEPS: [&str; 10] = [
+    "preferences",
     "tools-right",
     "tools-top",
     "two-lanes",
@@ -244,7 +245,11 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
             // window as the steps before it left it
             steps += 1;
             quiet_since = None;
-            if let Some(command) = bridge::read(|board| step(name, board)).flatten() {
+            if name == "preferences" {
+                if let Err(error) = WidgetExt::activate_action(&window, "win.preferences", None) {
+                    eprintln!("the preferences did not open: {error}");
+                }
+            } else if let Some(command) = bridge::read(|board| step(name, board)).flatten() {
                 bridge::send(command);
             }
             return glib::ControlFlow::Continue;

@@ -142,6 +142,10 @@ impl Menu {
                             ..
                         }) => choose_file(&window),
                         Some(MenuItem {
+                            ask: Some(Ask::Preferences),
+                            ..
+                        }) => ActionGroupExt::activate_action(&window, "preferences", None),
+                        Some(MenuItem {
                             command: Some(command),
                             ..
                         }) => bridge::send(command),

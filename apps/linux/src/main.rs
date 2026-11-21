@@ -15,6 +15,7 @@ mod header;
 mod icon;
 mod menu;
 mod options;
+mod preferences;
 mod services;
 mod stage;
 mod status;

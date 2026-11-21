@@ -22,6 +22,7 @@ use crate::dock::{self, Dock};
 use crate::header::Header;
 use crate::menu::Menu;
 use crate::options::OptionsBar;
+use crate::preferences::Preferences;
 use crate::stage::{Islands, Stage};
 use crate::status::StatusBar;
 use crate::style::{self, class, length};
@@ -48,6 +49,7 @@ pub(crate) struct Window {
     empty: adw::StatusPage,
     open: gtk::Button,
     menu: Menu,
+    preferences: Preferences,
     status: StatusBar,
     toasts: adw::ToastOverlay,
     /// The newest notice shown; each is shown once.
@@ -137,6 +139,7 @@ impl Window {
             empty,
             open,
             menu,
+            preferences: Preferences::default(),
             status,
             toasts,
             notice: Cell::new(None),
@@ -170,6 +173,15 @@ impl Window {
                 }
             });
         }
+        // the menus ask for it by this name
+        let show = gio::SimpleAction::new("preferences", None);
+        let this = Rc::downgrade(self);
+        show.connect_activate(move |_, _| {
+            if let Some(this) = this.upgrade() {
+                this.preferences.present(&this.shell);
+            }
+        });
+        self.shell.add_action(&show);
         let this = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |tabs| {
             let (Some(this), Some(page)) = (this.upgrade(), tabs.selected_page()) else {
@@ -233,6 +245,9 @@ impl Window {
         }
         if touched(Topic::Status) {
             self.status.show(&board.status().state);
+        }
+        if touched(Topic::Preferences) {
+            self.preferences.show(&board.preferences().state);
         }
         if touched(Topic::View) || touched(Topic::Documents) {
             self.show_views(&board.view().state);
