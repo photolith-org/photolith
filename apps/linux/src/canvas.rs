@@ -312,10 +312,20 @@ impl Canvas {
     /// overlay scroll bars. Its gestures stay the canvas's: the scroll
     /// bars only show and move the view.
     pub(crate) fn scrolled(&self) -> gtk::ScrolledWindow {
-        gtk::ScrolledWindow::builder()
+        let scrolled = gtk::ScrolledWindow::builder()
             .child(self)
             .kinetic_scrolling(false)
-            .build()
+            .build();
+        // the canvas never mirrors, so neither do its scroll bars: where
+        // they stand, which way they run, the sides of their margins
+        for part in [
+            scrolled.upcast_ref::<gtk::Widget>(),
+            scrolled.hscrollbar().upcast_ref(),
+            scrolled.vscrollbar().upcast_ref(),
+        ] {
+            part.set_direction(gtk::TextDirection::Ltr);
+        }
+        scrolled
     }
 
     /// The canvas inside `scrolled`, if that holds one.
