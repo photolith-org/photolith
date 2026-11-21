@@ -30,12 +30,14 @@ use gtk::{gio, glib};
 const APP_ID: &str = "org.photolith.editor";
 
 fn main() -> glib::ExitCode {
+    // before GTK starts, which may read the app's resource path for icons
+    // only once
+    let icons = gio::resources_register_include!("icons.gresource");
     // one instance: a second launch activates this one
     let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_startup(|app| {
+    app.connect_startup(move |app| {
         bridge::start(app);
-        // GTK finds them under the app's resource path
-        if let Err(error) = gio::resources_register_include!("icons.gresource") {
+        if let Err(error) = &icons {
             log::error!("the app's icons could not be loaded: {error}");
         }
     });
