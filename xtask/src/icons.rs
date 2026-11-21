@@ -272,7 +272,7 @@ fn shape(element: &roxmltree::Node) -> std::result::Result<(BezPath, bool), Stri
         "path" => &["d"],
         "circle" => &["cx", "cy", "r", "fill"],
         "ellipse" => &["cx", "cy", "rx", "ry"],
-        "rect" => &["x", "y", "width", "height", "rx", "ry"],
+        "rect" => &["x", "y", "width", "height", "rx", "ry", "fill"],
         "line" => &["x1", "y1", "x2", "y2"],
         "polyline" | "polygon" => &["points"],
         other => return Err(format!("unexpected element `{other}`")),
@@ -489,6 +489,15 @@ mod tests {
     fn a_filled_circle_is_filled_out_to_its_stroke() {
         let (area, _) = area("<circle cx=\"12\" cy=\"12\" r=\"1\" fill=\"currentColor\"/>");
         assert!(near(area, PI * 2.0 * 2.0), "{area}");
+    }
+
+    #[test]
+    fn a_filled_rectangle_is_filled_out_to_its_stroke() {
+        let (area, contours) =
+            area("<rect x=\"4\" y=\"4\" width=\"6\" height=\"6\" fill=\"currentColor\"/>");
+        // eight across, its corners rounded by the stroke's round joins
+        assert!(near(area, 64.0 - 4.0 + PI), "{area}");
+        assert_eq!(contours, 1);
     }
 
     #[test]

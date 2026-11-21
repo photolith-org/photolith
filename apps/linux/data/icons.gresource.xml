@@ -6,6 +6,7 @@
   <gresource prefix="/org/photolith/editor/icons/scalable/actions">
     <file compressed="true">photolith-a-arrow-down-symbolic.svg</file>
     <file compressed="true">photolith-a-large-small-symbolic.svg</file>
+    <file compressed="true">photolith-app-window-symbolic.svg</file>
     <file compressed="true">photolith-bandage-symbolic.svg</file>
     <file compressed="true">photolith-blend-symbolic.svg</file>
     <file compressed="true">photolith-bookmark-symbolic.svg</file>
@@ -25,6 +26,7 @@
     <file compressed="true">photolith-crop-symbolic.svg</file>
     <file compressed="true">photolith-crop-perspective-symbolic.svg</file>
     <file compressed="true">photolith-crosshair-symbolic.svg</file>
+    <file compressed="true">photolith-default-colors-symbolic.svg</file>
     <file compressed="true">photolith-diamond-minus-symbolic.svg</file>
     <file compressed="true">photolith-diamond-plus-symbolic.svg</file>
     <file compressed="true">photolith-dodge-symbolic.svg</file>
@@ -74,6 +76,7 @@
     <file compressed="true">photolith-pipette-symbolic.svg</file>
     <file compressed="true">photolith-play-symbolic.svg</file>
     <file compressed="true">photolith-pointer-symbolic.svg</file>
+    <file compressed="true">photolith-quick-mask-symbolic.svg</file>
     <file compressed="true">photolith-replace-symbolic.svg</file>
     <file compressed="true">photolith-rotate-ccw-symbolic.svg</file>
     <file compressed="true">photolith-ruler-symbolic.svg</file>
@@ -93,6 +96,7 @@
     <file compressed="true">photolith-square-dashed-mouse-pointer-symbolic.svg</file>
     <file compressed="true">photolith-stamp-symbolic.svg</file>
     <file compressed="true">photolith-sticky-note-symbolic.svg</file>
+    <file compressed="true">photolith-swap-colors-symbolic.svg</file>
     <file compressed="true">photolith-swatch-book-symbolic.svg</file>
     <file compressed="true">photolith-tangent-symbolic.svg</file>
     <file compressed="true">photolith-text-select-symbolic.svg</file>
