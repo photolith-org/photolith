@@ -413,6 +413,7 @@ dock-close = Close
 dock-close-group = Close Tab Group
 dock-one-lane = Show Tools in One Column
 dock-two-lanes = Show Tools in Two Columns
+dock-more = More Panels
 
 ## Preferences: the window's title, its areas, and each preference's name
 ## and a sentence saying what it does.
@@ -424,18 +425,16 @@ preference-theme = Theme
 preference-theme-about = The gray tones of windows and panels. “System” uses your desktop’s own colors and its light or dark setting.
 preference-accent = Accent color
 preference-accent-about = The color of highlighted controls.
-preference-panels = Panels
-preference-panels-about = How the panels and bars over the image look. “Translucent” lets the image show through them, blurred.
+preference-transparency = Transparency effects
+preference-transparency-about = The image shows through the bars and panels over it, blurred.
 preference-memory-limit = Memory limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 
-## Values of the theme, panels and accent preferences.
+## Values of the theme and accent preferences.
 
 theme-dark = Dark
 theme-light = Light
 theme-system = System
-panels-opaque = Opaque
-panels-translucent = Translucent
 accent-system = System
 accent-blue = Blue
 accent-teal = Teal

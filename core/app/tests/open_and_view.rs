@@ -640,6 +640,10 @@ fn the_window_title_names_the_document_shown() {
     let documents = scenario.app.board().documents().state;
     assert_eq!(plain(&documents.title), "Photolith");
     assert_eq!(documents.empty.title.id(), "empty-title");
+    let manifest: toml::Table = include_str!("../../../design/icons/manifest.toml")
+        .parse()
+        .unwrap();
+    assert!(manifest["icons"].get(&documents.empty.icon).is_some());
 
     scenario.open("/pictures/small.png");
     let documents = scenario.app.board().documents().state;

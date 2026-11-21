@@ -78,19 +78,43 @@ const ACCENT: [(&str, &str); 3] = [
 
 /// Style classes of our own, for the code that builds those pieces.
 pub(crate) mod class {
-    /// The documents under the islands: the canvas's surface.
+    /// The documents under the chrome: the canvas's surface. Its corners
+    /// round well inside the window's, so none of the image shows along
+    /// the edge of the window's corners, where libadwaita's clip blends
+    /// what lies under the chrome's tint into the edge.
     pub(crate) const DOCUMENTS: &str = "documents";
-    /// An island over the canvas: the card's tint over the window's tone,
-    /// opaque, or translucent over the blurred image when the island
-    /// tokens are published.
-    pub(crate) const FLOATING: &str = "floating";
-    /// A group's tabs.
+    /// Over the canvas's clear part, rounding its corners: tints all
+    /// around it in the window's tone, whole or, when the transparency
+    /// tokens are published, a share of it.
+    pub(crate) const SURROUND: &str = "surround";
+    /// The surround under the document tabs, which round its upper
+    /// corners.
+    pub(crate) const BELOW_TABS: &str = "below-tabs";
+    /// Under the tint around the clear part: blurs the image there when
+    /// the transparency tokens are published.
+    pub(crate) const BACKDROP: &str = "backdrop";
+    /// A panel, with libadwaita's card: the card's tint over the window's
+    /// tone, opaque over anything, its corners the canvas's. The dock's
+    /// columns, the document tabs, the chip a drag shows. A panel also
+    /// keeps what it holds to its corners, which the stylesheet cannot ask.
+    pub(crate) const SOLID: &str = "solid";
+    /// The document tabs, the head of the canvas's clear part: its upper
+    /// corners round, its tabs inset by the padding all round as a row's
+    /// controls are.
+    pub(crate) const DOCUMENT_TABS: &str = "document-tabs";
+    /// A row of controls in a panel, or a strip of its buttons: padded
+    /// as libadwaita's compact bars, so a row of buttons is as high as a
+    /// strip of them is wide.
+    pub(crate) const ROW: &str = "control-row";
+    /// A bar across the window, padded as libadwaita's compact bars and as
+    /// high as a row, whatever it holds.
+    pub(crate) const COMPACT_BAR: &str = "compact-bar";
+    /// A panel group's tabs: flat toggles, their names in regular weight.
     pub(crate) const TABS: &str = "dock-tabs";
-    /// A slim bar, its buttons and fields small: a dock column's bar, the
-    /// status.
-    pub(crate) const SLIM: &str = "slim";
-    /// A button no larger than what it shows: the swatches and their
-    /// corner buttons under the tools.
+    /// A color swatch, rounded as libadwaita rounds its own.
+    pub(crate) const SWATCH: &str = "swatch";
+    /// A button no larger than what it shows, its icon small: the swatches
+    /// and their corner buttons under the tools.
     pub(crate) const TIGHT: &str = "tight";
     /// A strip along an edge where a dragged panel can land.
     pub(crate) const DROP_ZONE: &str = "drop-zone";
@@ -146,46 +170,87 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
 
 /// The rules for our own pieces, in libadwaita's colors.
 fn rules(tokens: &[TokenEntry]) -> String {
-    let (Some(gap), Some(line), Some(bar)) = (
+    let (Some(gap), Some(pad), Some(row), Some(line), Some(radius), Some(control), Some(corner)) = (
         length(tokens, "layout.gap"),
+        length(tokens, "layout.padding"),
+        length(tokens, "layout.row"),
         length(tokens, "layout.drop-line"),
-        length(tokens, "layout.bar-padding"),
+        length(tokens, "layout.content-radius"),
+        length(tokens, "layout.control-radius"),
+        length(tokens, "layout.corner-icon"),
     ) else {
         return String::new();
     };
     let documents = class::DOCUMENTS;
-    let floating = class::FLOATING;
+    let surround = class::SURROUND;
+    let below_tabs = class::BELOW_TABS;
+    let backdrop = class::BACKDROP;
+    let solid = class::SOLID;
+    let document_tabs = class::DOCUMENT_TABS;
+    let controls = class::ROW;
+    let compact = class::COMPACT_BAR;
     let tabs = class::TABS;
-    let slim = class::SLIM;
+    let swatch = class::SWATCH;
     let tight = class::TIGHT;
     let zone = class::DROP_ZONE;
     let mark = class::DROP_LINE;
-    // the island's own tone, whole or a share of it over the blurred image
-    let island = match (
-        percent(tokens, "islands.opacity"),
-        length(tokens, "islands.blur"),
+    // the tab row's tabs as far from its ends as from its top and foot:
+    // libadwaita's tab box keeps them further, so it is pulled out by the
+    // difference; as wide as it is pulled at least, so its least width
+    // stays above nothing, which GTK requires
+    let pull = TAB_BOX_SPACING - pad;
+    let pulled = 2 * pull;
+    // what a row holds inside its padding
+    let inside = row - 2 * pad;
+    // the window's own tone over the canvas, whole, or a share of it over
+    // the canvas blurred
+    let (tint, blurred) = match (
+        percent(tokens, "transparency.opacity"),
+        length(tokens, "transparency.blur"),
     ) {
-        (Some(opacity), Some(blur)) => format!(
-            "background-color: color-mix(in srgb, var(--window-bg-color) {opacity}%, transparent); backdrop-filter: blur({blur}px);"
+        (Some(opacity), Some(blur)) => (
+            format!("color-mix(in srgb, var(--window-bg-color) {opacity}%, transparent)"),
+            format!(".{backdrop} {{ backdrop-filter: blur({blur}px); }}"),
         ),
-        _ => "background-color: var(--window-bg-color);".to_owned(),
+        _ => ("var(--window-bg-color)".to_owned(), String::new()),
     };
+    // a lone document tab shows as selected too, with libadwaita's own
+    // mixes for a selected tab, which it leaves off a lone one
     format!(
         "
-.{documents} {{ background-color: var(--view-bg-color); }}
-.{floating} {{ {island} background-image: linear-gradient(var(--card-bg-color), var(--card-bg-color)); }}
-.{slim} {{ padding: {bar}px {gap}px; }}
-.{slim} button {{ min-height: 0; min-width: 0; padding: {bar}px {gap}px; }}
-.{slim} entry {{ min-height: 0; padding: {bar}px {gap}px; }}
-button.{tight} {{ min-height: 0; min-width: 0; padding: 0; }}
-toggle-group.{tabs} > toggle {{ font-weight: normal; padding-left: {gap}px; padding-right: {gap}px; }}
-toggle-group.{tabs} > separator {{ margin: 0; }}
+.{documents} {{ background-color: var(--view-bg-color); border-radius: calc(var(--window-radius) * 2); }}
+.{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
+.{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
+{blurred}
+.{solid} {{ background-color: var(--window-bg-color); background-image: image(var(--card-bg-color)); border-radius: {radius}px; }}
+.{controls} {{ padding: {pad}px; }}
+headerbar.{compact} {{ min-height: {row}px; }}
+headerbar.{compact} > windowhandle > box {{ padding-top: {pad}px; padding-bottom: {pad}px; }}
+headerbar menubar {{ box-shadow: none; }}
+.{compact}.toolbar {{ padding: {pad}px {gap}px; min-height: {inside}px; }}
+tabbar.{document_tabs} {{ border-bottom-left-radius: 0; border-bottom-right-radius: 0; }}
+tabbar.{document_tabs} .box {{ padding: 0; }}
+tabbar.{document_tabs} tabbox {{ padding-top: {pad}px; padding-bottom: {pad}px; margin-left: -{pull}px; margin-right: -{pull}px; min-width: {pulled}px; }}
+tabbar tabbox.single-tab tab:selected {{ background-color: color-mix(in srgb, currentColor 10%, transparent); }}
+tabbar tabbox.single-tab tab:selected:hover {{ background-color: color-mix(in srgb, currentColor 13%, transparent); }}
+.{tabs} > button {{ font-weight: normal; padding-left: {gap}px; padding-right: {gap}px; }}
+.{swatch} {{ border-radius: {control}px; }}
+button.{tight} {{ min-height: 0; min-width: 0; padding: 0; -gtk-icon-size: {corner}px; }}
 .{zone}:drop(active) {{ box-shadow: none; }}
 .{zone} > .{mark} {{ min-width: {line}px; min-height: {line}px; border-radius: {line}px; }}
 .{zone}:drop(active) > .{mark} {{ background-color: var(--accent-bg-color); }}
 "
     )
 }
+
+/// How far the surround's tint spreads from the clear part: past the edge
+/// of any window, so it covers all of the canvas outside that part in one
+/// shape, whose inner corners are the clear part's rounded ones.
+const PAST_ANY_EDGE: i32 = 32_768;
+
+/// How far libadwaita's tab bar keeps its tabs from the ends of its tab
+/// box: `SPACING` in `adw-tab-box.c`, libadwaita 1.10.
+const TAB_BOX_SPACING: i32 = 5;
 
 /// A percentage token, if published.
 fn percent(tokens: &[TokenEntry], key: &str) -> Option<u8> {
@@ -252,8 +317,12 @@ mod tests {
     fn layout() -> Vec<TokenEntry> {
         vec![
             token("layout.gap", TokenValue::Length(5)),
+            token("layout.padding", TokenValue::Length(2)),
+            token("layout.row", TokenValue::Length(30)),
             token("layout.drop-line", TokenValue::Length(4)),
-            token("layout.bar-padding", TokenValue::Length(1)),
+            token("layout.content-radius", TokenValue::Length(7)),
+            token("layout.control-radius", TokenValue::Length(3)),
+            token("layout.corner-icon", TokenValue::Length(11)),
         ]
     }
 
@@ -262,16 +331,24 @@ mod tests {
         let css = rules(&layout());
         assert!(css.contains("padding-left: 5px"), "{css}");
         assert!(css.contains("min-height: 4px"), "{css}");
-        assert!(css.contains("padding: 1px 5px"), "{css}");
+        assert!(css.contains("border-radius: 7px"), "{css}");
+        assert!(css.contains("border-radius: 3px"), "{css}");
+        assert!(css.contains(".control-row { padding: 2px; }"), "{css}");
+        assert!(css.contains("min-height: 26px"), "{css}");
+        // libadwaita's 5-pixel tab inset pulled out to the padding
+        assert!(css.contains("margin-left: -3px"), "{css}");
+        assert!(css.contains("min-width: 6px"), "{css}");
+        assert!(css.contains("-gtk-icon-size: 11px"), "{css}");
     }
 
     #[test]
-    fn islands_are_opaque_unless_the_island_tokens_say_how_translucent() {
+    fn the_background_is_opaque_unless_the_transparency_tokens_say_how_translucent() {
         let opaque = rules(&layout());
         assert!(!opaque.contains("backdrop-filter"), "{opaque}");
+        assert!(opaque.contains("px var(--window-bg-color);"), "{opaque}");
         let mut tokens = layout();
-        tokens.push(token("islands.opacity", TokenValue::Percent(70)));
-        tokens.push(token("islands.blur", TokenValue::Length(20)));
+        tokens.push(token("transparency.opacity", TokenValue::Percent(70)));
+        tokens.push(token("transparency.blur", TokenValue::Length(20)));
         let translucent = rules(&tokens);
         assert!(
             translucent.contains("var(--window-bg-color) 70%"),

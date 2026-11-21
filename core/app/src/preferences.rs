@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::appearance::{ACCENTS, PANELS, THEMES};
+use crate::appearance::{ACCENTS, THEMES, Transparency};
 use crate::catalog::Catalog;
 use crate::text::Message;
 use crate::topics::{
@@ -22,6 +22,8 @@ pub enum PreferenceValue {
     Number(i64),
     /// One of a fixed set of words.
     Choice(String),
+    /// On or off.
+    Switch(bool),
 }
 
 /// One value of a choice preference, with its name for the user.
@@ -45,6 +47,8 @@ pub(crate) enum Kind {
     },
     /// A whole number from `min` to `max`.
     Number { min: i64, max: i64, default: i64 },
+    /// On or off.
+    Switch { default: bool },
 }
 
 /// One preference.
@@ -78,13 +82,10 @@ pub(crate) static PREFERENCES: [Preference; 4] = [
         description: Message::PreferenceAccentAbout {},
     },
     Preference {
-        key: "appearance.panels",
-        kind: Kind::Choice {
-            choices: &PANELS,
-            default: "opaque",
-        },
-        label: Message::PreferencePanels {},
-        description: Message::PreferencePanelsAbout {},
+        key: "appearance.transparency",
+        kind: Kind::Switch { default: false },
+        label: Message::PreferenceTransparency {},
+        description: Message::PreferenceTransparencyAbout {},
     },
     Preference {
         key: "memory.limit",
@@ -126,6 +127,7 @@ impl Preference {
         match self.kind {
             Kind::Choice { default, .. } => PreferenceValue::Choice(default.to_owned()),
             Kind::Number { default, .. } => PreferenceValue::Number(default),
+            Kind::Switch { default } => PreferenceValue::Switch(default),
         }
     }
 
@@ -137,6 +139,7 @@ impl Preference {
             (Kind::Number { min, max, .. }, PreferenceValue::Number(number)) => {
                 (min..=max).contains(&number)
             }
+            (Kind::Switch { .. }, PreferenceValue::Switch(_)) => true,
             _ => false,
         }
     }
@@ -146,6 +149,7 @@ fn from_toml(value: &Value) -> Option<PreferenceValue> {
     match value {
         Value::Integer(number) => Some(PreferenceValue::Number(*number)),
         Value::String(choice) => Some(PreferenceValue::Choice(choice.clone())),
+        Value::Boolean(on) => Some(PreferenceValue::Switch(*on)),
         _ => None,
     }
 }
@@ -154,6 +158,7 @@ fn to_toml(value: PreferenceValue) -> Value {
     match value {
         PreferenceValue::Number(number) => Value::Integer(number),
         PreferenceValue::Choice(choice) => Value::String(choice),
+        PreferenceValue::Switch(on) => Value::Boolean(on),
     }
 }
 
@@ -226,6 +231,7 @@ impl Preferences {
                         .collect(),
                 },
                 Kind::Number { min, max, .. } => PreferenceRange::Number { min, max },
+                Kind::Switch { .. } => PreferenceRange::Switch,
             },
             value: self
                 .value(preference.key)
@@ -243,9 +249,12 @@ impl Preferences {
         self.choice("appearance.accent")
     }
 
-    /// How the panels over the canvas look: `opaque` or `translucent`.
-    pub(crate) fn panels(&self) -> String {
-        self.choice("appearance.panels")
+    /// Whether the bars and panels over the canvas let it show through.
+    pub(crate) fn transparency(&self) -> Transparency {
+        match self.value("appearance.transparency") {
+            Some(PreferenceValue::Switch(true)) => Transparency::On,
+            _ => Transparency::Off,
+        }
     }
 
     fn choice(&self, key: &str) -> String {
@@ -298,7 +307,7 @@ impl Preferences {
 
 #[cfg(test)]
 mod tests {
-    use super::{AREAS, PREFERENCES, PreferenceValue, Preferences, Refusal};
+    use super::{AREAS, PREFERENCES, PreferenceValue, Preferences, Refusal, Transparency};
     use crate::catalog::Catalog;
     use crate::settings::{PREFERENCES_FILE, render};
 
@@ -368,6 +377,23 @@ mod tests {
         assert_eq!(
             render(&PREFERENCES_FILE, preferences.table()),
             "version = 1\n"
+        );
+    }
+
+    #[test]
+    fn a_switch_is_stored_as_true_or_false() {
+        let mut preferences = Preferences::default();
+        assert_eq!(preferences.transparency(), Transparency::Off);
+        let on = PreferenceValue::Switch(true);
+        assert_eq!(preferences.set("appearance.transparency", on), Ok(true));
+        assert_eq!(
+            render(&PREFERENCES_FILE, preferences.table()),
+            "version = 1\n\n[appearance]\ntransparency = true\n"
+        );
+        assert_eq!(preferences.transparency(), Transparency::On);
+        assert_eq!(
+            preferences.set("appearance.transparency", number(1)),
+            Err(Refusal::OutOfRange)
         );
     }
 

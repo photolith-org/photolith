@@ -24,6 +24,7 @@ enum Widget {
     /// A choice, and the values in the order it lists them.
     Choice(adw::ComboRow, Vec<String>),
     Number(adw::SpinRow),
+    Switch(adw::SwitchRow),
 }
 
 /// The window while it is shown.
@@ -90,6 +91,9 @@ impl Preferences {
                 (Widget::Number(spin), Some(PreferenceValue::Number(number))) => {
                     spin.set_value(real(*number));
                 }
+                (Widget::Switch(switch), Some(PreferenceValue::Switch(on))) => {
+                    switch.set_active(*on);
+                }
                 _ => {}
             }
         }
@@ -110,6 +114,7 @@ impl Preferences {
                 match &row.widget {
                     Widget::Choice(combo, _) => group.add(combo),
                     Widget::Number(spin) => group.add(spin),
+                    Widget::Switch(switch) => group.add(switch),
                 }
                 rows.push(row);
             }
@@ -160,6 +165,22 @@ impl Preferences {
                     set(&published, &sent, number);
                 });
                 Widget::Number(spin)
+            }
+            (PreferenceRange::Switch, value) => {
+                let switch = adw::SwitchRow::builder()
+                    .title(entry.label.as_str())
+                    .subtitle(entry.description.as_str())
+                    .active(*value == PreferenceValue::Switch(true))
+                    .build();
+                let (sent, published) = (key.clone(), Rc::clone(&self.state));
+                switch.connect_active_notify(move |switch| {
+                    set(
+                        &published,
+                        &sent,
+                        PreferenceValue::Switch(switch.is_active()),
+                    );
+                });
+                Widget::Switch(switch)
             }
         };
         Row { key, widget }

@@ -43,8 +43,7 @@ pub enum Ask {
 /// The menus.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuState {
-    /// The name of one button holding the whole bar, where a UI folds it
-    /// into one.
+    /// The menu bar's name, for accessibility.
     pub name: Text,
     /// The menu bar, from the start.
     pub bar: Vec<MenuEntry>,

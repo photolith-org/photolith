@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The main window: the header bar and the options bar as one chrome, a
-//! subtle line between them, then the documents under everything else: the
-//! dock at both sides, the tabs and the status, each an island floating
-//! over the canvas.
+//! The main window in two layers: the canvas across the whole window, and
+//! over it the chrome. Across the window run the header with the menu bar
+//! and the options bar; at the sides stand the dock's columns, panels on
+//! the window's background; between them, the document tabs head the
+//! canvas's clear part as a panel's head does, and the status bar lies
+//! along the foot. The background is opaque, or translucent over the
+//! blurred image with transparency effects on; the panels stay opaque.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -20,30 +23,27 @@ use crate::bridge;
 use crate::canvas::Canvas;
 use crate::dock::{self, Dock};
 use crate::header::Header;
+use crate::icon;
 use crate::menu::Menu;
 use crate::options::OptionsBar;
 use crate::preferences::Preferences;
-use crate::stage::{Islands, Stage};
+use crate::stage::{Bars, Covers, Pieces, Stage};
 use crate::status::StatusBar;
 use crate::style::{self, class, length};
-use crate::toolstrip::ToolStrip;
+use crate::toolstrip::{Spacing, ToolStrip};
 
 pub(crate) struct Window {
     shell: adw::ApplicationWindow,
     header: Header,
-    /// The documents under the window's islands.
+    /// The canvas under the chrome, and the chrome.
     stage: Rc<Stage>,
-    /// The tabs' island.
-    tab_island: gtk::Box,
+    tab_bar: adw::TabBar,
+    /// Under the chrome: the empty page or the documents.
     center: gtk::Stack,
     strip: Rc<ToolStrip>,
     options: OptionsBar,
-    /// The window's bars around the documents.
-    view: adw::ToolbarView,
-    /// The line between the header and the options bar.
-    line: gtk::Separator,
-    /// Where the options bar was put.
-    options_side: Cell<Option<Side>>,
+    /// Where the options bar and the status bar were put.
+    sides: Cell<Option<(Side, Side)>>,
     dock: Dock,
     tabs: adw::TabView,
     empty: adw::StatusPage,
@@ -64,8 +64,16 @@ pub(crate) struct Window {
 impl Window {
     pub(crate) fn new(app: &adw::Application, board: &Board) -> Rc<Self> {
         let tabs = adw::TabView::new();
-        // tabs show even for one document, as editors usually do
-        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).build();
+        // tabs show even for one document, as editors usually do: the
+        // head of the canvas's clear part, a panel kept to its corners
+        let tab_bar = adw::TabBar::builder()
+            .view(&tabs)
+            .autohide(false)
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        for style in ["inline", class::SOLID, class::DOCUMENT_TABS] {
+            tab_bar.add_css_class(style);
+        }
 
         let open = gtk::Button::builder()
             .css_classes(["pill", "suggested-action"])
@@ -76,41 +84,33 @@ impl Window {
             .child(&open)
             .vexpand(true)
             .build();
-        // the canvas's surface, with or without a document
+        // the canvas's surface, with or without a document, kept to its
+        // rounded corners
         let center = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes([class::DOCUMENTS])
+            .overflow(gtk::Overflow::Hidden)
             .build();
         center.add_named(&empty, Some("empty"));
         center.add_named(&tabs, Some("documents"));
-        // the canvas runs under every bar, each floating over it as an
-        // island: the tabs and the status between the dock's columns
-        tab_bar.add_css_class("inline");
-        let tab_island = gtk::Box::builder()
-            .css_classes(["card", class::FLOATING])
-            .overflow(gtk::Overflow::Hidden)
-            .build();
-        tab_island.append(&tab_bar);
         let status = StatusBar::new();
         let options = OptionsBar::new();
-        let stage = Rc::new(Stage::new(Islands {
+        let stage = Rc::new(Stage::new(Pieces {
             documents: center.clone().upcast(),
-            tabs: tab_island.clone().upcast(),
+            tabs: tab_bar.clone().upcast(),
             status: status.widget().clone().upcast(),
         }));
         let strip = Rc::new(ToolStrip::new());
         let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip));
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(stage.widget()));
-        let window = adw::ApplicationWindow::builder().application(app).build();
+        let window = adw::ApplicationWindow::builder()
+            .application(app)
+            .content(&toasts)
+            .build();
         let menu = Menu::new(app, &window);
         let header = Header::new(&menu);
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(header.widget());
-        let line = gtk::Separator::new(gtk::Orientation::Horizontal);
-        view.set_content(Some(&toasts));
-        window.set_content(Some(&view));
         // window size is machine state, kept from the next task on
         window.maximize();
 
@@ -127,13 +127,11 @@ impl Window {
             shell: window,
             header,
             stage,
-            tab_island,
+            tab_bar,
             center,
             strip,
             options,
-            view,
-            line,
-            options_side: Cell::new(None),
+            sides: Cell::new(None),
             dock,
             tabs,
             empty,
@@ -157,22 +155,12 @@ impl Window {
     }
 
     fn connect(self: &Rc<Self>) {
-        // the header folds where its text stops fitting, which the system's
-        // font and text scale change
-        if let Some(settings) = gtk::Settings::default() {
-            let this = Rc::downgrade(self);
-            settings.connect_gtk_font_name_notify(move |_| {
-                if let Some(this) = this.upgrade() {
-                    this.header.fit();
-                }
-            });
-            let this = Rc::downgrade(self);
-            settings.connect_gtk_xft_dpi_notify(move |_| {
-                if let Some(this) = this.upgrade() {
-                    this.header.fit();
-                }
-            });
-        }
+        let this = Rc::downgrade(self);
+        self.stage.connect_covers(move |covers| {
+            if let Some(this) = this.upgrade() {
+                this.cover_canvases(covers);
+            }
+        });
         // the menus ask for it by this name
         let show = gio::SimpleAction::new("preferences", None);
         let this = Rc::downgrade(self);
@@ -236,9 +224,7 @@ impl Window {
         }
         if touched(Topic::Menu) {
             let menu = board.menu().state;
-            if self.menu.show(&menu) {
-                self.header.fit();
-            }
+            self.menu.show(&menu);
             if let Some(open) = crate::menu::item(&menu, "open") {
                 self.open.set_label(open.name.as_str());
             }
@@ -253,8 +239,12 @@ impl Window {
             self.show_views(&board.view().state);
         }
         if touched(Topic::Tools) || touched(Topic::Appearance) {
-            let gap = length(&board.appearance().state.tokens, "layout.gap").unwrap_or_default();
-            self.strip.show(&board.tools().state, gap);
+            let tokens = &board.appearance().state.tokens;
+            let spacing = Spacing {
+                buttons: length(tokens, "layout.padding").unwrap_or_default(),
+                names: length(tokens, "layout.gap").unwrap_or_default(),
+            };
+            self.strip.show(&board.tools().state, spacing);
             self.options.show_tool(&board.tools().state);
         }
         if touched(Topic::Notices) {
@@ -281,17 +271,6 @@ impl Window {
         if touched(Topic::Layout) || touched(Topic::Appearance) {
             self.arrange(&board.layout().state, &board.appearance().state.tokens);
         }
-        if [
-            Topic::Documents,
-            Topic::Status,
-            Topic::Layout,
-            Topic::Appearance,
-        ]
-        .into_iter()
-        .any(touched)
-        {
-            self.cover_canvases();
-        }
     }
 
     fn show_documents(&self, state: &DocumentsState) {
@@ -300,6 +279,8 @@ impl Window {
         // the document
         self.shell.set_title(Some(state.title.as_str()));
         self.header.set_title(state.app.as_str());
+        self.empty
+            .set_icon_name(Some(&icon::named(&state.empty.icon)));
         self.empty.set_title(state.empty.title.as_str());
         self.empty.set_description(Some(state.empty.hint.as_str()));
 
@@ -314,6 +295,7 @@ impl Window {
                 let canvas = Canvas::new(entry.id);
                 let page = self.tabs.append(&canvas.scrolled());
                 self.pages.borrow_mut().push((entry.id, page.clone()));
+                cover(&page, self.stage.covers());
                 page
             });
             page.set_title(&entry.name);
@@ -341,44 +323,13 @@ impl Window {
         if let Some(page) = active {
             self.tabs.set_selected_page(&page);
         }
-        self.tab_island.set_visible(!state.documents.is_empty());
+        self.tab_bar.set_visible(!state.documents.is_empty());
         self.center
             .set_visible_child_name(if state.documents.is_empty() {
                 "empty"
             } else {
                 "documents"
             });
-    }
-
-    /// Tells each canvas, its scroll bars and the empty page what the
-    /// islands cover, with a gap between them and the image.
-    fn cover_canvases(&self) {
-        let covers = self.stage.covers();
-        // the empty page centers in the clear part too
-        self.empty.set_margin_top(covers.top);
-        self.empty.set_margin_bottom(covers.bottom);
-        self.empty.set_margin_start(covers.left);
-        self.empty.set_margin_end(covers.right);
-        for (_, page) in self.pages.borrow().iter() {
-            let scrolled = page.child();
-            if let Some(canvas) = Canvas::inside(&scrolled) {
-                canvas.set_covered(covers);
-            }
-            // the scroll bars run along the clear part, never under a dock:
-            // the vertical one down its right side, the horizontal one on
-            // the status's line right of it, as an editor's document
-            // window has them
-            if let Some(scrolled) = scrolled.downcast_ref::<gtk::ScrolledWindow>() {
-                let vertical = scrolled.vscrollbar();
-                vertical.set_margin_top(covers.top);
-                vertical.set_margin_end(covers.right);
-                vertical.set_margin_bottom(covers.bottom);
-                let horizontal = scrolled.hscrollbar();
-                horizontal.set_margin_start(covers.status_end);
-                horizontal.set_margin_end(covers.right);
-                horizontal.set_margin_bottom(covers.status_line);
-            }
-        }
     }
 
     /// Shows each view's place over its canvas on its scroll bars.
@@ -408,14 +359,29 @@ impl Window {
         }
     }
 
+    /// Tells each canvas, its scroll bars and the empty page what the
+    /// chrome covers.
+    fn cover_canvases(&self, covers: Covers) {
+        // the empty page centers in the clear part
+        self.empty.set_margin_top(covers.top);
+        self.empty.set_margin_bottom(covers.bottom);
+        self.empty.set_margin_start(covers.left);
+        self.empty.set_margin_end(covers.right);
+        for (_, page) in self.pages.borrow().iter() {
+            cover(page, covers);
+        }
+    }
+
     /// Places the bars and fills the dock as the core's layout has them,
     /// spaced by the tokens.
     fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
-        let (Some(column), Some(group), Some(gap), Some(zone)) = (
+        let (Some(column), Some(group), Some(gap), Some(padding), Some(zone), Some(tab)) = (
             length(tokens, "layout.panels-width"),
             length(tokens, "layout.group-height"),
             length(tokens, "layout.gap"),
+            length(tokens, "layout.padding"),
             length(tokens, "layout.drop-zone"),
+            length(tokens, "layout.tab-least"),
         ) else {
             return;
         };
@@ -425,43 +391,67 @@ impl Window {
             column,
             group,
             gap,
+            padding,
             zone,
+            tab,
         };
         self.dock.show(layout, sizes);
+        let side = |region| {
+            layout
+                .regions
+                .iter()
+                .find(|entry| entry.region == region)
+                .map_or(Side::Top, |entry| entry.side)
+        };
+        self.place_bars(side(Region::Options), side(Region::Status));
         for entry in &layout.regions {
             let bar = match entry.region {
-                Region::Options => {
-                    self.place_options(entry.side);
-                    self.options.widget().upcast_ref::<gtk::Widget>()
-                }
-                Region::Status => {
-                    self.stage.set_status_side(entry.side);
-                    self.status.widget().upcast_ref()
-                }
+                Region::Options => self.options.widget().upcast_ref::<gtk::Widget>(),
+                Region::Status => self.status.widget().upcast_ref(),
             };
             bar.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
         }
     }
 
-    /// Puts the options bar under the header, a subtle line between them,
-    /// or along the window's foot.
-    fn place_options(&self, side: Side) {
-        if self.options_side.replace(Some(side)) == Some(side) {
+    /// Stands the header and the options bar across the window, and the
+    /// status bar at its side between the dock's sides.
+    fn place_bars(&self, options: Side, status: Side) {
+        if self.sides.replace(Some((options, status))) == Some((options, status)) {
             return;
         }
-        let options = self.options.widget();
-        for bar in [self.line.upcast_ref::<gtk::Widget>(), options.upcast_ref()] {
-            if bar.parent().is_some() {
-                self.view.remove(bar);
-            }
-        }
-        match side {
-            Side::Top => {
-                self.view.add_top_bar(&self.line);
-                self.view.add_top_bar(options);
-            }
-            Side::Bottom => self.view.add_bottom_bar(options),
-        }
+        let header = self.header.widget().clone().upcast::<gtk::Widget>();
+        let options_bar = self.options.widget().clone().upcast::<gtk::Widget>();
+        let bars = match options {
+            Side::Top => Bars {
+                top: vec![header, options_bar],
+                bottom: Vec::new(),
+            },
+            Side::Bottom => Bars {
+                top: vec![header],
+                bottom: vec![options_bar],
+            },
+        };
+        self.stage.set_bars(bars);
+        self.stage.set_status_side(status);
+    }
+}
+
+/// Tells the canvas of `page` and its scroll bars what the chrome covers:
+/// the scroll bars run along the clear part's right side and foot.
+fn cover(page: &adw::TabPage, covers: Covers) {
+    let scrolled = page.child();
+    if let Some(canvas) = Canvas::inside(&scrolled) {
+        canvas.set_covered(covers);
+    }
+    if let Some(scrolled) = scrolled.downcast_ref::<gtk::ScrolledWindow>() {
+        let vertical = scrolled.vscrollbar();
+        vertical.set_margin_top(covers.top);
+        vertical.set_margin_end(covers.right);
+        vertical.set_margin_bottom(covers.bottom);
+        let horizontal = scrolled.hscrollbar();
+        horizontal.set_margin_start(covers.left);
+        horizontal.set_margin_end(covers.right);
+        horizontal.set_margin_bottom(covers.bottom);
     }
 }
 

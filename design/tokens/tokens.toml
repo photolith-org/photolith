@@ -14,21 +14,39 @@ checker-dark = "#cccccc"
 checker-square = 8
 
 [layout]
-# width of an open panel column: the widest default group's header, its
-# four tabs and menu button at the default text size, measured at 328 in
-# GTK 4.24, and a little room; the tool strip is as wide as its buttons
-panels-width = 340
+# width of an open panel column: the widest default group's head, its four
+# tabs and its menu button at the default text size, measured at 322 in
+# GTK 4.24, and a little room
+panels-width = 334
 # starting size of each panel group along its column but the last, which
 # takes the rest, as the layers group does; also the starting height of a
 # column lying across above or below the documents; chosen
 group-height = 240
-# space between the islands and around them, and between neighbors in
-# tight places, as libadwaita's toolbars use
+# space between panels and around them, as libadwaita's toolbars space
+# their controls
 gap = 6
-# padding of a slim bar (a dock column's bar, the status) and of its small
-# buttons and fields; chosen, so such a bar is a strip of about 24 pixels,
-# as an editor's panel header and status bar are
-bar-padding = 2
+# padding of a row of controls, in a bar or at the head of a panel, and
+# the space between the icon buttons of a strip: libadwaita's compact bars
+# (3 above and below its 34-pixel controls)
+padding = 3
+# height of every bar and panel head, those without a control of their own
+# too: libadwaita's compact header bar, its 34-pixel controls with the
+# padding above and below
+row = 40
+# corner radius of a panel and of the canvas: libadwaita's card radius,
+# its 9-pixel buttons inset by the padding inside it
+content-radius = 12
+# corner radius of a color swatch, as libadwaita rounds the swatch of its
+# color buttons
+control-radius = 4
+# size of the swap and reset icons in the corners of the colors: two and a
+# half of them make the colors' square, which then fits a tool button's
+# width (34 in libadwaita); chosen
+corner-icon = 12
+# least width of a panel's tab, its name cut short, before it leaves the
+# group's row for the drop-down; chosen, about five letters at the default
+# text size, enough to tell panels apart
+tab-least = 64
 # depth of the strip along an edge where a dragged panel lands; chosen, an
 # easy target that still leaves the middle of a group for joining it
 drop-zone = 16
@@ -36,14 +54,14 @@ drop-zone = 16
 # a little bolder than libadwaita's 2-pixel focus ring so it reads at a glance
 drop-line = 3
 
-# Panels and bars float over the canvas as islands, opaque by default;
-# these apply when the panels preference says translucent.
-[islands]
-# how much of an island's own tone covers the image behind it; chosen,
-# enough that text on it keeps its contrast over any image
-opacity = 72
-# how far the image behind an island is blurred; chosen, so shapes read as
-# color only
+# The background around the panels (the header, the options and status
+# bars, the gaps) is opaque by default; these apply when transparency
+# effects are on. The panels stay opaque.
+[transparency]
+# how much of the window's tone covers the image behind it; chosen, so the
+# image shows only as a hint and text keeps its contrast over any image
+opacity = 80
+# how far the image behind it is blurred; chosen, so shapes read as color
 blur = 24
 
 # Interface themes: gray palettes for backgrounds and surfaces only.

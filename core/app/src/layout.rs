@@ -21,7 +21,8 @@ use crate::workspace::{
 pub enum Design {
     /// Laid out as the reference desktop editor's default workspace: the
     /// options bar across the top, the tools at one side of the documents
-    /// and the panels at the other, the status bar under the documents.
+    /// and the panels at the other, the status bar along the foot between
+    /// them.
     Desktop,
 }
 
@@ -210,8 +211,9 @@ static PANELS: [(Panel, &str, Message, &str); 29] = [
     ),
 ];
 
-/// The desktop design's bars: the options bar along an edge of the whole
-/// window, across the dock; the status bar along an edge of the documents.
+/// The desktop design's bars: the options bar across the whole window
+/// under the header, the status bar along the foot between the dock's
+/// columns at the left and right.
 const DESKTOP: [(Region, Side); 2] = [(Region::Options, Side::Top), (Region::Status, Side::Bottom)];
 
 /// Whether a dock column shows its panels or only their icons.
@@ -236,8 +238,9 @@ pub(crate) fn panels() -> impl Iterator<Item = (Panel, &'static str, &'static Me
 pub struct LayoutState {
     /// The design it belongs to.
     pub design: Design,
-    /// The bars: the options bar along an edge of the window, the status
-    /// bar along an edge of the documents.
+    /// The bars: the options bar along an edge of the whole window, the
+    /// status bar along an edge of what lies between the dock's columns at
+    /// the left and right.
     pub regions: Vec<RegionEntry>,
     /// The dock's columns at the window's left, from its edge to the
     /// documents.
@@ -315,6 +318,8 @@ pub struct DockWords {
     pub one_lane: Text,
     /// Stands the tools in two lanes.
     pub two_lanes: Text,
+    /// Names the list of a group's panels whose tabs do not fit.
+    pub more: Text,
 }
 
 impl Default for LayoutState {
@@ -473,6 +478,7 @@ pub(crate) fn desktop(
             close_group: catalog.text(&Message::DockCloseGroup {}),
             one_lane: catalog.text(&Message::DockOneLane {}),
             two_lanes: catalog.text(&Message::DockTwoLanes {}),
+            more: catalog.text(&Message::DockMore {}),
         },
     }
 }
@@ -604,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn the_options_bar_spans_the_window_and_the_status_bar_the_documents() {
+    fn the_options_bar_runs_under_the_header_and_the_status_bar_at_the_foot() {
         let regions: Vec<(Region, Side)> = layout(Direction::LeftToRight)
             .regions
             .iter()

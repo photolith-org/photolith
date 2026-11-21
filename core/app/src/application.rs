@@ -923,7 +923,7 @@ impl Application {
         let state = self.tokens.state(
             &self.preferences.theme(),
             &self.preferences.accent(),
-            &self.preferences.panels(),
+            self.preferences.transparency(),
             platform,
         );
         self.board.publish_appearance(state);
@@ -1003,6 +1003,7 @@ impl Application {
             title: self.catalog.text(&title),
             app: self.catalog.text(&Message::AppTitle {}),
             empty: EmptyState {
+                icon: "image".to_owned(),
                 title: self.catalog.text(&Message::EmptyTitle {}),
                 hint: self.catalog.text(&Message::EmptyHint {}),
             },

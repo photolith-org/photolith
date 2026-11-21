@@ -125,14 +125,10 @@ messages! {
     PreferenceAccent = "preference-accent" {}
     /// What the accent preference does.
     PreferenceAccentAbout = "preference-accent-about" {}
-    /// The label of the panels preference.
-    PreferencePanels = "preference-panels" {}
-    /// What the panels preference does.
-    PreferencePanelsAbout = "preference-panels-about" {}
-    /// Panels that hide the image under them.
-    PanelsOpaque = "panels-opaque" {}
-    /// Panels the image shows through, blurred.
-    PanelsTranslucent = "panels-translucent" {}
+    /// The name of the transparency effects preference.
+    PreferenceTransparency = "preference-transparency" {}
+    /// What the transparency effects preference does.
+    PreferenceTransparencyAbout = "preference-transparency-about" {}
     /// The dark gray theme.
     ThemeDark = "theme-dark" {}
     /// The light gray theme.
@@ -917,6 +913,8 @@ messages! {
     DockOneLane = "dock-one-lane" {}
     /// The button that stands the tools in two lanes.
     DockTwoLanes = "dock-two-lanes" {}
+    /// The list of a group's panels whose tabs do not fit.
+    DockMore = "dock-more" {}
     /// The name of the command that reports the user's settings.
     CommandEnvironmentChange = "command-environment-change" {}
     /// The name of the command that says what floating bars cover.

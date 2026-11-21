@@ -20,6 +20,7 @@ mod services;
 mod stage;
 mod status;
 mod style;
+mod tabs;
 mod toolstrip;
 mod window;
 

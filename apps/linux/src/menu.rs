@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menu bar, the same menus folded into one button for a narrow
-//! window, and their shortcuts, built from the core's menus: one
+//! The menu bar and its shortcuts, built from the core's menus: one
 //! application action per item, which sends what the item says.
 
 use std::cell::RefCell;
@@ -13,15 +12,11 @@ use gtk::gio;
 use photolith::{Ask, Chord, MenuEntry, MenuItem, MenuNode, MenuState};
 
 use crate::bridge;
-use crate::icon;
 use crate::window::choose_file;
 
 pub(crate) struct Menu {
     bar: gtk::PopoverMenuBar,
     bar_model: gio::Menu,
-    /// Holds the bar's menus where the bar does not fit.
-    button: gtk::MenuButton,
-    folded_model: gio::Menu,
     app: adw::Application,
     window: adw::ApplicationWindow,
     /// Every item as last published; actions look theirs up here.
@@ -50,17 +45,9 @@ impl Menu {
     pub(crate) fn new(app: &adw::Application, window: &adw::ApplicationWindow) -> Self {
         let bar_model = gio::Menu::new();
         let bar = gtk::PopoverMenuBar::from_model(Some(&bar_model));
-        let folded_model = gio::Menu::new();
-        let button = gtk::MenuButton::builder()
-            .menu_model(&folded_model)
-            .primary(true)
-            .icon_name(icon::named("menu"))
-            .build();
         Self {
             bar,
             bar_model,
-            button,
-            folded_model,
             app: app.clone(),
             window: window.clone(),
             items: Rc::default(),
@@ -73,16 +60,9 @@ impl Menu {
         &self.bar
     }
 
-    /// The button the bar folds into.
-    pub(crate) fn button(&self) -> &gtk::MenuButton {
-        &self.button
-    }
-
-    /// Brings the menus, their actions and shortcuts up to `state`. Says
-    /// whether the menus themselves changed, which changes the bar's width.
-    pub(crate) fn show(&self, state: &MenuState) -> bool {
-        self.button.set_tooltip_text(Some(state.name.as_str()));
-        self.button
+    /// Brings the menus, their actions and shortcuts up to `state`.
+    pub(crate) fn show(&self, state: &MenuState) {
+        self.bar
             .update_property(&[gtk::accessible::Property::Label(state.name.as_str())]);
         let mut items = Vec::new();
         for menu in &state.bar {
@@ -102,21 +82,15 @@ impl Menu {
                     .map(|item| (item.id.clone(), item.name.as_str().to_owned())),
             )
             .collect();
-        let changed = *self.built.borrow() != built;
-        if changed {
+        if *self.built.borrow() != built {
             self.bar_model.remove_all();
-            self.folded_model.remove_all();
             for menu in &state.bar {
-                let model = model(&menu.sections);
                 self.bar_model
-                    .append_submenu(Some(menu.name.as_str()), &model);
-                self.folded_model
-                    .append_submenu(Some(menu.name.as_str()), &model);
+                    .append_submenu(Some(menu.name.as_str()), &model(&menu.sections));
             }
             self.built.replace(built);
         }
         self.items.replace(items);
-        changed
     }
 
     /// The item's action, made on first sight; enabled, and on or off, as

@@ -66,6 +66,8 @@ pub struct DocumentsState {
 /// The window's empty state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmptyState {
+    /// Its icon in the project's set.
+    pub icon: String,
     /// The heading.
     pub title: Text,
     /// The line under it.
@@ -285,6 +287,8 @@ pub enum PreferenceRange {
         /// The largest value.
         max: i64,
     },
+    /// On or off.
+    Switch,
 }
 
 /// One value a choice preference offers.

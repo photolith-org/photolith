@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The status bar, a slim island: the zoom of the document shown, a field
-//! a percentage can be typed into, its menu and the document's size; and a
-//! row per job in progress with its stage, how far it is and a cancel
-//! button.
+//! The status bar along the foot between the dock's sides, its controls
+//! lined up with the canvas's edges: at its start the zoom of the document shown, a field a percentage can be typed
+//! into joined with its menu, and the document's size; at its end a row
+//! per job in progress with its stage, how far it is and a cancel button.
+//! Shown while it has anything to show, so always while a document is
+//! open: the canvas keeps its size as jobs come and go, and with nothing
+//! open the canvas reaches down as far as the dock.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,10 +17,11 @@ use gtk::gio;
 use photolith::{Command, DocumentId, JobId, StatusState, WorkEntry, ZoomChange, ZoomEntry};
 
 use crate::bridge;
-use crate::style::class;
 
 pub(crate) struct StatusBar {
     bar: gtk::Box,
+    /// The zoom's field and menu, joined.
+    zoom_control: gtk::Box,
     /// Says the zoom; a percentage typed there sets it.
     field: gtk::Entry,
     /// Offers the zoom items through the app's actions, which the main
@@ -51,7 +55,7 @@ struct WorkRow {
 impl StatusBar {
     pub(crate) fn new() -> Self {
         let field = gtk::Entry::builder()
-            .css_classes(["flat"])
+            .css_classes(["numeric"])
             .width_chars(5)
             .max_width_chars(5)
             .input_purpose(gtk::InputPurpose::Number)
@@ -59,21 +63,26 @@ impl StatusBar {
         let zoom_model = gio::Menu::new();
         let menu = gtk::MenuButton::builder()
             .menu_model(&zoom_model)
-            .has_frame(false)
             .direction(gtk::ArrowType::Up)
             .build();
-        let size = gtk::Label::new(None);
-        let work = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let bar = gtk::Box::builder()
-            .css_classes(["card", class::FLOATING, class::SLIM])
-            .visible(false)
+        // one control, as libadwaita joins a field and its button
+        let zoom_control = gtk::Box::builder().css_classes(["linked"]).build();
+        zoom_control.append(&field);
+        zoom_control.append(&menu);
+        let size = gtk::Label::builder()
+            .css_classes(["numeric", "dimmed"])
             .build();
-        bar.append(&field);
-        bar.append(&menu);
+        let work = gtk::Box::builder()
+            .halign(gtk::Align::End)
+            .hexpand(true)
+            .build();
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        bar.append(&zoom_control);
         bar.append(&size);
         bar.append(&work);
         let this = Self {
             bar,
+            zoom_control,
             field,
             menu,
             zoom_model,
@@ -134,14 +143,15 @@ impl StatusBar {
         &self.bar
     }
 
-    pub(crate) fn set_spacing(&self, spacing: i32) {
-        self.bar.set_spacing(spacing);
-        self.work.set_spacing(spacing);
+    /// Spaces its parts `gap` pixels apart.
+    pub(crate) fn set_spacing(&self, gap: i32) {
+        self.bar.set_spacing(gap);
+        self.work.set_spacing(gap);
     }
 
     pub(crate) fn show(&self, state: &StatusState) {
-        self.field.set_visible(state.zoom.is_some());
-        self.menu.set_visible(state.zoom.is_some());
+        self.bar.set_visible(!state.is_empty());
+        self.zoom_control.set_visible(state.zoom.is_some());
         if let Some(zoom) = &state.zoom {
             self.show_zoom(zoom);
         }
@@ -165,7 +175,6 @@ impl StatusBar {
                 rows.push(row);
             }
         }
-        self.bar.set_visible(!state.is_empty());
     }
 
     fn show_zoom(&self, zoom: &ZoomEntry) {

@@ -8,6 +8,7 @@ use adw::prelude::*;
 use photolith::ToolsState;
 
 use crate::icon;
+use crate::style::class;
 
 pub(crate) struct OptionsBar {
     widget: gtk::Box,
@@ -19,9 +20,10 @@ impl OptionsBar {
     pub(crate) fn new() -> Self {
         let tool = gtk::Image::new();
         let name = gtk::Label::builder().css_classes(["heading"]).build();
-        // part of the window's chrome, under the header
+        // a compact bar under the header, its controls lined up with the
+        // header's
         let widget = gtk::Box::builder()
-            .css_classes(["toolbar"])
+            .css_classes(["toolbar", class::COMPACT_BAR])
             .accessible_role(gtk::AccessibleRole::Toolbar)
             .build();
         widget.append(&tool);

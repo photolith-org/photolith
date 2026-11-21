@@ -44,7 +44,7 @@ mod imp {
         pub(super) textures: RefCell<HashMap<TileKey, gdk::Texture>>,
         /// The device size last sent to the core.
         pub(super) reported: Cell<Option<(u32, u32)>>,
-        /// What the window's islands cover, in logical pixels.
+        /// What the window's chrome covers, in logical pixels.
         pub(super) covered: Cell<Covers>,
         /// The device strips last sent to the core.
         pub(super) reported_covered: Cell<Option<Covered>>,
@@ -407,13 +407,13 @@ impl Canvas {
         }
     }
 
-    /// Says how much of the view the window's islands cover.
+    /// Says how much of the view the window's chrome covers.
     pub(crate) fn set_covered(&self, covers: Covers) {
         self.imp().covered.set(covers);
         self.report_size();
     }
 
-    /// Tells the core this view's size, and what the islands cover of it,
+    /// Tells the core this view's size, and what the chrome covers of it,
     /// in device pixels, when either changed.
     fn report_size(&self) {
         let Some(document) = self.imp().document.get() else {

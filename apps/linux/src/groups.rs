@@ -122,7 +122,8 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// Lays out an open dock column's groups and the handles between them.
+    /// Lays out an open dock column's groups and the separators between
+    /// them.
     pub(crate) struct GroupsLayout(ObjectSubclass<imp::GroupsLayout>)
         @extends gtk::LayoutManager;
 }

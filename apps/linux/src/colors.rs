@@ -4,13 +4,10 @@
 //! The colors under the tools, as image editors stand them: the foreground
 //! swatch at the top left, the background swatch behind it toward the
 //! bottom right, the button that swaps them in the corner above and the one
-//! that resets them in the corner below, all in a square as wide as the
-//! strip gives.
-
-use std::cell::Cell;
+//! that resets them in the corner below, all in a square of one size,
+//! however the strip runs or however short it is.
 
 use adw::prelude::*;
-use adw::subclass::prelude::*;
 use gtk::{gdk, glib};
 use photolith::{ControlEntry, Foot, SwatchEntry};
 
@@ -18,24 +15,12 @@ use crate::icon;
 use crate::style::class;
 
 mod imp {
-    use super::Cell;
     use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::glib;
 
-    pub(crate) struct ColorsLayout {
-        /// The way the strip runs; the square is as long as the strip is
-        /// thick, up to its natural size.
-        pub(super) runs: Cell<gtk::Orientation>,
-    }
-
-    impl Default for ColorsLayout {
-        fn default() -> Self {
-            Self {
-                runs: Cell::new(gtk::Orientation::Vertical),
-            }
-        }
-    }
+    #[derive(Default)]
+    pub(crate) struct ColorsLayout;
 
     #[glib::object_subclass]
     impl ObjectSubclass for ColorsLayout {
@@ -47,35 +32,21 @@ mod imp {
     impl ObjectImpl for ColorsLayout {}
 
     impl LayoutManagerImpl for ColorsLayout {
-        fn request_mode(&self, _widget: &gtk::Widget) -> gtk::SizeRequestMode {
-            match self.runs.get() {
-                gtk::Orientation::Vertical => gtk::SizeRequestMode::HeightForWidth,
-                _ => gtk::SizeRequestMode::WidthForHeight,
-            }
-        }
-
-        /// Across the strip, room for both corner buttons, so the square
-        /// never widens it; along it, as long as it is given across, up to
-        /// three corners.
+        /// Either way, two and a half corners: each swatch a corner and a
+        /// half, overlapping the other by half a corner.
         fn measure(
             &self,
             widget: &gtk::Widget,
-            orientation: gtk::Orientation,
-            for_size: i32,
+            _orientation: gtk::Orientation,
+            _for_size: i32,
         ) -> (i32, i32, i32, i32) {
-            let corner = corner(widget);
-            let least = 2 * corner;
-            if orientation == self.runs.get() && for_size >= 0 {
-                let side = for_size.clamp(least, 3 * corner);
-                (least, side, -1, -1)
-            } else {
-                (least, least, -1, -1)
-            }
+            let side = side(widget);
+            (side, side, -1, -1)
         }
 
         fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
             let corner = corner(widget);
-            let side = width.min(height);
+            let side = side(widget).min(width).min(height);
             let (x, y) = ((width - side) / 2, (height - side) / 2);
             let swatch = side - corner;
             let mut children =
@@ -91,6 +62,10 @@ mod imp {
             place(x + swatch, y, corner);
             place(x, y + swatch, corner);
         }
+    }
+
+    fn side(widget: &gtk::Widget) -> i32 {
+        corner(widget) * 5 / 2
     }
 
     /// The size of a corner: the larger of the two buttons there, either
@@ -114,10 +89,9 @@ glib::wrapper! {
         @extends gtk::LayoutManager;
 }
 
-/// The colors of `foot` in a strip running `runs`.
-pub(crate) fn colors(foot: &Foot, runs: gtk::Orientation) -> gtk::Widget {
+/// The colors of `foot`.
+pub(crate) fn colors(foot: &Foot) -> gtk::Widget {
     let layout: ColorsLayout = glib::Object::new();
-    layout.imp().runs.set(runs);
     let colors = gtk::Box::builder().layout_manager(&layout).build();
     colors.append(&swatch(&foot.background));
     colors.append(&swatch(&foot.foreground));
@@ -136,11 +110,13 @@ fn swatch(entry: &SwatchEntry) -> gtk::Button {
         &glib::Bytes::from(&entry.srgb),
         entry.srgb.len(),
     );
+    // rounded, the color clipped to the corners
     let fill = gtk::Picture::builder()
         .paintable(&texture)
         .content_fit(gtk::ContentFit::Fill)
         .can_shrink(true)
-        .css_classes(["frame"])
+        .css_classes(["frame", class::SWATCH])
+        .overflow(gtk::Overflow::Hidden)
         .build();
     let button = gtk::Button::builder()
         .child(&fill)
