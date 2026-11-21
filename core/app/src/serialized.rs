@@ -32,10 +32,6 @@ pub struct Snapshot {
 /// A topic's state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "topic", content = "state", rename_all = "kebab-case")]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one snapshot is made at a time, as a topic changes, and handed on whole"
-)]
 pub enum TopicState {
     /// See [`Topic::Documents`].
     Documents(DocumentsState),

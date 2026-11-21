@@ -871,13 +871,26 @@ messages! {
         /// The tool's name.
         name: String,
     }
-    /// The tooltip of a tool that cannot be chosen in this version.
-    ToolUnavailable = "tool-unavailable" {
-        /// The tool's name.
+    /// The tooltip of a tool or a control that cannot be used in this
+    /// version.
+    Unavailable = "unavailable" {
+        /// Its name.
         name: String,
     }
     /// Says a slot holds more tools.
     ToolMore = "tool-more" {}
+    /// The swatch of the foreground color, under the tools.
+    StripForeground = "strip-foreground" {}
+    /// The swatch of the background color, under the tools.
+    StripBackground = "strip-background" {}
+    /// The button under the tools that swaps the two colors.
+    StripSwapColors = "strip-swap-colors" {}
+    /// The button under the tools that sets the colors to black and white.
+    StripDefaultColors = "strip-default-colors" {}
+    /// The button under the tools that toggles quick mask mode.
+    StripQuickMask = "strip-quick-mask" {}
+    /// The button under the tools that changes the screen mode.
+    StripScreenMode = "strip-screen-mode" {}
     /// The name of the command that chooses a tool.
     CommandToolSelect = "command-tool-select" {}
     /// The button that folds a dock column to icons.

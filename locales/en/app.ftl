@@ -392,8 +392,14 @@ tool-rotate-view = Rotate View
 tool-zoom = Zoom
 tool-with-key = { $name } ({ $key })
 tool-plain = { $name }
-tool-unavailable = { $name }: not available in this version
+unavailable = { $name }: not available in this version
 tool-more = More tools
+strip-foreground = Foreground Color
+strip-background = Background Color
+strip-swap-colors = Swap Colors
+strip-default-colors = Default Colors
+strip-quick-mask = Edit in Quick Mask Mode
+strip-screen-mode = Change Screen Mode
 command-tool-select = Choose Tool
 
 ## The dock's own controls.

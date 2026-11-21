@@ -89,6 +89,9 @@ pub(crate) mod class {
     /// A slim bar, its buttons and fields small: a dock column's bar, the
     /// status.
     pub(crate) const SLIM: &str = "slim";
+    /// A button no larger than what it shows: the swatches and their
+    /// corner buttons under the tools.
+    pub(crate) const TIGHT: &str = "tight";
     /// A strip along an edge where a dragged panel can land.
     pub(crate) const DROP_ZONE: &str = "drop-zone";
     /// The line a drop zone shows while something would land there.
@@ -154,6 +157,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let floating = class::FLOATING;
     let tabs = class::TABS;
     let slim = class::SLIM;
+    let tight = class::TIGHT;
     let zone = class::DROP_ZONE;
     let mark = class::DROP_LINE;
     // the island's own tone, whole or a share of it over the blurred image
@@ -173,6 +177,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
 .{slim} {{ padding: {bar}px {gap}px; }}
 .{slim} button {{ min-height: 0; min-width: 0; padding: {bar}px {gap}px; }}
 .{slim} entry {{ min-height: 0; padding: {bar}px {gap}px; }}
+button.{tight} {{ min-height: 0; min-width: 0; padding: 0; }}
 toggle-group.{tabs} > toggle {{ font-weight: normal; padding-left: {gap}px; padding-right: {gap}px; }}
 toggle-group.{tabs} > separator {{ margin: 0; }}
 .{zone}:drop(active) {{ box-shadow: none; }}

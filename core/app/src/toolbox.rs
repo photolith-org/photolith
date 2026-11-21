@@ -508,6 +508,54 @@ pub struct ToolsState {
     pub active: Option<Tool>,
     /// Marks a slot with more than one tool, for accessibility.
     pub more: Text,
+    /// What stands under the slots.
+    pub foot: Foot,
+}
+
+/// What stands under the tools, as image editors have it: the foreground
+/// and background colors with a button to swap them and one to set them
+/// back to black and white, then quick mask and screen mode. None of them
+/// works yet, so each is shown in its place, unavailable.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Foot {
+    /// The foreground color, in front.
+    pub foreground: SwatchEntry,
+    /// The background color, behind it.
+    pub background: SwatchEntry,
+    /// Swaps the two colors.
+    pub swap: ControlEntry,
+    /// Sets the colors to black and white.
+    pub reset: ControlEntry,
+    /// Edits the selection as a mask.
+    pub quick_mask: ControlEntry,
+    /// Changes the screen mode.
+    pub screen_mode: ControlEntry,
+}
+
+/// A color the strip shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwatchEntry {
+    /// The color: red, green and blue, encoded sRGB.
+    pub srgb: [u8; 3],
+    /// What it is.
+    pub name: Text,
+    /// What its tooltip says.
+    pub tooltip: Text,
+    /// Whether it can be changed.
+    pub available: bool,
+}
+
+/// A button under the tools.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEntry {
+    /// Its name.
+    pub name: Text,
+    /// Its icon in the project's set.
+    pub icon: String,
+    /// What its tooltip says.
+    pub tooltip: Text,
+    /// Whether it can be used.
+    pub available: bool,
 }
 
 /// One slot of the strip.
@@ -597,7 +645,7 @@ impl Toolbox {
                         let name = catalog.text(name);
                         let key = key.map(str::to_uppercase);
                         let tooltip = match (gate, &key) {
-                            (Gate::Gated, _) => Message::ToolUnavailable {
+                            (Gate::Gated, _) => Message::Unavailable {
                                 name: name.as_str().to_owned(),
                             },
                             (Gate::Open, Some(key)) => Message::ToolWithKey {
@@ -625,7 +673,46 @@ impl Toolbox {
             slots,
             active: Some(self.active),
             more: catalog.text(&Message::ToolMore {}),
+            foot: foot(catalog),
         }
+    }
+}
+
+/// The strip's foot in the words of `catalog`. The colors are the usual
+/// defaults until colors can be chosen.
+fn foot(catalog: &Catalog) -> Foot {
+    let words = |name: &Message| {
+        let name = catalog.text(name);
+        let tooltip = catalog.text(&Message::Unavailable {
+            name: name.as_str().to_owned(),
+        });
+        (name, tooltip)
+    };
+    let swatch = |name, srgb| {
+        let (name, tooltip) = words(&name);
+        SwatchEntry {
+            srgb,
+            name,
+            tooltip,
+            available: false,
+        }
+    };
+    let control = |name, icon: &str| {
+        let (name, tooltip) = words(&name);
+        ControlEntry {
+            name,
+            icon: icon.to_owned(),
+            tooltip,
+            available: false,
+        }
+    };
+    Foot {
+        foreground: swatch(Message::StripForeground {}, [0, 0, 0]),
+        background: swatch(Message::StripBackground {}, [255, 255, 255]),
+        swap: control(Message::StripSwapColors {}, "swap-colors"),
+        reset: control(Message::StripDefaultColors {}, "default-colors"),
+        quick_mask: control(Message::StripQuickMask {}, "quick-mask"),
+        screen_mode: control(Message::StripScreenMode {}, "app-window"),
     }
 }
 
@@ -685,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_has_one_slot_and_its_icon_is_in_the_set() {
+    fn every_tool_has_one_slot_and_every_icon_is_in_the_set() {
         let tools: Vec<Tool> = SLOTS
             .iter()
             .flat_map(|(_, tools)| tools.iter().map(|(tool, ..)| *tool))
@@ -703,6 +790,27 @@ mod tests {
             for (tool, _, icon, _) in *tools {
                 assert!(icons.contains_key(*icon), "{tool:?}: {icon}");
             }
+        }
+        let foot = Toolbox::default().state(&Catalog::new(&[])).foot;
+        for control in [foot.swap, foot.reset, foot.quick_mask, foot.screen_mode] {
+            assert!(icons.contains_key(&control.icon), "{}", control.icon);
+        }
+    }
+
+    #[test]
+    fn the_foot_shows_black_over_white_and_says_none_of_it_works_yet() {
+        let foot = Toolbox::default().state(&Catalog::new(&[])).foot;
+        assert_eq!(foot.foreground.srgb, [0, 0, 0]);
+        assert_eq!(foot.background.srgb, [255, 255, 255]);
+        assert!(!foot.foreground.available && !foot.background.available);
+        for control in [foot.swap, foot.reset, foot.quick_mask, foot.screen_mode] {
+            assert!(!control.available, "{}", control.icon);
+            assert_eq!(control.tooltip.id(), "unavailable");
+            assert!(
+                control.tooltip.as_str().contains(control.name.as_str()),
+                "{}",
+                control.tooltip.as_str()
+            );
         }
     }
 }

@@ -54,7 +54,7 @@ pub use preferences::PreferenceValue;
 pub use serialized::{FrameData, Snapshot, StaleData, TileData, TileHandle, TopicState};
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
-pub use toolbox::{SlotEntry, Tool, ToolEntry, ToolsState};
+pub use toolbox::{ControlEntry, Foot, SlotEntry, SwatchEntry, Tool, ToolEntry, ToolsState};
 pub use topics::{
     ChoiceEntry, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry,
     JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry,

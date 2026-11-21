@@ -3,16 +3,18 @@
 
 //! The tool strip as the core publishes it: one button per slot showing
 //! the slot's front tool, marked in the corner when the slot holds more,
-//! in one lane or two, running down or across as its column does. A
-//! secondary click or a long press lists the slot's tools. Choosing a tool
-//! is a command; the strip shows the result.
+//! in one lane or two, running down or across as its column does; under
+//! them the colors, quick mask and screen mode. A secondary click or a long
+//! press lists the slot's tools. Choosing a tool is a command; the strip
+//! shows the result.
 
 use std::cell::{Cell, RefCell};
 
 use adw::prelude::*;
-use photolith::{Command, Lanes, SlotEntry, ToolEntry, ToolsState};
+use photolith::{Command, ControlEntry, Lanes, SlotEntry, ToolEntry, ToolsState};
 
 use crate::bridge;
+use crate::colors;
 use crate::icon;
 
 pub(crate) struct ToolStrip {
@@ -29,11 +31,7 @@ pub(crate) struct ToolStrip {
 
 impl ToolStrip {
     pub(crate) fn new() -> Self {
-        let grid = gtk::Grid::builder()
-            .css_classes(["toolbar"])
-            .column_homogeneous(true)
-            .row_homogeneous(true)
-            .build();
+        let grid = gtk::Grid::builder().css_classes(["toolbar"]).build();
         // as long as its tools; a short window scrolls it rather than
         // cutting it
         let widget = gtk::ScrolledWindow::builder()
@@ -83,15 +81,31 @@ impl ToolStrip {
             Lanes::One => 1,
             Lanes::Two => 2,
         };
-        let state = self.state.borrow();
-        for (index, slot) in (0..).zip(&state.slots) {
-            let button = slot_button(slot, &state, self.gap.get());
-            // lane by lane, along the way the column runs
-            let (lane, step) = (index % lanes, index / lanes);
-            match self.runs.get() {
-                gtk::Orientation::Vertical => self.grid.attach(&button, lane, step, 1, 1),
-                _ => self.grid.attach(&button, step, lane, 1, 1),
-            }
+        let runs = self.runs.get();
+        // the lanes share the strip's thickness; along it each step takes
+        // what it needs, so the colors keep their own size
+        self.grid
+            .set_column_homogeneous(runs == gtk::Orientation::Vertical);
+        self.grid
+            .set_row_homogeneous(runs == gtk::Orientation::Horizontal);
+        let put = |widget: &gtk::Widget, lane: i32, step: i32, wide: i32| match runs {
+            gtk::Orientation::Vertical => self.grid.attach(widget, lane, step, wide, 1),
+            _ => self.grid.attach(widget, step, lane, 1, wide),
+        };
+        let (state, gap) = (self.state.borrow(), self.gap.get());
+        // lane by lane, along the way the column runs
+        let mut index = 0;
+        for slot in &state.slots {
+            let button = slot_button(slot, &state, gap);
+            put(&button, index % lanes, index / lanes, 1);
+            index += 1;
+        }
+        let colors_at = (index + lanes - 1) / lanes;
+        put(&colors::colors(&state.foot, runs), 0, colors_at, lanes);
+        let modes = [&state.foot.quick_mask, &state.foot.screen_mode];
+        for (index, control) in (0..).zip(modes) {
+            let step = colors_at + 1 + index / lanes;
+            put(&control_button(control, gap), index % lanes, step, 1);
         }
     }
 }
@@ -101,14 +115,9 @@ fn slot_button(slot: &SlotEntry, state: &ToolsState, gap: i32) -> gtk::Widget {
     let Some(front) = slot.tools.iter().find(|tool| tool.tool == slot.front) else {
         return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
     };
-    let image = gtk::Image::from_icon_name(&icon(front));
-    // room around the icon, so the corner mark sits outside its drawing
-    let room = gap / 2;
-    image.set_margin_start(room);
-    image.set_margin_end(room);
-    image.set_margin_top(room);
-    image.set_margin_bottom(room);
-    let face = gtk::Overlay::builder().child(&image).build();
+    let face = gtk::Overlay::builder()
+        .child(&face(&icon(front), gap))
+        .build();
     if slot.tools.len() > 1 {
         let corner = gtk::Image::from_icon_name(&icon::named("corner"));
         corner.set_halign(gtk::Align::End);
@@ -149,6 +158,30 @@ fn slot_button(slot: &SlotEntry, state: &ToolsState, gap: i32) -> gtk::Widget {
         // the popover is the button's child only for placement
         button.connect_destroy(move |_| list.unparent());
     }
+    button.upcast()
+}
+
+/// `icon` with room around it, so a slot's corner mark sits outside its
+/// drawing and every button of the strip is the same size.
+fn face(icon: &str, gap: i32) -> gtk::Image {
+    let image = gtk::Image::from_icon_name(icon);
+    let room = gap / 2;
+    image.set_margin_start(room);
+    image.set_margin_end(room);
+    image.set_margin_top(room);
+    image.set_margin_bottom(room);
+    image
+}
+
+/// A button under the tools that is not a tool: quick mask, screen mode.
+fn control_button(entry: &ControlEntry, gap: i32) -> gtk::Widget {
+    let button = gtk::Button::builder()
+        .child(&face(&icon::named(&entry.icon), gap))
+        .css_classes(["flat"])
+        .tooltip_text(entry.tooltip.as_str())
+        .sensitive(entry.available)
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
     button.upcast()
 }
 
