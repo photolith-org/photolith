@@ -1,0 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Lucide Icons and Contributors -->
+<!-- SPDX-FileCopyrightText: 2013-present Cole Bemis -->
+<!-- SPDX-License-Identifier: ISC AND MIT -->
+<!-- made by `cargo xtask icons` from design/icons/chevron-down.svg -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path d="M5.034 9.26L5 9L5.034 8.74L5.131 8.505L5.293 8.293L5.505 8.131L5.74 8.034L6 8L6.26 8.034L6.495 8.131L6.707 8.293L12 13.586L17.293 8.293L17.505 8.131L17.74 8.034L18 8L18.26 8.034L18.495 8.131L18.707 8.293L18.869 8.505L18.966 8.74L19 9L18.966 9.26L18.869 9.495L18.707 9.707L12.707 15.707L12.495 15.869L12.26 15.966L12 16L11.74 15.966L11.505 15.869L11.293 15.707L5.293 9.707L5.131 9.495Z"/></svg>

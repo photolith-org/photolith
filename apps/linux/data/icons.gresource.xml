@@ -13,6 +13,7 @@
     <file compressed="true">photolith-brush-symbolic.svg</file>
     <file compressed="true">photolith-brush-cleaning-symbolic.svg</file>
     <file compressed="true">photolith-chart-column-symbolic.svg</file>
+    <file compressed="true">photolith-chevron-down-symbolic.svg</file>
     <file compressed="true">photolith-chevrons-down-symbolic.svg</file>
     <file compressed="true">photolith-chevrons-left-symbolic.svg</file>
     <file compressed="true">photolith-chevrons-right-symbolic.svg</file>
@@ -49,6 +50,7 @@
     <file compressed="true">photolith-hexagon-symbolic.svg</file>
     <file compressed="true">photolith-history-symbolic.svg</file>
     <file compressed="true">photolith-history-brush-symbolic.svg</file>
+    <file compressed="true">photolith-image-symbolic.svg</file>
     <file compressed="true">photolith-image-minus-symbolic.svg</file>
     <file compressed="true">photolith-info-symbolic.svg</file>
     <file compressed="true">photolith-lasso-symbolic.svg</file>
