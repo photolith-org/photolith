@@ -9,9 +9,16 @@ mod canvas;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod dock;
+mod groups;
+mod header;
+mod icon;
 mod menu;
+mod options;
 mod services;
+mod stage;
 mod status;
+mod style;
+mod toolstrip;
 mod window;
 
 use adw::prelude::*;
@@ -57,7 +64,7 @@ mod tests {
         // the app's resource base path is its ID as a path; GTK adds
         // `icons` under it to the icon theme
         let icon = gio::resources_lookup_data(
-            "/org/photolith/editor/icons/scalable/actions/history-symbolic.svg",
+            "/org/photolith/editor/icons/scalable/actions/photolith-history-symbolic.svg",
             gio::ResourceLookupFlags::NONE,
         )
         .unwrap();

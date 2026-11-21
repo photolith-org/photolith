@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::appearance::{ACCENTS, THEMES};
+use crate::appearance::{ACCENTS, PANELS, THEMES};
 use crate::catalog::Catalog;
 use crate::text::Message;
 use crate::topics::{ChoiceEntry, PreferenceEntry, PreferenceRange, PreferencesState};
@@ -56,7 +56,7 @@ pub(crate) struct Preference {
 
 /// Every preference. Adding one means adding its entry; the preferences
 /// window and the export are made from this table.
-pub(crate) static PREFERENCES: [Preference; 3] = [
+pub(crate) static PREFERENCES: [Preference; 4] = [
     Preference {
         key: "appearance.theme",
         kind: Kind::Choice {
@@ -74,6 +74,15 @@ pub(crate) static PREFERENCES: [Preference; 3] = [
         },
         label: Message::PreferenceAccent {},
         description: Message::PreferenceAccentAbout {},
+    },
+    Preference {
+        key: "appearance.panels",
+        kind: Kind::Choice {
+            choices: &PANELS,
+            default: "opaque",
+        },
+        label: Message::PreferencePanels {},
+        description: Message::PreferencePanelsAbout {},
     },
     Preference {
         key: "memory.limit",
@@ -208,6 +217,11 @@ impl Preferences {
     /// The accent's id.
     pub(crate) fn accent(&self) -> String {
         self.choice("appearance.accent")
+    }
+
+    /// How the panels over the canvas look: `opaque` or `translucent`.
+    pub(crate) fn panels(&self) -> String {
+        self.choice("appearance.panels")
     }
 
     fn choice(&self, key: &str) -> String {

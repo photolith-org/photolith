@@ -14,6 +14,7 @@ use crate::board::Board;
 use crate::command::DocumentId;
 use crate::layout::LayoutState;
 use crate::menu::MenuState;
+use crate::toolbox::ToolsState;
 use crate::topics::{
     CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
     StatusState, Topic, ViewState,
@@ -31,6 +32,10 @@ pub struct Snapshot {
 /// A topic's state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "topic", content = "state", rename_all = "kebab-case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one snapshot is made at a time, as a topic changes, and handed on whole"
+)]
 pub enum TopicState {
     /// See [`Topic::Documents`].
     Documents(DocumentsState),
@@ -54,6 +59,8 @@ pub enum TopicState {
     Menu(MenuState),
     /// See [`Topic::Status`].
     Status(StatusState),
+    /// See [`Topic::Tools`].
+    Tools(ToolsState),
 }
 
 /// Names the pixels of one screen tile.
@@ -154,6 +161,7 @@ impl Board {
             Topic::Rejections => snapshot!(Rejections, rejections),
             Topic::Menu => snapshot!(Menu, menu),
             Topic::Status => snapshot!(Status, status),
+            Topic::Tools => snapshot!(Tools, tools),
         }
     }
 

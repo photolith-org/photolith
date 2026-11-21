@@ -5,8 +5,11 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::layout::{Fold, Panel};
 use crate::preferences::PreferenceValue;
 use crate::text::Message;
+use crate::toolbox::Tool;
+use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId, Lanes};
 
 /// Names an open document. Never reused while the app runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -38,6 +41,19 @@ pub struct Position {
     pub y: f64,
 }
 
+/// Strips along a view's edges that floating bars cover, in device pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Covered {
+    /// From the top edge down.
+    pub top: u32,
+    /// From the bottom edge up.
+    pub bottom: u32,
+    /// From the left edge in.
+    pub left: u32,
+    /// From the right edge in.
+    pub right: u32,
+}
+
 /// How a zoom command changes the zoom.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "kebab-case")]
@@ -50,6 +66,12 @@ pub enum ZoomChange {
     Scale {
         /// The factor; finite and above zero.
         factor: f64,
+    },
+    /// To a percentage, as typed into the zoom field: 100 shows one
+    /// document pixel per device pixel. Kept within the zoom range.
+    To {
+        /// The percentage; finite and above zero.
+        percent: f64,
     },
 }
 
@@ -97,6 +119,17 @@ pub enum Command {
         /// Device pixels to move the image down; negative moves it up.
         down: f64,
     },
+    /// Shows a document's canvas from a scroll position.
+    #[serde(rename = "view.scroll")]
+    ViewScroll {
+        /// The document whose view moves.
+        document: DocumentId,
+        /// Where the stretch shown begins across, in the terms of the view
+        /// topic's spans.
+        across: f64,
+        /// Where it begins down.
+        down: f64,
+    },
     /// Shows the whole canvas.
     #[serde(rename = "view.fit")]
     ViewFit {
@@ -119,6 +152,15 @@ pub enum Command {
         /// The height in device pixels.
         height: u32,
     },
+    /// Tells the core what part of a document's view floating bars cover;
+    /// a fitted canvas keeps clear of it.
+    #[serde(rename = "view.cover")]
+    ViewCover {
+        /// The document shown in the view.
+        document: DocumentId,
+        /// What the bars cover.
+        covered: Covered,
+    },
     /// Stops a job.
     #[serde(rename = "job.cancel")]
     JobCancel {
@@ -138,6 +180,86 @@ pub enum Command {
     EnvironmentChange {
         /// The settings now.
         environment: Environment,
+    },
+    /// Brings a panel to the front of its group.
+    #[serde(rename = "dock.select")]
+    DockSelect {
+        /// The panel.
+        panel: Panel,
+    },
+    /// Collapses a group of panels to its tabs, or opens it.
+    #[serde(rename = "dock.collapse")]
+    DockCollapse {
+        /// The group.
+        group: GroupId,
+        /// Whether only its tabs show.
+        collapsed: bool,
+    },
+    /// Folds a panel column to icons, or opens it.
+    #[serde(rename = "dock.fold")]
+    DockFold {
+        /// The column.
+        column: ColumnId,
+        /// How it shows.
+        fold: Fold,
+    },
+    /// Stands the tools in one lane of buttons or two.
+    #[serde(rename = "dock.lanes")]
+    DockLanes {
+        /// How many.
+        lanes: Lanes,
+    },
+    /// Gives a panel column a size across: its width, or its height when
+    /// it lies across.
+    #[serde(rename = "dock.resize-column")]
+    DockResizeColumn {
+        /// The column.
+        column: ColumnId,
+        /// In device-independent pixels; kept within the layout's limits.
+        size: u32,
+    },
+    /// Gives a group of panels a size along its column.
+    #[serde(rename = "dock.resize-group")]
+    DockResizeGroup {
+        /// The group.
+        group: GroupId,
+        /// In device-independent pixels; kept within the layout's limits.
+        size: u32,
+    },
+    /// Moves a panel, a group or a column to another place in the dock.
+    #[serde(rename = "dock.move")]
+    DockMove {
+        /// What moves.
+        item: DockItem,
+        /// Where it goes.
+        to: DockPlace,
+    },
+    /// Takes a panel out of the dock.
+    #[serde(rename = "dock.close")]
+    DockClose {
+        /// The panel.
+        panel: Panel,
+    },
+    /// Takes a whole group of panels out of the dock.
+    #[serde(rename = "dock.close-group")]
+    DockCloseGroup {
+        /// The group.
+        group: GroupId,
+    },
+    /// Shows a panel, putting it in the dock if it is not there.
+    #[serde(rename = "dock.show")]
+    DockShow {
+        /// The panel.
+        panel: Panel,
+    },
+    /// Puts every panel back where it starts.
+    #[serde(rename = "dock.reset")]
+    DockReset,
+    /// Puts a tool in use.
+    #[serde(rename = "tool.select")]
+    ToolSelect {
+        /// The tool.
+        tool: Tool,
     },
 }
 
@@ -197,7 +319,7 @@ pub(crate) enum Needs {
 /// Every command: its identifier, its name for the user, and when it can be
 /// carried out. Adding a command means adding its entry here and its variant
 /// to [`Command`]; a test fails while the two disagree.
-pub(crate) const COMMANDS: [(&str, Message, Needs); 11] = [
+pub(crate) const COMMANDS: [(&str, Message, Needs); 25] = [
     (
         "document.open",
         Message::CommandDocumentOpen {},
@@ -215,6 +337,11 @@ pub(crate) const COMMANDS: [(&str, Message, Needs); 11] = [
     ),
     ("view.zoom", Message::CommandViewZoom {}, Needs::Document),
     ("view.pan", Message::CommandViewPan {}, Needs::Document),
+    (
+        "view.scroll",
+        Message::CommandViewScroll {},
+        Needs::Document,
+    ),
     ("view.fit", Message::CommandViewFit {}, Needs::Document),
     (
         "view.actual-size",
@@ -226,6 +353,7 @@ pub(crate) const COMMANDS: [(&str, Message, Needs); 11] = [
         Message::CommandViewResize {},
         Needs::Document,
     ),
+    ("view.cover", Message::CommandViewCover {}, Needs::Document),
     (
         "job.cancel",
         Message::CommandJobCancel {},
@@ -241,6 +369,34 @@ pub(crate) const COMMANDS: [(&str, Message, Needs); 11] = [
         Message::CommandEnvironmentChange {},
         Needs::Nothing,
     ),
+    ("dock.select", Message::CommandDockSelect {}, Needs::Nothing),
+    (
+        "dock.collapse",
+        Message::CommandDockCollapse {},
+        Needs::Nothing,
+    ),
+    ("dock.fold", Message::CommandDockFold {}, Needs::Nothing),
+    ("dock.lanes", Message::CommandDockLanes {}, Needs::Nothing),
+    (
+        "dock.resize-column",
+        Message::CommandDockResizeColumn {},
+        Needs::Nothing,
+    ),
+    (
+        "dock.resize-group",
+        Message::CommandDockResizeGroup {},
+        Needs::Nothing,
+    ),
+    ("dock.move", Message::CommandDockMove {}, Needs::Nothing),
+    ("dock.close", Message::CommandDockClose {}, Needs::Nothing),
+    (
+        "dock.close-group",
+        Message::CommandDockCloseGroup {},
+        Needs::Nothing,
+    ),
+    ("dock.show", Message::CommandDockShow {}, Needs::Nothing),
+    ("dock.reset", Message::CommandDockReset {}, Needs::Nothing),
+    ("tool.select", Message::CommandToolSelect {}, Needs::Nothing),
 ];
 
 impl Command {
@@ -254,19 +410,36 @@ impl Command {
             Self::DocumentActivate { .. } => "document.activate",
             Self::ViewZoom { .. } => "view.zoom",
             Self::ViewPan { .. } => "view.pan",
+            Self::ViewScroll { .. } => "view.scroll",
             Self::ViewFit { .. } => "view.fit",
             Self::ViewActualSize { .. } => "view.actual-size",
             Self::ViewResize { .. } => "view.resize",
+            Self::ViewCover { .. } => "view.cover",
             Self::JobCancel { .. } => "job.cancel",
             Self::PreferenceSet { .. } => "preference.set",
             Self::EnvironmentChange { .. } => "environment.change",
+            Self::DockSelect { .. } => "dock.select",
+            Self::DockCollapse { .. } => "dock.collapse",
+            Self::DockFold { .. } => "dock.fold",
+            Self::DockLanes { .. } => "dock.lanes",
+            Self::DockResizeColumn { .. } => "dock.resize-column",
+            Self::DockResizeGroup { .. } => "dock.resize-group",
+            Self::DockMove { .. } => "dock.move",
+            Self::DockClose { .. } => "dock.close",
+            Self::DockCloseGroup { .. } => "dock.close-group",
+            Self::DockShow { .. } => "dock.show",
+            Self::DockReset => "dock.reset",
+            Self::ToolSelect { .. } => "tool.select",
         }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{COMMANDS, Command, DocumentId, FileToken, JobId, Position, ZoomChange};
+    use super::{
+        COMMANDS, ColumnId, Command, DockItem, DockPlace, DocumentId, FileToken, Fold, GroupId,
+        JobId, Lanes, Panel, Position, ZoomChange,
+    };
 
     /// One of every command.
     pub(crate) fn every() -> Vec<Command> {
@@ -287,12 +460,26 @@ pub(crate) mod tests {
                 right: -4.0,
                 down: 0.5,
             },
+            Command::ViewScroll {
+                document,
+                across: 120.0,
+                down: -8.5,
+            },
             Command::ViewFit { document },
             Command::ViewActualSize { document },
             Command::ViewResize {
                 document,
                 width: 800,
                 height: 600,
+            },
+            Command::ViewCover {
+                document,
+                covered: super::Covered {
+                    top: 60,
+                    bottom: 50,
+                    left: 0,
+                    right: 0,
+                },
             },
             Command::JobCancel { job: JobId(9) },
             Command::PreferenceSet {
@@ -301,6 +488,42 @@ pub(crate) mod tests {
             },
             Command::EnvironmentChange {
                 environment: super::Environment::default(),
+            },
+            Command::DockSelect {
+                panel: Panel::Layers,
+            },
+            Command::DockCollapse {
+                group: GroupId(2),
+                collapsed: true,
+            },
+            Command::DockFold {
+                column: ColumnId(1),
+                fold: Fold::Icons,
+            },
+            Command::DockLanes { lanes: Lanes::Two },
+            Command::DockResizeColumn {
+                column: ColumnId(1),
+                size: 320,
+            },
+            Command::DockResizeGroup {
+                group: GroupId(2),
+                size: 200,
+            },
+            Command::DockMove {
+                item: DockItem::Panel { panel: Panel::Info },
+                to: DockPlace::Tab {
+                    group: GroupId(2),
+                    index: 0,
+                },
+            },
+            Command::DockClose {
+                panel: Panel::Paths,
+            },
+            Command::DockCloseGroup { group: GroupId(2) },
+            Command::DockShow { panel: Panel::Info },
+            Command::DockReset,
+            Command::ToolSelect {
+                tool: crate::toolbox::Tool::Brush,
             },
         ]
     }

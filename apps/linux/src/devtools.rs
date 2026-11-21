@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Development tools, never in a release build. `--screenshot <out.png>
-//! [--open <file>] [--size WxH]` shows the window, waits until it has
-//! painted what the core published, writes it to a PNG and quits.
+//! [--open <file>] [--size WxH] [--arrange <steps>]` shows the window,
+//! rearranges the dock by the comma-separated steps named in [`step`],
+//! waits until it has painted what the core published, writes it to a PNG
+//! and quits.
 
 #![allow(
     clippy::print_stdout,
@@ -18,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use photolith::{Command, FileToken};
+use photolith::FileToken;
+use photolith::{Command, DockItem, DockPlace, Edge, Fold, Holds, Lanes, Panel, ZoomChange};
 
 use crate::bridge;
 
@@ -35,6 +38,7 @@ pub(crate) struct Screenshot {
     out: PathBuf,
     open: Option<PathBuf>,
     size: Option<(i32, i32)>,
+    arrange: Vec<String>,
 }
 
 impl Screenshot {
@@ -47,12 +51,21 @@ impl Screenshot {
         let mut out = None;
         let mut open = None;
         let mut size = None;
+        let mut arrange = Vec::new();
         let mut words = args.iter();
         while let Some(word) = words.next() {
             let mut value = || words.next().cloned().ok_or(format!("{word} needs a value"));
             match word.as_str() {
                 "--screenshot" => out = Some(PathBuf::from(value()?)),
                 "--open" => open = Some(PathBuf::from(value()?)),
+                "--arrange" => {
+                    for name in value()?.split(',') {
+                        if !STEPS.contains(&name) {
+                            return Err(format!("no arrangement step {name}"));
+                        }
+                        arrange.push(name.to_owned());
+                    }
+                }
                 "--size" => {
                     let text = value()?;
                     let parsed = text.split_once('x').and_then(|(width, height)| {
@@ -64,9 +77,14 @@ impl Screenshot {
             }
         }
         match out {
-            Some(out) => Ok(Some(Self { out, open, size })),
-            None if open.is_some() || size.is_some() => {
-                Err("--open and --size need --screenshot".to_owned())
+            Some(out) => Ok(Some(Self {
+                out,
+                open,
+                size,
+                arrange,
+            })),
+            None if open.is_some() || size.is_some() || !arrange.is_empty() => {
+                Err("--open, --size and --arrange need --screenshot".to_owned())
             }
             None => Ok(None),
         }
@@ -101,11 +119,114 @@ impl Screenshot {
     }
 }
 
+/// The steps `--arrange` takes.
+const STEPS: [&str; 9] = [
+    "tools-right",
+    "tools-top",
+    "two-lanes",
+    "history-left",
+    "history-bottom",
+    "fold-panels",
+    "show-info",
+    "zoom-in",
+    "scroll-end",
+];
+
+/// The command for the arrangement step `name` in the window as `board`
+/// has it; `None` when it has nothing to act on.
+fn step(name: &str, board: &photolith::Board) -> Option<Command> {
+    let layout = board.layout().state;
+    let column = |wanted: fn(&Holds) -> bool| {
+        layout
+            .left
+            .iter()
+            .chain(&layout.right)
+            .chain(&layout.top)
+            .chain(&layout.bottom)
+            .find(|column| wanted(&column.holds))
+            .map(|column| column.id)
+    };
+    let command = match name {
+        "tools-right" => Command::DockMove {
+            item: DockItem::Column {
+                column: column(|holds| matches!(holds, Holds::Tools { .. }))?,
+            },
+            to: DockPlace::Column {
+                edge: Edge::End,
+                index: usize::MAX,
+            },
+        },
+        "tools-top" => Command::DockMove {
+            item: DockItem::Column {
+                column: column(|holds| matches!(holds, Holds::Tools { .. }))?,
+            },
+            to: DockPlace::Column {
+                edge: Edge::Top,
+                index: 0,
+            },
+        },
+        "two-lanes" => Command::DockLanes { lanes: Lanes::Two },
+        "history-left" => Command::DockMove {
+            item: DockItem::Panel {
+                panel: Panel::History,
+            },
+            to: DockPlace::Column {
+                edge: Edge::Start,
+                index: 0,
+            },
+        },
+        "history-bottom" => Command::DockMove {
+            item: DockItem::Panel {
+                panel: Panel::History,
+            },
+            to: DockPlace::Column {
+                edge: Edge::Bottom,
+                index: 0,
+            },
+        },
+        "fold-panels" => Command::DockFold {
+            column: column(|holds| {
+                matches!(
+                    holds,
+                    Holds::Panels {
+                        fold: Fold::Open,
+                        ..
+                    }
+                )
+            })?,
+            fold: Fold::Icons,
+        },
+        "show-info" => Command::DockShow { panel: Panel::Info },
+        "scroll-end" => {
+            let document = board.documents().state.active?;
+            let views = board.view();
+            let view = views
+                .state
+                .views
+                .iter()
+                .find(|view| view.document == document)?;
+            Command::ViewScroll {
+                document,
+                across: view.across.end - view.across.page,
+                down: view.down.end - view.down.page,
+            }
+        }
+        "zoom-in" => Command::ViewZoom {
+            document: board.documents().state.active?,
+            change: ZoomChange::StepIn,
+            anchor: None,
+        },
+        _ => return None,
+    };
+    Some(command)
+}
+
 /// Looks until the window is up and the core has had nothing left to do
 /// for a while, then takes the picture on the next paint.
 fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
     let started = Instant::now();
     let mut quiet_since = None;
+    let mut steps = 0;
     let app = app.clone();
     glib::timeout_add_local(LOOK, move || {
         let Some(window) = app.active_window() else {
@@ -118,6 +239,16 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
             quiet_since = None;
         }
         let quiet = settled && quiet_since.get_or_insert_with(Instant::now).elapsed() >= QUIET;
+        if quiet && let Some(name) = shot.arrange.get(steps) {
+            // one step each time the window is quiet, so each reads the
+            // window as the steps before it left it
+            steps += 1;
+            quiet_since = None;
+            if let Some(command) = bridge::read(|board| step(name, board)).flatten() {
+                bridge::send(command);
+            }
+            return glib::ControlFlow::Continue;
+        }
         if !quiet {
             if started.elapsed() > PATIENCE {
                 eprintln!("the window did not settle within {PATIENCE:?}");

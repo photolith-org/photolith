@@ -9,9 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 use crate::command::{DocumentId, JobId, Ticket};
+use crate::layout::Panel;
 use crate::menu::MenuItem;
 use crate::preferences::PreferenceValue;
 use crate::text::Text;
+use crate::toolbox::Tool;
+use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId};
 
 /// One kind of published state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +42,8 @@ pub enum Topic {
     Menu,
     /// The status bar's texts: [`StatusState`].
     Status,
+    /// The tool strip: [`crate::ToolsState`].
+    Tools,
 }
 
 /// The open documents, in the order of their tabs.
@@ -48,8 +53,12 @@ pub struct DocumentsState {
     pub documents: Vec<DocumentEntry>,
     /// The document whose tab is shown.
     pub active: Option<DocumentId>,
-    /// The window's title.
+    /// The window's title, naming the document shown, for the system's
+    /// window lists.
     pub title: Text,
+    /// The app's name, which the window's own header shows: the tabs
+    /// already name the documents.
+    pub app: Text,
     /// What the window shows with no document open.
     pub empty: EmptyState,
 }
@@ -90,6 +99,26 @@ pub struct ViewEntry {
     pub document: DocumentId,
     /// Device pixels per document pixel.
     pub zoom: f64,
+    /// Where the view stands across the canvas, for a scroll bar.
+    pub across: ScrollSpan,
+    /// Where it stands down the canvas.
+    pub down: ScrollSpan,
+}
+
+/// Where a view stands over its canvas along one axis, as a scroll bar
+/// shows it, in device pixels: the canvas and the stretch shown run
+/// together from `start` to `end`; the view shows `page` of that from
+/// `position`. `view.scroll` takes positions in the same terms.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScrollSpan {
+    /// Where the canvas or the stretch shown begins, whichever is first.
+    pub start: f64,
+    /// Where the canvas or the stretch shown ends, whichever is last.
+    pub end: f64,
+    /// How much the view shows.
+    pub page: f64,
+    /// Where the stretch shown begins.
+    pub position: f64,
 }
 
 /// The work in progress, and the jobs that ended most recently.
@@ -140,7 +169,7 @@ pub enum JobState {
 
 impl Topic {
     /// Every topic.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Documents,
         Self::View,
         Self::Jobs,
@@ -152,6 +181,7 @@ impl Topic {
         Self::Rejections,
         Self::Menu,
         Self::Status,
+        Self::Tools,
     ];
 }
 
@@ -299,6 +329,38 @@ pub enum Rejection {
         /// The preference's key.
         key: String,
     },
+    /// The panel has no place in the dock.
+    NotDocked {
+        /// The panel sent.
+        panel: Panel,
+    },
+    /// No dock group has this id.
+    UnknownGroup {
+        /// The id sent.
+        group: GroupId,
+    },
+    /// No dock column has this id.
+    UnknownColumn {
+        /// The id sent.
+        column: ColumnId,
+    },
+    /// The column holds the tools, not panels.
+    NotPanelColumn {
+        /// The id sent.
+        column: ColumnId,
+    },
+    /// What was moved cannot go there: a column into a group.
+    Misplaced {
+        /// What was moved.
+        item: DockItem,
+        /// Where it was sent.
+        to: DockPlace,
+    },
+    /// The tool cannot be chosen in this version.
+    ToolUnavailable {
+        /// The tool sent.
+        tool: Tool,
+    },
 }
 
 impl fmt::Display for Rejection {
@@ -309,6 +371,14 @@ impl fmt::Display for Rejection {
             Self::BadNumber { field } => write!(f, "`{field}` is not finite or out of range"),
             Self::UnknownPreference { key } => write!(f, "no preference `{key}`"),
             Self::BadPreferenceValue { key } => write!(f, "`{key}` does not take that value"),
+            Self::NotDocked { panel } => write!(f, "{panel:?} has no place in the dock"),
+            Self::UnknownGroup { group } => write!(f, "no dock group {}", group.0),
+            Self::UnknownColumn { column } => write!(f, "no dock column {}", column.0),
+            Self::NotPanelColumn { column } => {
+                write!(f, "dock column {} holds no panels", column.0)
+            }
+            Self::Misplaced { item, to } => write!(f, "{item:?} cannot go to {to:?}"),
+            Self::ToolUnavailable { tool } => write!(f, "{tool:?} cannot be chosen"),
         }
     }
 }
@@ -355,6 +425,8 @@ impl StatusState {
 /// zoom commands.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ZoomEntry {
+    /// The document shown, which the zoom field zooms.
+    pub document: DocumentId,
     /// The zoom, such as "67%".
     pub percent: Text,
     /// The control's name, for accessibility.

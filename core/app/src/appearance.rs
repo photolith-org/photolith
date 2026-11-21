@@ -42,6 +42,16 @@ pub(crate) static ACCENTS: [Choice; 11] = [
     Choice::new("white", Message::AccentWhite {}),
 ];
 
+/// How the panels and bars floating over the canvas look; translucent
+/// ones get the `islands` tokens.
+pub(crate) static PANELS: [Choice; 2] = [
+    Choice::new(OPAQUE, Message::PanelsOpaque {}),
+    Choice::new("translucent", Message::PanelsTranslucent {}),
+];
+
+/// Panels that hide the canvas under them.
+const OPAQUE: &str = "opaque";
+
 /// Surface colors every palette sets.
 const ROLES: [&str; 10] = [
     "window", "view", "header", "sidebar", "card", "dialog", "popover", "text", "border", "shade",
@@ -77,12 +87,14 @@ pub enum TokenValue {
     Color([u8; 4]),
     /// A length in device-independent pixels.
     Length(u32),
+    /// A share of full strength, in percent, from 0 to 100.
+    Percent(u8),
 }
 
 /// One token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenEntry {
-    /// Its key: `canvas.surround`, `surface.window`, `accent.background`.
+    /// Its key: `canvas.checker-light`, `surface.window`, `accent.background`.
     pub key: String,
     /// Its value.
     pub value: TokenValue,
@@ -96,7 +108,8 @@ pub struct AppearanceState {
     /// The toolkit's mode; none under `system`, which follows the platform.
     pub mode: Option<Mode>,
     /// `canvas.*` and `layout.*` always; `surface.*` unless the theme is
-    /// `system`; `accent.*` unless the accent is `system`.
+    /// `system`; `accent.*` unless the accent is `system`; `islands.*` when
+    /// the panels are translucent.
     pub tokens: Vec<TokenEntry>,
 }
 
@@ -120,6 +133,8 @@ pub(crate) struct Tokens {
     canvas: Vec<TokenEntry>,
     palettes: Vec<Palette>,
     accents: Vec<Accent>,
+    /// What translucent panels take: how opaque, how much blur behind.
+    islands: Vec<TokenEntry>,
 }
 
 fn color(text: &str) -> Option<[u8; 4]> {
@@ -170,6 +185,19 @@ impl<'a> Group<'a> {
         })
     }
 
+    fn percent(&mut self, key: &str, published: String) -> Result<TokenEntry, String> {
+        let value = self
+            .value(key)?
+            .as_integer()
+            .and_then(|share| u8::try_from(share).ok())
+            .filter(|share| *share <= 100);
+        let value = value.ok_or_else(|| format!("`{}.{key}` is not a percentage", self.name))?;
+        Ok(TokenEntry {
+            key: published,
+            value: TokenValue::Percent(value),
+        })
+    }
+
     fn color(&mut self, key: &str, published: String) -> Result<TokenEntry, String> {
         let value = self.value(key)?.as_str().and_then(color);
         let value = value.ok_or_else(|| format!("`{}.{key}` is not a color", self.name))?;
@@ -191,20 +219,37 @@ impl<'a> Group<'a> {
 /// The tokens in `file`, or what is wrong with it.
 fn read(file: &str) -> Result<Tokens, String> {
     let table: Table = toml::from_str(file).map_err(|error| error.to_string())?;
-    let mut groups = vec!["canvas".to_owned(), "layout".to_owned()];
+    let mut groups = vec![
+        "canvas".to_owned(),
+        "layout".to_owned(),
+        "islands".to_owned(),
+    ];
 
     let mut canvas = Group::new(&table, "canvas".to_owned())?;
     let mut tokens = Vec::new();
-    for key in ["surround", "checker-light", "checker-dark"] {
+    for key in ["checker-light", "checker-dark"] {
         tokens.push(canvas.color(key, format!("canvas.{key}"))?);
     }
     tokens.push(canvas.length("checker-square", "canvas.checker-square".to_owned())?);
     canvas.finish()?;
     let mut layout = Group::new(&table, "layout".to_owned())?;
-    for key in ["tools-width", "panels-width", "group-height", "spacing"] {
+    for key in [
+        "panels-width",
+        "group-height",
+        "gap",
+        "bar-padding",
+        "drop-zone",
+        "drop-line",
+    ] {
         tokens.push(layout.length(key, format!("layout.{key}"))?);
     }
     layout.finish()?;
+    let mut group = Group::new(&table, "islands".to_owned())?;
+    let islands = vec![
+        group.percent("opacity", "islands.opacity".to_owned())?,
+        group.length("blur", "islands.blur".to_owned())?,
+    ];
+    group.finish()?;
 
     let mut palettes = Vec::new();
     for theme in THEMES.iter().filter(|theme| theme.id != SYSTEM) {
@@ -261,6 +306,7 @@ fn read(file: &str) -> Result<Tokens, String> {
         canvas: tokens,
         palettes,
         accents,
+        islands,
     })
 }
 
@@ -274,6 +320,7 @@ impl Tokens {
                 canvas: Vec::new(),
                 palettes: Vec::new(),
                 accents: Vec::new(),
+                islands: Vec::new(),
             }
         })
     }
@@ -303,9 +350,16 @@ impl Tokens {
         }
     }
 
-    /// What applies under `theme` and `accent`. `platform` is the system's
-    /// own mode, which picks the accent's shades under the system theme.
-    pub(crate) fn state(&self, theme: &str, accent: &str, platform: Mode) -> AppearanceState {
+    /// What applies under `theme`, `accent` and `panels`. `platform` is the
+    /// system's own mode, which picks the accent's shades under the system
+    /// theme.
+    pub(crate) fn state(
+        &self,
+        theme: &str,
+        accent: &str,
+        panels: &str,
+        platform: Mode,
+    ) -> AppearanceState {
         let mut tokens = self.canvas.clone();
         let palette = self.palettes.iter().find(|palette| palette.id == theme);
         if let Some(palette) = palette {
@@ -318,6 +372,9 @@ impl Tokens {
                 Mode::Light => &accent.light,
             };
             tokens.extend(shades.iter().cloned());
+        }
+        if panels != OPAQUE {
+            tokens.extend(self.islands.iter().cloned());
         }
         AppearanceState {
             theme: theme.to_owned(),
@@ -348,15 +405,31 @@ mod tests {
     }
 
     #[test]
+    fn translucent_panels_get_the_island_tokens_and_opaque_ones_none() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        let opaque = tokens.state("dark", "system", "opaque", Mode::Dark);
+        assert_eq!(value(&opaque, "islands.opacity"), None);
+        let translucent = tokens.state("dark", "system", "translucent", Mode::Dark);
+        assert!(matches!(
+            value(&translucent, "islands.opacity"),
+            Some(TokenValue::Percent(share)) if share <= 100
+        ));
+        assert!(matches!(
+            value(&translucent, "islands.blur"),
+            Some(TokenValue::Length(_))
+        ));
+    }
+
+    #[test]
     fn a_missing_misnamed_or_wrong_token_is_found() {
         let broken = |from: &str, to: &str| {
             let file = TOKEN_FILE.replacen(from, to, 1);
             assert_ne!(file, TOKEN_FILE, "{from}");
             read(&file).unwrap_err()
         };
-        assert!(broken("surround =", "around =").contains("canvas.surround"));
+        assert!(broken("checker-light =", "light =").contains("canvas.checker-light"));
         assert!(broken("checker-square = 8", "checker-square = \"8\"").contains("checker-square"));
-        assert!(broken("window = \"#222222\"", "window = \"gray\"").contains("theme-dark.window"));
+        assert!(broken("window = \"#2e2e2e\"", "window = \"gray\"").contains("theme-dark.window"));
         assert!(broken("mode = \"light\"", "mode = \"dim\"").contains("theme-light.mode"));
         assert!(broken("[accent-teal]", "[accent-cyan]").contains("accent-teal"));
         assert!(
@@ -367,6 +440,7 @@ mod tests {
             .contains("theme-dark.glow")
         );
         assert!(broken("[canvas]", "[later]\nkey = 1\n\n[canvas]").contains("`later`"));
+        assert!(broken("opacity = 72", "opacity = 172").contains("islands.opacity"));
     }
 
     #[test]
@@ -381,15 +455,15 @@ mod tests {
     #[test]
     fn a_palette_sets_the_surfaces_and_the_mode() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let dark = tokens.state("dark", "system", Mode::Light);
+        let dark = tokens.state("dark", "system", "opaque", Mode::Light);
         assert_eq!(dark.mode, Some(Mode::Dark));
         assert_eq!(
             value(&dark, "surface.window"),
-            Some(TokenValue::Color([0x22, 0x22, 0x22, 255]))
+            Some(TokenValue::Color([0x2e, 0x2e, 0x2e, 255]))
         );
         assert_eq!(
-            value(&dark, "canvas.surround"),
-            Some(TokenValue::Color([128, 128, 128, 255]))
+            value(&dark, "canvas.checker-light"),
+            Some(TokenValue::Color([255, 255, 255, 255]))
         );
         assert_eq!(value(&dark, "accent.background"), None);
     }
@@ -397,7 +471,7 @@ mod tests {
     #[test]
     fn the_system_theme_leaves_surfaces_and_mode_to_the_platform() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let system = tokens.state("system", "system", Mode::Dark);
+        let system = tokens.state("system", "system", "opaque", Mode::Dark);
         assert_eq!(system.mode, None);
         assert!(
             system
@@ -415,7 +489,12 @@ mod tests {
     #[test]
     fn an_accent_takes_the_shades_of_the_mode_in_use() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let text = |theme, platform| value(&tokens.state(theme, "blue", platform), "accent.text");
+        let text = |theme, platform| {
+            value(
+                &tokens.state(theme, "blue", "opaque", platform),
+                "accent.text",
+            )
+        };
         assert_eq!(
             text("dark", Mode::Light),
             Some(TokenValue::Color([0x81, 0xd0, 0xff, 255]))
@@ -436,7 +515,7 @@ mod tests {
         let tokens = read(TOKEN_FILE).unwrap();
         let background = |theme| {
             value(
-                &tokens.state(theme, "white", Mode::Dark),
+                &tokens.state(theme, "white", "opaque", Mode::Dark),
                 "accent.background",
             )
         };

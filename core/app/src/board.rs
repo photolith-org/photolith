@@ -13,6 +13,7 @@ use crate::appearance::AppearanceState;
 use crate::command::DocumentId;
 use crate::layout::LayoutState;
 use crate::menu::MenuState;
+use crate::toolbox::ToolsState;
 use crate::topics::{
     CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
     StatusState, Topic, ViewState,
@@ -91,6 +92,7 @@ pub struct Board {
     rejections: Slot<RejectionsState>,
     menu: Slot<MenuState>,
     status: Slot<StatusState>,
+    tools: Slot<ToolsState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -109,6 +111,7 @@ impl Board {
             rejections: Slot::default(),
             menu: Slot::default(),
             status: Slot::default(),
+            tools: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
@@ -180,6 +183,12 @@ impl Board {
         self.status.read()
     }
 
+    /// The tool strip.
+    #[must_use]
+    pub fn tools(&self) -> Published<ToolsState> {
+        self.tools.read()
+    }
+
     /// The latest frame of a document's view, when one has been made.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
@@ -240,6 +249,11 @@ impl Board {
     pub(crate) fn publish_status(&self, state: StatusState) {
         self.status.write(state);
         (self.signal)(Change::Topic(Topic::Status));
+    }
+
+    pub(crate) fn publish_tools(&self, state: ToolsState) {
+        self.tools.write(state);
+        (self.signal)(Change::Topic(Topic::Tools));
     }
 
     /// Replaces a document's frame, or removes it when there is none.

@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
-    App, Command, DocumentId, Environment, FileToken, JobId, JobState, Position, PreferenceValue,
-    Rejection, Setup, Step, Stepper, Topic, ZoomChange,
+    App, ColumnId, Command, DockItem, DockPlace, DocumentId, Environment, FileToken, Fold, GroupId,
+    JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, Step, Stepper, Topic,
+    ZoomChange,
 };
 
 fn png() -> Vec<u8> {
@@ -61,7 +62,64 @@ fn bad_commands(document: DocumentId) -> Vec<(Command, Rejection)> {
     let mut cases = unknown_targets();
     cases.splice(2..2, bad_numbers(document));
     cases.extend(bad_settings());
+    cases.extend(bad_dock());
     cases
+}
+
+/// Dock commands naming a panel not in the dock, or a group or column that
+/// does not exist.
+fn bad_dock() -> Vec<(Command, Rejection)> {
+    let missing = Panel::Info;
+    let not_docked = || Rejection::NotDocked { panel: missing };
+    let group = GroupId(999);
+    let column = ColumnId(999);
+    vec![
+        (Command::DockSelect { panel: missing }, not_docked()),
+        (
+            Command::DockCollapse {
+                group,
+                collapsed: true,
+            },
+            Rejection::UnknownGroup { group },
+        ),
+        (
+            Command::DockFold {
+                column,
+                fold: Fold::Icons,
+            },
+            Rejection::UnknownColumn { column },
+        ),
+        (
+            Command::DockResizeColumn { column, size: 300 },
+            Rejection::UnknownColumn { column },
+        ),
+        (
+            Command::DockResizeGroup { group, size: 300 },
+            Rejection::UnknownGroup { group },
+        ),
+        (
+            Command::DockMove {
+                item: DockItem::Panel {
+                    panel: Panel::Layers,
+                },
+                to: DockPlace::Tab { group, index: 0 },
+            },
+            Rejection::UnknownGroup { group },
+        ),
+        (Command::DockClose { panel: missing }, not_docked()),
+        (
+            Command::DockCloseGroup { group },
+            Rejection::UnknownGroup { group },
+        ),
+        (
+            Command::ToolSelect {
+                tool: photolith_app::Tool::SpotHealingBrush,
+            },
+            Rejection::ToolUnavailable {
+                tool: photolith_app::Tool::SpotHealingBrush,
+            },
+        ),
+    ]
 }
 
 /// Commands naming a document or job that does not exist.
@@ -78,6 +136,13 @@ fn unknown_targets() -> Vec<(Command, Rejection)> {
                 document: missing,
                 width: 10,
                 height: 10,
+            },
+            unknown(),
+        ),
+        (
+            Command::ViewCover {
+                document: missing,
+                covered: photolith_app::Covered::default(),
             },
             unknown(),
         ),
@@ -112,8 +177,24 @@ fn bad_numbers(document: DocumentId) -> Vec<(Command, Rejection)> {
         (scale(0.0), number("factor")),
         (scale(f64::NAN), number("factor")),
         (scale(f64::INFINITY), number("factor")),
+        (
+            Command::ViewZoom {
+                document,
+                change: ZoomChange::To { percent: -50.0 },
+                anchor: None,
+            },
+            number("percent"),
+        ),
         (anchor, number("anchor")),
         (pan, number("right, down")),
+        (
+            Command::ViewScroll {
+                document,
+                across: f64::NAN,
+                down: 0.0,
+            },
+            number("across, down"),
+        ),
     ]
 }
 
@@ -156,22 +237,25 @@ fn every_bad_command_is_turned_down_with_its_reason_and_changes_nothing() {
         .map(|topic| app.board().snapshot(*topic).version)
         .collect();
 
-    let cases = bad_commands(document);
-    let mut expected = Vec::new();
-    for (command, rejection) in cases {
+    // one at a time, so no two pans or pinches are merged, each checked as
+    // it arrives since the board keeps only the latest
+    for (command, rejection) in bad_commands(document) {
         let id = command.id().to_owned();
         let ticket = app.send(command).unwrap();
-        expected.push((ticket, id, rejection));
-        // one at a time, so no two pans or pinches are merged
         while stepper.step() == Step::Worked {}
+        let latest = app
+            .board()
+            .rejections()
+            .state
+            .rejections
+            .last()
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            (latest.ticket, latest.command, latest.rejection),
+            (ticket, id, rejection)
+        );
     }
-
-    let rejections = app.board().rejections().state.rejections.clone();
-    let got: Vec<_> = rejections
-        .into_iter()
-        .map(|entry| (entry.ticket, entry.command, entry.rejection))
-        .collect();
-    assert_eq!(got, expected);
 
     let after: Vec<u64> = Topic::ALL
         .iter()
@@ -181,8 +265,12 @@ fn every_bad_command_is_turned_down_with_its_reason_and_changes_nothing() {
     assert_eq!(after, before);
 }
 
+/// Commands with nothing that can be wrong: any file token names a job's
+/// work, every panel can be shown, and a reset always works.
+const ALWAYS_TAKEN: [&str; 4] = ["dock.lanes", "dock.reset", "dock.show", "document.open"];
+
 #[test]
-fn the_table_covers_every_command_but_open() {
+fn the_table_covers_every_command_that_can_be_wrong() {
     let (app, _, document) = core();
     let covered: BTreeSet<&str> = bad_commands(document)
         .iter()
@@ -194,8 +282,8 @@ fn the_table_covers_every_command_but_open() {
         .iter()
         .map(|entry| entry.id.as_str())
         .collect();
-    let missing: Vec<&&str> = every.difference(&covered).collect();
-    assert_eq!(missing, [&"document.open"]);
+    let missing: Vec<&str> = every.difference(&covered).copied().collect();
+    assert_eq!(missing, ALWAYS_TAKEN);
 }
 
 #[test]

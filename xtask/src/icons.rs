@@ -27,6 +27,10 @@ const GTK_RESOURCES: &str = "apps/linux/data/icons.gresource.xml";
 /// Where GTK looks for an app's own icons: under its resource base path,
 /// which is its application ID as a path.
 const GTK_PREFIX: &str = "/org/photolith/editor/icons/scalable/actions";
+/// Starts every GTK icon name. GTK searches the system's icon theme before
+/// an app's own icons, so an unprefixed name the theme also has would show
+/// the theme's drawing.
+const GTK_NAME: &str = "photolith-";
 
 /// How far a flattened curve may stray from the true one, in grid units:
 /// under 0.03 device pixels for an icon drawn 64 pixels wide.
@@ -117,7 +121,7 @@ fn outputs(root: &Path) -> Result<Vec<Output>> {
         outputs.push(Output {
             path: root
                 .join(GTK_ICONS)
-                .join(format!("{}-symbolic.svg", icon.name)),
+                .join(format!("{GTK_NAME}{}-symbolic.svg", icon.name)),
             text: gtk_icon(icon, &shapes),
         });
     }
@@ -386,7 +390,7 @@ fn gtk_resources(icons: &[Icon]) -> String {
     for icon in icons {
         let _ = writeln!(
             files,
-            "    <file compressed=\"true\">{}-symbolic.svg</file>",
+            "    <file compressed=\"true\">{GTK_NAME}{}-symbolic.svg</file>",
             icon.name
         );
     }

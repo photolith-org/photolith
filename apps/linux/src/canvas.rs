@@ -3,7 +3,9 @@
 
 //! The canvas presenter: draws the frame the core published for one
 //! document, tile by tile, at the device pixels the frame names. It does no
-//! arithmetic about zoom or pan; it reports its size and draws.
+//! arithmetic about zoom or pan; it reports its size and draws. As a GTK
+//! scrollable it lends its scroll bars the spans the core publishes and
+//! sends a scroll bar's move back as a command.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -14,11 +16,12 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
 use photolith::{
-    Command, DocumentId, GridId, InputEvent, Modifiers, Phase, Position, ScreenTile,
-    ScreenTileCoord, Scroll, ScrollUnit, TokenValue,
+    Command, Covered, DocumentId, GridId, InputEvent, Modifiers, Phase, Position, ScreenTile,
+    ScreenTileCoord, Scroll, ScrollSpan, ScrollUnit,
 };
 
 use crate::bridge;
+use crate::stage::Covers;
 
 /// How many new textures one refresh may make; the rest wait a refresh.
 /// Chosen; K1-23 measures it.
@@ -28,8 +31,11 @@ const TEXTURES_PER_REFRESH: usize = 24;
 type TileKey = (GridId, ScreenTileCoord, u64);
 
 mod imp {
-    use super::{Cell, HashMap, RefCell, TileKey};
+    use std::sync::OnceLock;
+
+    use super::{Cell, Covered, Covers, HashMap, RefCell, ScrollSpan, TileKey};
     use super::{DocumentId, gdk, glib};
+    use adw::prelude::*;
     use adw::subclass::prelude::*;
 
     #[derive(Default)]
@@ -38,6 +44,18 @@ mod imp {
         pub(super) textures: RefCell<HashMap<TileKey, gdk::Texture>>,
         /// The device size last sent to the core.
         pub(super) reported: Cell<Option<(u32, u32)>>,
+        /// What the window's islands cover, in logical pixels.
+        pub(super) covered: Cell<Covers>,
+        /// The device strips last sent to the core.
+        pub(super) reported_covered: Cell<Option<Covered>>,
+        /// The scroll bars' adjustments, across and down, with what each
+        /// sends when moved.
+        pub(super) adjustments: [RefCell<Option<(gtk::Adjustment, glib::SignalHandlerId)>>; 2],
+        /// Where the view stands, across and down, as last published.
+        pub(super) spans: Cell<Option<[ScrollSpan; 2]>>,
+        /// Set while the adjustments follow the core, so that is not sent
+        /// back as a scroll.
+        pub(super) following: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -45,13 +63,53 @@ mod imp {
         const NAME: &'static str = "PhotolithCanvas";
         type Type = super::Canvas;
         type ParentType = gtk::Widget;
+        type Interfaces = (gtk::Scrollable,);
 
         fn class_init(class: &mut Self::Class) {
             class.set_accessible_role(gtk::AccessibleRole::Img);
         }
     }
 
-    impl ObjectImpl for Canvas {}
+    impl ObjectImpl for Canvas {
+        fn properties() -> &'static [glib::ParamSpec] {
+            static PROPERTIES: OnceLock<Vec<glib::ParamSpec>> = OnceLock::new();
+            PROPERTIES.get_or_init(|| {
+                [
+                    "hadjustment",
+                    "vadjustment",
+                    "hscroll-policy",
+                    "vscroll-policy",
+                ]
+                .map(glib::ParamSpecOverride::for_interface::<gtk::Scrollable>)
+                .to_vec()
+            })
+        }
+
+        fn set_property(&self, _id: usize, value: &glib::Value, spec: &glib::ParamSpec) {
+            let adjustment = value.get::<Option<gtk::Adjustment>>().ok().flatten();
+            match spec.name() {
+                "hadjustment" => self.obj().take_adjustment(0, adjustment),
+                "vadjustment" => self.obj().take_adjustment(1, adjustment),
+                // the canvas has no size of its own to scroll by
+                _ => {}
+            }
+        }
+
+        fn property(&self, _id: usize, spec: &glib::ParamSpec) -> glib::Value {
+            let adjustment = |axis: usize| {
+                self.adjustments[axis]
+                    .borrow()
+                    .as_ref()
+                    .map(|(adjustment, _)| adjustment.clone())
+                    .to_value()
+            };
+            match spec.name() {
+                "hadjustment" => adjustment(0),
+                "vadjustment" => adjustment(1),
+                _ => gtk::ScrollablePolicy::Minimum.to_value(),
+            }
+        }
+    }
 
     impl WidgetImpl for Canvas {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
@@ -63,13 +121,15 @@ mod imp {
             self.obj().draw(snapshot);
         }
     }
+
+    impl ScrollableImpl for Canvas {}
 }
 
 glib::wrapper! {
     /// The canvas of one document.
     pub(crate) struct Canvas(ObjectSubclass<imp::Canvas>)
         @extends gtk::Widget,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
 }
 
 /// Device pixels for `logical` widget pixels at `scale`.
@@ -116,10 +176,16 @@ fn texture(tile: &ScreenTile) -> gdk::Texture {
 
 impl Canvas {
     pub(crate) fn new(document: DocumentId) -> Self {
+        // around the image: the theme's content surface, which libadwaita
+        // paints for the `view` style
         let canvas: Self = glib::Object::builder()
             .property("hexpand", true)
             .property("vexpand", true)
             .build();
+        canvas.add_css_class("view");
+        // tiles reach past the view while panning; they must not draw over
+        // the bars around it
+        canvas.set_overflow(gtk::Overflow::Hidden);
         canvas.imp().document.set(Some(document));
         canvas.listen();
         canvas
@@ -242,12 +308,118 @@ impl Canvas {
             .map_or(1.0, |surface| surface.scale())
     }
 
-    /// Tells the core this view's size in device pixels, when it changed.
+    /// The canvas in a scrolled window, which gives it libadwaita's own
+    /// overlay scroll bars. Its gestures stay the canvas's: the scroll
+    /// bars only show and move the view.
+    pub(crate) fn scrolled(&self) -> gtk::ScrolledWindow {
+        gtk::ScrolledWindow::builder()
+            .child(self)
+            .kinetic_scrolling(false)
+            .build()
+    }
+
+    /// The canvas inside `scrolled`, if that holds one.
+    pub(crate) fn inside(scrolled: &gtk::Widget) -> Option<Self> {
+        scrolled
+            .downcast_ref::<gtk::ScrolledWindow>()?
+            .child()?
+            .downcast()
+            .ok()
+    }
+
+    /// Shows where the view stands, `across` and `down`, on the scroll
+    /// bars.
+    pub(crate) fn show_spans(&self, across: ScrollSpan, down: ScrollSpan) {
+        self.imp().spans.set(Some([across, down]));
+        self.follow();
+    }
+
+    /// Takes the scroll bar adjustment for `axis` (0 across, 1 down) from
+    /// the scrolled window; moving it scrolls the view.
+    fn take_adjustment(&self, axis: usize, adjustment: Option<gtk::Adjustment>) {
+        let slot = &self.imp().adjustments[axis];
+        if let Some((old, handler)) = slot.take() {
+            old.disconnect(handler);
+        }
+        if let Some(adjustment) = adjustment {
+            let canvas = self.downgrade();
+            let handler = adjustment.connect_value_changed(move |_| {
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.scroll();
+                }
+            });
+            slot.replace(Some((adjustment, handler)));
+        }
+        self.follow();
+    }
+
+    /// Brings the adjustments to the spans the core published.
+    fn follow(&self) {
+        let Some(spans) = self.imp().spans.get() else {
+            return;
+        };
+        self.imp().following.set(true);
+        for (slot, span) in self.imp().adjustments.iter().zip(spans) {
+            if let Some((adjustment, _)) = slot.borrow().as_ref() {
+                // a step is a tenth of what shows, a page all of it
+                adjustment.configure(
+                    span.position,
+                    span.start,
+                    span.end,
+                    span.page / 10.0,
+                    span.page,
+                    span.page,
+                );
+            }
+        }
+        self.imp().following.set(false);
+    }
+
+    /// Sends where a moved scroll bar says the view should stand.
+    fn scroll(&self) {
+        let imp = self.imp();
+        if imp.following.get() {
+            return;
+        }
+        let value = |axis: usize| {
+            imp.adjustments[axis]
+                .borrow()
+                .as_ref()
+                .map(|(adjustment, _)| adjustment.value())
+        };
+        if let (Some(document), Some(across), Some(down)) = (imp.document.get(), value(0), value(1))
+        {
+            bridge::send(Command::ViewScroll {
+                document,
+                across,
+                down,
+            });
+        }
+    }
+
+    /// Says how much of the view the window's islands cover.
+    pub(crate) fn set_covered(&self, covers: Covers) {
+        self.imp().covered.set(covers);
+        self.report_size();
+    }
+
+    /// Tells the core this view's size, and what the islands cover of it,
+    /// in device pixels, when either changed.
     fn report_size(&self) {
         let Some(document) = self.imp().document.get() else {
             return;
         };
         let scale = self.scale();
+        let covers = self.imp().covered.get();
+        let covered = Covered {
+            top: device(covers.top, scale),
+            bottom: device(covers.bottom, scale),
+            left: device(covers.left, scale),
+            right: device(covers.right, scale),
+        };
+        if self.imp().reported_covered.replace(Some(covered)) != Some(covered) {
+            bridge::send(Command::ViewCover { document, covered });
+        }
         let size = (device(self.width(), scale), device(self.height(), scale));
         if self.imp().reported.replace(Some(size)) != Some(size) {
             bridge::send(Command::ViewResize {
@@ -264,27 +436,6 @@ impl Canvas {
         let Some(document) = self.imp().document.get() else {
             return;
         };
-        let bounds = rect(0.0, 0.0, f64::from(self.width()), f64::from(self.height()));
-        let surround = bridge::read(|board| {
-            let appearance = board.appearance().state;
-            let token = appearance
-                .tokens
-                .iter()
-                .find(|token| token.key == "canvas.surround")
-                .map(|token| token.value);
-            match token {
-                Some(TokenValue::Color([red, green, blue, alpha])) => Some(gdk::RGBA::new(
-                    f32::from(red) / 255.0,
-                    f32::from(green) / 255.0,
-                    f32::from(blue) / 255.0,
-                    f32::from(alpha) / 255.0,
-                )),
-                _ => None,
-            }
-        });
-        if let Some(Some(surround)) = surround {
-            snapshot.append_color(&surround, &bounds);
-        }
         let Some(Some(frame)) = bridge::read(|board| board.frame(document)) else {
             return;
         };

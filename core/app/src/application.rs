@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use photolith_document::Document;
 use photolith_render::{
-    Frame, FrameTile, GridId, Pyramid, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, Spot,
-    StaleTile, View, ViewportSize, Zoom, produce,
+    Frame, FrameTile, GridId, Margins, Pyramid, RenderError, ScreenGrid, ScreenTile,
+    ScreenTileCoord, Spot, StaleTile, View, ViewportSize, Zoom, produce,
 };
 
 use crate::actor::{Flow, Machine, Mailbox};
@@ -21,12 +21,12 @@ use crate::board::Board;
 use crate::budget::{self, Budget, Reservation};
 use crate::catalog::Catalog;
 use crate::command::{
-    COMMANDS, Command, Direction, DocumentId, Environment, FileToken, JobId, Needs, Position,
-    Ticket, ZoomChange,
+    COMMANDS, Command, Covered, Direction, DocumentId, Environment, FileToken, JobId, Needs,
+    Position, Ticket, ZoomChange,
 };
 use crate::error::Error;
 use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
-use crate::layout::{self, Workspace};
+use crate::layout;
 use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
@@ -34,11 +34,13 @@ use crate::preferences::{PreferenceValue, Preferences, Refusal};
 use crate::services::{Files, Store};
 use crate::settings::{self, Found, PREFERENCES_FILE};
 use crate::text::Message;
+use crate::toolbox::Toolbox;
 use crate::topics::{
     CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry, JobKind,
     JobState, JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry,
-    RejectionsState, StatusState, ViewEntry, ViewState, WorkEntry, ZoomEntry,
+    RejectionsState, ScrollSpan, StatusState, ViewEntry, ViewState, WorkEntry, ZoomEntry,
 };
+use crate::workspace::Workspace;
 
 /// How many ended jobs stay on the board, so that a user interface that
 /// looks late still sees how they ended. Chosen; nothing depends on it.
@@ -177,6 +179,8 @@ pub(crate) struct Application {
     direction: Direction,
     /// Where the panels are.
     workspace: Workspace,
+    /// Which tool is in use.
+    toolbox: Toolbox,
     /// The system's own mode; matters under the system theme only.
     platform_dark: bool,
     log: String,
@@ -190,6 +194,8 @@ pub(crate) struct Application {
     /// The size of the last view the user interface reported, for the next
     /// document to fit into.
     viewport: ViewportSize,
+    /// What floating bars cover in the views; a fit keeps clear of it.
+    covered: Margins,
 }
 
 impl Application {
@@ -220,6 +226,7 @@ impl Application {
             languages,
             direction,
             workspace: Workspace::default(),
+            toolbox: Toolbox::default(),
             platform_dark,
             log: setup.log,
             next_id: 1,
@@ -232,11 +239,13 @@ impl Application {
                 width: 0,
                 height: 0,
             },
+            covered: Margins::NONE,
         };
         application.publish_documents();
         application.publish_commands();
         application.publish_preferences();
         application.publish_layout();
+        application.publish_tools();
         application.publish_appearance();
         if let Found::Damaged { kept } = found {
             application.notify(&Error::SettingsDamaged { kept });
@@ -317,23 +326,7 @@ impl Application {
                 document,
                 change,
                 anchor,
-            } => {
-                let view = self.find(document)?.view;
-                let zoom = match change {
-                    ZoomChange::StepIn => view.zoom().stepped_in(),
-                    ZoomChange::StepOut => view.zoom().stepped_out(),
-                    ZoomChange::Scale { factor } if factor > 0.0 => {
-                        Zoom::clamped(view.zoom().factor() * factor).ok_or(bad("factor"))?
-                    }
-                    ZoomChange::Scale { .. } => return Err(bad("factor")),
-                };
-                let anchor =
-                    anchor.map_or_else(|| view.center(), |Position { x, y }| Spot { x, y });
-                if !(anchor.x.is_finite() && anchor.y.is_finite()) {
-                    return Err(bad("anchor"));
-                }
-                self.change_view(document, view.zoomed(zoom, anchor), Hold::Free)
-            }
+            } => self.zoom(document, change, anchor),
             Command::ViewPan {
                 document,
                 right,
@@ -345,9 +338,21 @@ impl Application {
                 let view = self.find(document)?.view;
                 self.change_view(document, view.panned(right, down), Hold::Free)
             }
+            Command::ViewScroll {
+                document,
+                across,
+                down,
+            } => {
+                if !(across.is_finite() && down.is_finite()) {
+                    return Err(bad("across, down"));
+                }
+                let view = self.find(document)?.view;
+                self.change_view(document, view.scrolled_to(across, down), Hold::Free)
+            }
             Command::ViewFit { document } => {
                 let open = self.find(document)?;
-                let fitted = View::fit(open.document.canvas(), open.view.viewport());
+                let fitted =
+                    View::fit_clear_of(open.document.canvas(), open.view.viewport(), self.covered);
                 self.change_view(document, fitted, Hold::Fit)
             }
             Command::ViewActualSize { document } => {
@@ -362,17 +367,8 @@ impl Application {
                 document,
                 width,
                 height,
-            } => {
-                let open = self.find(document)?;
-                let size = ViewportSize { width, height };
-                let view = match open.hold {
-                    Hold::Fit => View::fit(open.document.canvas(), size),
-                    Hold::Free => open.view.resized(size),
-                };
-                let hold = open.hold;
-                self.viewport = size;
-                self.change_view(document, view, hold)
-            }
+            } => self.resize(document, ViewportSize { width, height }),
+            Command::ViewCover { document, covered } => self.cover(document, covered),
             Command::JobCancel { job } => self.cancel(job),
             Command::PreferenceSet { key, value } => self.set_preference(&key, value),
             Command::EnvironmentChange { environment } => {
@@ -383,7 +379,100 @@ impl Application {
                 self.environment(&environment);
                 Ok(())
             }
+            Command::DockSelect { panel } => self.arrange(|dock| dock.select(panel)),
+            Command::DockCollapse { group, collapsed } => {
+                self.arrange(|dock| dock.collapse(group, collapsed))
+            }
+            Command::DockFold { column, fold } => self.arrange(|dock| dock.fold(column, fold)),
+            Command::DockLanes { lanes } => self.arrange(|dock| {
+                dock.arrange_tools(lanes);
+                Ok(())
+            }),
+            Command::DockResizeColumn { column, size } => {
+                self.arrange(|dock| dock.resize_column(column, size))
+            }
+            Command::DockResizeGroup { group, size } => {
+                self.arrange(|dock| dock.resize_group(group, size))
+            }
+            Command::DockMove { item, to } => self.arrange(|dock| dock.place(item, to)),
+            Command::DockClose { panel } => self.change_dock(|dock| dock.close(panel)),
+            Command::DockCloseGroup { group } => self.change_dock(|dock| dock.close_group(group)),
+            Command::DockShow { panel } => self.change_dock(|dock| {
+                dock.show(panel);
+                Ok(())
+            }),
+            Command::DockReset => self.change_dock(|dock| {
+                *dock = Workspace::default();
+                Ok(())
+            }),
+            Command::ToolSelect { tool } => {
+                self.toolbox.select(tool)?;
+                self.publish_tools();
+                Ok(())
+            }
         }
+    }
+
+    /// Zooms a document's view by `change`, keeping the document point
+    /// under `anchor`, or under the view's center, where it is.
+    fn zoom(
+        &mut self,
+        document: DocumentId,
+        change: ZoomChange,
+        anchor: Option<Position>,
+    ) -> Result<(), Rejection> {
+        let view = self.find(document)?.view;
+        let zoom = match change {
+            ZoomChange::StepIn => view.zoom().stepped_in(),
+            ZoomChange::StepOut => view.zoom().stepped_out(),
+            ZoomChange::Scale { factor } if factor > 0.0 => {
+                Zoom::clamped(view.zoom().factor() * factor).ok_or(bad("factor"))?
+            }
+            ZoomChange::Scale { .. } => return Err(bad("factor")),
+            ZoomChange::To { percent } if percent > 0.0 => {
+                Zoom::clamped(percent / 100.0).ok_or(bad("percent"))?
+            }
+            ZoomChange::To { .. } => return Err(bad("percent")),
+        };
+        let anchor = anchor.map_or_else(|| view.center(), |Position { x, y }| Spot { x, y });
+        if !(anchor.x.is_finite() && anchor.y.is_finite()) {
+            return Err(bad("anchor"));
+        }
+        self.change_view(document, view.zoomed(zoom, anchor), Hold::Free)
+    }
+
+    /// Takes a document's view to a new size; a fitted one stays fitted.
+    fn resize(&mut self, document: DocumentId, size: ViewportSize) -> Result<(), Rejection> {
+        let open = self.find(document)?;
+        let view = match open.hold {
+            Hold::Fit => View::fit_clear_of(open.document.canvas(), size, self.covered),
+            Hold::Free => open.view.resized(size),
+        };
+        let hold = open.hold;
+        self.viewport = size;
+        self.change_view(document, view, hold)
+    }
+
+    /// Takes on what floating bars cover: a fitted view refits clear of
+    /// it, and every view scrolls within what it leaves clear.
+    fn cover(&mut self, document: DocumentId, covered: Covered) -> Result<(), Rejection> {
+        let margins = Margins {
+            top: covered.top,
+            bottom: covered.bottom,
+            left: covered.left,
+            right: covered.right,
+        };
+        let open = self.find(document)?;
+        // a fitted view fits again; any other keeps its canvas in sight
+        let (view, hold) = match open.hold {
+            Hold::Fit => (
+                View::fit_clear_of(open.document.canvas(), open.view.viewport(), margins),
+                Hold::Fit,
+            ),
+            Hold::Free => (open.view.covered(margins), Hold::Free),
+        };
+        self.covered = margins;
+        self.change_view(document, view, hold)
     }
 
     fn find(&self, document: DocumentId) -> Result<&Open, Rejection> {
@@ -520,7 +609,7 @@ impl Application {
 
     fn add(&mut self, file: FileToken, loaded: Loaded) -> DocumentId {
         let id = DocumentId(self.new_id());
-        let view = View::fit(loaded.document.canvas(), self.viewport);
+        let view = View::fit_clear_of(loaded.document.canvas(), self.viewport, self.covered);
         let screen = Screen {
             id: GridId(self.new_id()),
             shape: view.grid(),
@@ -637,11 +726,15 @@ impl Application {
         let open = self
             .find_mut(document)
             .ok_or(Rejection::UnknownDocument { document })?;
-        let zoomed = open.view.zoom() != view.zoom();
+        let (moved, zoomed) = (open.view != view, open.view.zoom() != view.zoom());
         open.view = view;
         open.hold = hold;
+        // a pan moves the scroll bars; only a zoom changes the status
+        if moved {
+            self.publish_views();
+        }
         if zoomed {
-            self.publish_view();
+            self.publish_status();
         }
         self.refresh(document);
         Ok(())
@@ -818,6 +911,7 @@ impl Application {
         self.publish_commands();
         self.publish_preferences();
         self.publish_layout();
+        self.publish_tools();
     }
 
     fn publish_appearance(&self) {
@@ -829,9 +923,35 @@ impl Application {
         let state = self.tokens.state(
             &self.preferences.theme(),
             &self.preferences.accent(),
+            &self.preferences.panels(),
             platform,
         );
         self.board.publish_appearance(state);
+    }
+
+    /// Changes how the dock stands and shows it.
+    fn arrange(
+        &mut self,
+        change: impl FnOnce(&mut Workspace) -> Result<(), Rejection>,
+    ) -> Result<(), Rejection> {
+        change(&mut self.workspace)?;
+        self.publish_layout();
+        Ok(())
+    }
+
+    /// Changes which panels the dock holds, and shows the result: the dock
+    /// and the Window menu's checks.
+    fn change_dock(
+        &mut self,
+        change: impl FnOnce(&mut Workspace) -> Result<(), Rejection>,
+    ) -> Result<(), Rejection> {
+        self.arrange(change)?;
+        self.publish_menu();
+        Ok(())
+    }
+
+    fn publish_tools(&self) {
+        self.board.publish_tools(self.toolbox.state(&self.catalog));
     }
 
     fn publish_layout(&self) {
@@ -881,6 +1001,7 @@ impl Application {
             documents,
             active: self.active,
             title: self.catalog.text(&title),
+            app: self.catalog.text(&Message::AppTitle {}),
             empty: EmptyState {
                 title: self.catalog.text(&Message::EmptyTitle {}),
                 hint: self.catalog.text(&Message::EmptyHint {}),
@@ -891,7 +1012,7 @@ impl Application {
 
     fn publish_menu(&self) {
         self.board
-            .publish_menu(menu::menu(self.active, &self.catalog));
+            .publish_menu(menu::menu(self.active, &self.workspace, &self.catalog));
     }
 
     /// The zoom and size of the document shown and the work in progress, as
@@ -902,6 +1023,7 @@ impl Application {
             .iter()
             .find(|open| Some(open.id) == self.active);
         let zoom = shown.map(|open| ZoomEntry {
+            document: open.id,
             percent: self.catalog.text(&Message::StatusZoom {
                 percent: percent(open.view.zoom().factor()),
             }),
@@ -943,17 +1065,33 @@ impl Application {
         })
     }
 
+    /// Each view's zoom and its place over its canvas, and the status that
+    /// says the zoom.
     fn publish_view(&self) {
+        self.publish_views();
+        self.publish_status();
+    }
+
+    fn publish_views(&self) {
         let views = self
             .documents
             .iter()
-            .map(|open| ViewEntry {
-                document: open.id,
-                zoom: open.view.zoom().factor(),
+            .map(|open| {
+                let [across, down] = open.view.spans().map(|span| ScrollSpan {
+                    start: span.start,
+                    end: span.end,
+                    page: span.page,
+                    position: span.position,
+                });
+                ViewEntry {
+                    document: open.id,
+                    zoom: open.view.zoom().factor(),
+                    across,
+                    down,
+                }
             })
             .collect();
         self.board.publish_view(ViewState { views });
-        self.publish_status();
     }
 
     fn publish_jobs(&self) {

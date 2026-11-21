@@ -1,26 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The status bar: the zoom control and size of the document shown, and a
+//! The status bar, a slim island: the zoom of the document shown, a field
+//! a percentage can be typed into, its menu and the document's size; and a
 //! row per job in progress with its stage, how far it is and a cancel
 //! button.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gio;
-use photolith::{Command, JobId, StatusState, WorkEntry, ZoomEntry};
+use photolith::{Command, DocumentId, JobId, StatusState, WorkEntry, ZoomChange, ZoomEntry};
 
 use crate::bridge;
+use crate::style::class;
 
 pub(crate) struct StatusBar {
     bar: gtk::Box,
-    /// Says the zoom and offers the zoom items through the app's actions,
-    /// which the main menu made.
-    zoom: gtk::MenuButton,
+    /// Says the zoom; a percentage typed there sets it.
+    field: gtk::Entry,
+    /// Offers the zoom items through the app's actions, which the main
+    /// menu made.
+    menu: gtk::MenuButton,
     zoom_model: gio::Menu,
     /// The ids and names the zoom menu was built from.
     zoom_items: RefCell<Vec<(String, String)>>,
+    /// The zoom as last published, with the document it is of.
+    zoom: Rc<RefCell<Option<(DocumentId, String)>>>,
+    /// Set while the field is typed in, so a newer zoom waits.
+    typing: Rc<Cell<bool>>,
     size: gtk::Label,
     work: gtk::Box,
     rows: RefCell<Vec<WorkRow>>,
@@ -41,30 +50,84 @@ struct WorkRow {
 
 impl StatusBar {
     pub(crate) fn new() -> Self {
+        let field = gtk::Entry::builder()
+            .css_classes(["flat"])
+            .width_chars(5)
+            .max_width_chars(5)
+            .input_purpose(gtk::InputPurpose::Number)
+            .build();
         let zoom_model = gio::Menu::new();
-        let zoom = gtk::MenuButton::builder()
+        let menu = gtk::MenuButton::builder()
             .menu_model(&zoom_model)
             .has_frame(false)
             .direction(gtk::ArrowType::Up)
             .build();
         let size = gtk::Label::new(None);
-        let work = gtk::Box::builder()
-            .hexpand(true)
-            .halign(gtk::Align::End)
+        let work = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let bar = gtk::Box::builder()
+            .css_classes(["card", class::FLOATING, class::SLIM])
+            .visible(false)
             .build();
-        let bar = gtk::Box::builder().visible(false).build();
-        bar.append(&zoom);
+        bar.append(&field);
+        bar.append(&menu);
         bar.append(&size);
         bar.append(&work);
-        Self {
+        let this = Self {
             bar,
-            zoom,
+            field,
+            menu,
             zoom_model,
             zoom_items: RefCell::default(),
+            zoom: Rc::default(),
+            typing: Rc::default(),
             size,
             work,
             rows: RefCell::default(),
-        }
+        };
+        this.listen();
+        this
+    }
+
+    /// Sends a percentage typed into the field; shows the zoom again when
+    /// the field is left.
+    fn listen(&self) {
+        let (zoom, typing) = (Rc::clone(&self.zoom), Rc::clone(&self.typing));
+        self.field.connect_activate(move |field| {
+            let Some((document, shown)) = zoom.borrow().clone() else {
+                return;
+            };
+            if let Some(percent) = typed_percent(&field.text()) {
+                // the core's answer replaces what was typed
+                typing.set(false);
+                bridge::send(Command::ViewZoom {
+                    document,
+                    change: ZoomChange::To { percent },
+                    anchor: None,
+                });
+            } else {
+                field.error_bell();
+                field.set_text(&shown);
+                field.select_region(0, -1);
+            }
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let (field, typing) = (self.field.clone(), Rc::clone(&self.typing));
+        focus.connect_enter(move |_| {
+            typing.set(true);
+            field.select_region(0, -1);
+        });
+        let (field, zoom, typing) = (
+            self.field.clone(),
+            Rc::clone(&self.zoom),
+            Rc::clone(&self.typing),
+        );
+        focus.connect_leave(move |_| {
+            typing.set(false);
+            if let Some((_, shown)) = zoom.borrow().as_ref() {
+                field.set_text(shown);
+            }
+        });
+        self.field.add_controller(focus);
     }
 
     pub(crate) fn widget(&self) -> &gtk::Box {
@@ -73,13 +136,12 @@ impl StatusBar {
 
     pub(crate) fn set_spacing(&self, spacing: i32) {
         self.bar.set_spacing(spacing);
-        self.bar.set_margin_start(spacing);
-        self.bar.set_margin_end(spacing);
         self.work.set_spacing(spacing);
     }
 
     pub(crate) fn show(&self, state: &StatusState) {
-        self.zoom.set_visible(state.zoom.is_some());
+        self.field.set_visible(state.zoom.is_some());
+        self.menu.set_visible(state.zoom.is_some());
         if let Some(zoom) = &state.zoom {
             self.show_zoom(zoom);
         }
@@ -107,8 +169,19 @@ impl StatusBar {
     }
 
     fn show_zoom(&self, zoom: &ZoomEntry) {
-        self.zoom.set_label(zoom.percent.as_str());
-        self.zoom.set_tooltip_text(Some(zoom.name.as_str()));
+        let percent = zoom.percent.as_str();
+        self.zoom.replace(Some((zoom.document, percent.to_owned())));
+        if !self.typing.get() {
+            self.field.set_text(percent);
+        }
+        let name = zoom.name.as_str();
+        for control in [
+            self.field.upcast_ref::<gtk::Widget>(),
+            self.menu.upcast_ref(),
+        ] {
+            control.set_tooltip_text(Some(name));
+            control.update_property(&[gtk::accessible::Property::Label(name)]);
+        }
         let items: Vec<(String, String)> = zoom
             .items
             .iter()
@@ -185,6 +258,32 @@ impl WorkRow {
     fn remove_from(&self, work: &gtk::Box) {
         for widget in self.widgets() {
             work.remove(widget);
+        }
+    }
+}
+
+/// The percentage typed into the zoom field: a number, its decimal mark a
+/// point or a comma, a percent sign optional; none for anything else or for
+/// nothing above zero. The core keeps it within the zoom range.
+fn typed_percent(text: &str) -> Option<f64> {
+    let number = text.trim().trim_matches('%').trim().replace(',', ".");
+    number
+        .parse::<f64>()
+        .ok()
+        .filter(|percent| percent.is_finite() && *percent > 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed_percent;
+
+    #[test]
+    fn a_typed_zoom_is_a_plain_percentage() {
+        assert_eq!(typed_percent("150"), Some(150.0));
+        assert_eq!(typed_percent(" 66,5 % "), Some(66.5));
+        assert_eq!(typed_percent("12.5%"), Some(12.5));
+        for wrong in ["", "abc", "-5", "0", "inf", "NaN"] {
+            assert_eq!(typed_percent(wrong), None, "{wrong}");
         }
     }
 }

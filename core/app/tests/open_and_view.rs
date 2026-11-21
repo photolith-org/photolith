@@ -268,6 +268,25 @@ fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
 }
 
 #[test]
+fn a_typed_zoom_is_taken_and_kept_in_range() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let document = scenario.active();
+    let typed = |percent| Command::ViewZoom {
+        document,
+        change: ZoomChange::To { percent },
+        anchor: None,
+    };
+    scenario.send(typed(250.0));
+    scenario.settle();
+    assert!((scenario.zoom() - 2.5).abs() < 1e-9);
+    // past the largest zoom, the largest
+    scenario.send(typed(1_000_000.0));
+    scenario.settle();
+    assert!((scenario.zoom() - 64.0).abs() < 1e-9);
+}
+
+#[test]
 fn fit_and_actual_size_set_the_zoom() {
     let mut scenario = Scenario::new();
     scenario.open("/pictures/small.png");
@@ -431,16 +450,19 @@ fn a_change_of_language_says_the_published_texts_again() {
 #[test]
 fn the_layout_mirrors_when_text_runs_from_right_to_left() {
     let mut scenario = Scenario::new();
-    let side_of_tools = |scenario: &Scenario| {
+    // whether the tools stand at the window's left
+    let tools_at_left = |scenario: &Scenario| {
         let layout = scenario.app.board().layout().state;
-        let tools = layout
-            .regions
-            .iter()
-            .find(|entry| entry.region == photolith_app::Region::Tools);
-        tools.unwrap().side
+        let tools = |columns: &[photolith_app::ColumnEntry]| {
+            columns
+                .iter()
+                .any(|column| matches!(column.holds, photolith_app::Holds::Tools { .. }))
+        };
+        assert_ne!(tools(&layout.left), tools(&layout.right));
+        tools(&layout.left)
     };
     scenario.settle();
-    assert_eq!(side_of_tools(&scenario), photolith_app::Side::Left);
+    assert!(tools_at_left(&scenario));
     scenario.send(Command::EnvironmentChange {
         environment: Environment {
             direction: photolith_app::Direction::RightToLeft,
@@ -448,7 +470,7 @@ fn the_layout_mirrors_when_text_runs_from_right_to_left() {
         },
     });
     scenario.settle();
-    assert_eq!(side_of_tools(&scenario), photolith_app::Side::Right);
+    assert!(!tools_at_left(&scenario));
 }
 
 #[test]
@@ -466,8 +488,9 @@ fn the_app_starts_in_the_dark_palette_whatever_the_system_uses() {
             .map(|token| token.value)
     };
     let gray = |level| Some(photolith_app::TokenValue::Color([level, level, level, 255]));
-    assert_eq!(token(&appearance, "canvas.surround"), gray(128));
-    assert_eq!(token(&appearance, "surface.window"), gray(0x22));
+    // the canvas sits on the palette's view surface
+    assert_eq!(token(&appearance, "surface.view"), gray(0x1d));
+    assert_eq!(token(&appearance, "surface.window"), gray(0x2e));
     assert_eq!(token(&appearance, "accent.background"), None);
 
     // the system turning light changes nothing
@@ -493,7 +516,7 @@ fn the_app_starts_in_the_dark_palette_whatever_the_system_uses() {
     scenario.settle();
     let light = scenario.app.board().appearance().state;
     assert_eq!(light.mode, Some(photolith_app::Mode::Light));
-    assert_eq!(token(&light, "surface.window"), gray(0xfa));
+    assert_eq!(token(&light, "surface.window"), gray(0xeb));
     assert_eq!(token(&light, "accent.background"), gray(0));
 }
 
@@ -813,7 +836,9 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
     // document
     let menu = scenario.app.board().menu().state;
     let fit = zoom.items.iter().find(|item| item.id == "fit").unwrap();
-    assert!(menu.sections.iter().flatten().any(|item| item == fit));
+    let view = menu.bar.iter().find(|menu| menu.id == "view").unwrap();
+    let in_view = photolith_app::MenuNode::Item(fit.clone());
+    assert!(view.sections.iter().flatten().any(|node| *node == in_view));
     assert_eq!(fit.command, Some(Command::ViewFit { document }));
     scenario.send(fit.command.clone().unwrap());
     scenario.settle();
@@ -847,6 +872,44 @@ fn the_status_bar_shows_a_job_until_it_ends() {
 
     scenario.settle();
     assert!(scenario.app.board().status().state.is_empty());
+}
+
+#[test]
+fn a_fitted_view_keeps_clear_of_what_floating_bars_cover() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 700,
+        height: 500,
+    });
+    scenario.settle();
+    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+    // bars over 100 rows at the top and 100 at the foot leave 300 clear
+    scenario.send(Command::ViewCover {
+        document,
+        covered: photolith_app::Covered {
+            top: 100,
+            bottom: 100,
+            left: 0,
+            right: 0,
+        },
+    });
+    scenario.settle();
+    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
+    scenario.send(Command::ViewCover {
+        document,
+        covered: photolith_app::Covered {
+            top: 200,
+            bottom: 150,
+            left: 0,
+            right: 0,
+        },
+    });
+    scenario.settle();
+    // 150 rows clear for 300: half size
+    assert!((scenario.zoom() - 0.5).abs() < 1e-9);
 }
 
 #[test]

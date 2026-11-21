@@ -25,7 +25,9 @@ mod serialized;
 mod services;
 mod settings;
 mod text;
+mod toolbox;
 mod topics;
+mod workspace;
 
 pub use actor::{Refused, Step};
 pub use app::{App, Setup, Stepper};
@@ -33,16 +35,17 @@ pub use appearance::{AppearanceState, Mode, TokenEntry, TokenValue};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{
-    Command, Direction, DocumentId, Environment, FileToken, JobId, Position, Ticket, ZoomChange,
+    Command, Covered, Direction, DocumentId, Environment, FileToken, JobId, Position, Ticket,
+    ZoomChange,
 };
 pub use error::Error;
 pub use input::{InputEvent, Modifiers, Phase, Scroll, ScrollUnit};
 pub use layout::{
-    ColumnEntry, Design, Fold, GroupEntry, LayoutState, Panel, PanelEntry, Region, RegionEntry,
-    Side,
+    Around, ColumnEntry, Design, DockLimits, DockWords, Flanks, Fold, GroupEntry, Holds,
+    LayoutState, Panel, PanelEntry, Region, RegionEntry, Side,
 };
 pub use logging::log_to;
-pub use menu::{Ask, Chord, MenuItem, MenuState};
+pub use menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode, MenuState};
 pub use panics::log_panics;
 pub use photolith_render::{
     Area, Frame, FrameTile, GridId, ScreenTile, ScreenTileCoord, StaleTile,
@@ -51,9 +54,11 @@ pub use preferences::PreferenceValue;
 pub use serialized::{FrameData, Snapshot, StaleData, TileData, TileHandle, TopicState};
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
+pub use toolbox::{SlotEntry, Tool, ToolEntry, ToolsState};
 pub use topics::{
     ChoiceEntry, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState, JobEntry,
     JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState, PreferenceEntry,
-    PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState, StatusState,
-    Topic, ViewEntry, ViewState, WorkEntry, ZoomEntry,
+    PreferenceRange, PreferencesState, Rejection, RejectionEntry, RejectionsState, ScrollSpan,
+    StatusState, Topic, ViewEntry, ViewState, WorkEntry, ZoomEntry,
 };
+pub use workspace::{ColumnId, DockItem, DockPlace, Edge, GroupId, Lanes};
