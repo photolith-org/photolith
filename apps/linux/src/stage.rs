@@ -3,7 +3,7 @@
 
 //! The stage: the documents across the whole window, and over them the
 //! window's chrome. Two materials make the chrome: the background, which
-//! is the bars across the top and foot, the status bar and the gaps; and
+//! is the bars across the top and foot and the gaps; and
 //! the panels on it, opaque: the dock's columns and the documents' tab
 //! row. What is left in the middle is the clear part of the canvas, joined
 //! to the tab row above it as a panel's body is to its head. The surround
@@ -11,11 +11,15 @@
 //! with transparency effects on, four bands under the tint blur the image
 //! there.
 //!
-//! The sides at the window's left and right run between the bars; the
-//! status bar, the sides above and below the documents and the tabs run
+//! The bars run across the whole window: the header, the options bar and
+//! the status bar. The sides at the window's left and right run between
+//! the bars; the sides above and below the documents and the tabs run
 //! between them. One gap parts every piece from its neighbors and from the
-//! window's edges and bars, the stage's alone; an open column's handle
-//! lies in the gap on its documents side. The tabs and the clear part are
+//! window's edges, the stage's alone; beside a bar the stage leaves less,
+//! the bar's own padding making up the rest, so the bar's controls too
+//! stand a gap from the panels. The bars along the window's top and bottom
+//! edges are marked so as to pad a whole gap there. An open column's
+//! handle lies in the gap on its documents side. The tabs and the clear part are
 //! one panel, so no gap parts them. The core gives every side in screen
 //! order, so nothing here mirrors.
 
@@ -25,7 +29,6 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
-use photolith::Side;
 
 use crate::style::class;
 
@@ -45,12 +48,10 @@ pub(crate) struct Pieces {
     pub(crate) documents: gtk::Widget,
     /// The document tabs, the head of the clear part.
     pub(crate) tabs: gtk::Widget,
-    /// The status bar, at the top or foot of what lies between the sides.
-    pub(crate) status: gtk::Widget,
 }
 
 /// The bars across the whole window: at the top from its edge down, at
-/// the foot from the work area down.
+/// the foot from the work area down to its edge.
 #[derive(Default)]
 pub(crate) struct Bars {
     pub(crate) top: Vec<gtk::Widget>,
@@ -88,6 +89,16 @@ impl Docks {
     }
 }
 
+/// How far apart the stage stands its pieces, in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Gaps {
+    /// Between panels, and between a panel and the window's edge.
+    pub(crate) panels: i32,
+    /// Between a bar and the panels, less than between panels by the
+    /// bar's own padding.
+    pub(crate) bars: i32,
+}
+
 /// What the stage draws itself, under the chrome.
 struct Ground {
     /// Over the clear part, tinting everything around it.
@@ -98,7 +109,7 @@ struct Ground {
 }
 
 mod imp {
-    use super::{Bars, Cell, Column, Covers, Docks, Ground, Pieces, Rc, RefCell, Side};
+    use super::{Bars, Cell, Column, Covers, Docks, Gaps, Ground, Pieces, Rc, RefCell};
     use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::glib;
@@ -106,29 +117,14 @@ mod imp {
     /// Told the covers after they change, outside the allocation.
     pub(super) type Listener = Rc<dyn Fn(Covers)>;
 
+    #[derive(Default)]
     pub(crate) struct StageLayout {
         pub(super) pieces: RefCell<Option<(Pieces, Ground)>>,
         pub(super) bars: RefCell<Bars>,
         pub(super) docks: RefCell<Docks>,
-        pub(super) status_side: Cell<Side>,
-        /// Between panels and around them, in pixels.
-        pub(super) gap: Cell<i32>,
+        pub(super) gaps: Cell<Gaps>,
         pub(super) covers: Cell<Covers>,
         pub(super) listener: RefCell<Option<Listener>>,
-    }
-
-    impl Default for StageLayout {
-        fn default() -> Self {
-            Self {
-                pieces: RefCell::default(),
-                bars: RefCell::default(),
-                docks: RefCell::default(),
-                status_side: Cell::new(Side::Bottom),
-                gap: Cell::default(),
-                covers: Cell::default(),
-                listener: RefCell::default(),
-            }
-        }
     }
 
     #[glib::object_subclass]
@@ -157,7 +153,8 @@ mod imp {
                 return;
             };
             let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
-            let gap = self.gap.get();
+            let gaps = self.gaps.get();
+            let gap = gaps.panels;
             place(&pieces.documents, 0, 0, width, height);
             let mut top = 0;
             for bar in shown(&bars.top) {
@@ -174,7 +171,11 @@ mod imp {
             // the sides run between the bars; across, a column takes its
             // least size, which is what it was given or what its content
             // cannot do without
-            let (y, tall) = (top + gap, (foot - top - 2 * gap).max(0));
+            let (start, end) = (
+                top + gaps.beside(&bars.top),
+                foot - gaps.beside(&bars.bottom),
+            );
+            let (y, tall) = (start, (end - start).max(0));
             let mut left = gap;
             for column in columns(&docks.left) {
                 let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
@@ -191,24 +192,10 @@ mod imp {
                 right -= gap;
                 column.place_handle(right, y, gap, tall);
             }
-            // between the sides: the status bar at the top or foot, the
-            // sides above and below the documents, the tabs, the clear part
+            // between the sides: the sides above and below the documents,
+            // the tabs, the clear part
             let wide = (right - left).max(0);
-            let (mut upper, mut lower) = (top + gap, foot - gap);
-            if pieces.status.should_layout() {
-                let high = natural(&pieces.status, gtk::Orientation::Vertical, wide);
-                match self.status_side.get() {
-                    Side::Top => {
-                        place(&pieces.status, left, upper, wide, high);
-                        upper += high + gap;
-                    }
-                    Side::Bottom => {
-                        lower -= high;
-                        place(&pieces.status, left, lower, wide, high);
-                        lower -= gap;
-                    }
-                }
-            }
+            let (mut upper, mut lower) = (start, end);
             for column in columns(&docks.top) {
                 let high = least(&column.widget, gtk::Orientation::Vertical, wide);
                 place(&column.widget, left, upper, wide, high);
@@ -263,17 +250,17 @@ mod imp {
                 return 0;
             };
             let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
-            let gap = self.gap.get();
+            let gaps = self.gaps.get();
+            let gap = gaps.panels;
+            let ends = gaps.beside(&bars.top) + gaps.beside(&bars.bottom);
             let bars = shown(&bars.top).chain(shown(&bars.bottom));
             let sides = columns(&docks.left)
                 .chain(columns(&docks.right))
                 .map(|column| &column.widget);
             // what lies between the sides, a gap after each but the tabs
-            let status = pieces.status.should_layout().then_some(&pieces.status);
             let gapped = columns(&docks.top)
                 .chain(columns(&docks.bottom))
-                .map(|column| &column.widget)
-                .chain(status);
+                .map(|column| &column.widget);
             let tabs = pieces.tabs.should_layout().then_some(&pieces.tabs);
             let least = |piece: &gtk::Widget| least(piece, orientation, -1);
             if orientation == gtk::Orientation::Horizontal {
@@ -286,7 +273,7 @@ mod imp {
                 let sides = sides.map(least).max().unwrap_or(0);
                 let between =
                     gapped.map(|piece| least(piece) + gap).sum::<i32>() + tabs.map_or(0, least);
-                bars + 2 * gap + sides.max(between)
+                bars + ends + sides.max(between)
             }
         }
 
@@ -311,6 +298,18 @@ mod imp {
         columns
             .iter()
             .filter(|column| column.widget.should_layout())
+    }
+
+    impl Gaps {
+        /// The gap between the panels and `bars`, or the window's edge
+        /// when none is shown.
+        fn beside(self, bars: &[gtk::Widget]) -> i32 {
+            if shown(bars).next().is_some() {
+                self.bars
+            } else {
+                self.panels
+            }
+        }
     }
 
     impl Column {
@@ -369,7 +368,6 @@ impl Stage {
         }
         widget.append(&ground.surround);
         widget.append(&pieces.tabs);
-        widget.append(&pieces.status);
         // with the tabs as its head, the clear part rounds only its foot
         let surround = ground.surround.clone();
         let joined = move |tabs: &gtk::Widget| {
@@ -399,10 +397,9 @@ impl Stage {
         self.layout.imp().covers.get()
     }
 
-    /// Parts the panels by `gap` pixels from each other and from the
-    /// window's edges.
-    pub(crate) fn set_gap(&self, gap: i32) {
-        if self.layout.imp().gap.replace(gap) != gap {
+    /// Stands the pieces `gaps` apart.
+    pub(crate) fn set_gaps(&self, gaps: Gaps) {
+        if self.layout.imp().gaps.replace(gaps) != gaps {
             self.layout.layout_changed();
         }
     }
@@ -412,21 +409,22 @@ impl Stage {
         let imp = self.layout.imp();
         let old = imp.bars.take();
         for widget in old.top.iter().chain(&old.bottom) {
+            widget.remove_css_class(class::EDGE_TOP);
+            widget.remove_css_class(class::EDGE_BOTTOM);
             self.take_out(widget);
         }
         for widget in bars.top.iter().chain(&bars.bottom) {
             self.widget.append(widget);
         }
+        // the bars along the window's edges pad a gap there
+        if let Some(bar) = bars.top.first() {
+            bar.add_css_class(class::EDGE_TOP);
+        }
+        if let Some(bar) = bars.bottom.last() {
+            bar.add_css_class(class::EDGE_BOTTOM);
+        }
         imp.bars.replace(bars);
         self.layout.layout_changed();
-    }
-
-    /// Puts the status bar at the top or foot of what lies between the
-    /// sides.
-    pub(crate) fn set_status_side(&self, side: Side) {
-        if self.layout.imp().status_side.replace(side) != side {
-            self.layout.layout_changed();
-        }
     }
 
     /// Stands the dock's columns around the documents.

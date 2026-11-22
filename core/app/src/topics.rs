@@ -430,7 +430,7 @@ pub struct StatusState {
 }
 
 impl StatusState {
-    /// Whether there is nothing to show, so the bar can hide.
+    /// Whether there is nothing to show: no document and no work.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.zoom.is_none() && self.size.is_none() && self.work.is_empty()

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The main window in two layers: the canvas across the whole window, and
-//! over it the chrome. Across the window run the header with the menu bar
-//! and the options bar; at the sides stand the dock's columns, panels on
-//! the window's background; between them, the document tabs head the
-//! canvas's clear part as a panel's head does, and the status bar lies
-//! along the foot. The background is opaque, or translucent over the
+//! over it the chrome. Across the window run the header with the menu bar,
+//! the options bar and, along the foot, the status bar; between them, at
+//! the sides, stand the dock's columns, panels on the window's background;
+//! between those, the document tabs head the canvas's clear part as a
+//! panel's head does. The background is opaque, or translucent over the
 //! blurred image with transparency effects on; the panels stay opaque.
 
 use std::cell::{Cell, RefCell};
@@ -27,7 +27,7 @@ use crate::icon;
 use crate::menu::Menu;
 use crate::options::OptionsBar;
 use crate::preferences::Preferences;
-use crate::stage::{Bars, Covers, Pieces, Stage};
+use crate::stage::{Bars, Covers, Gaps, Pieces, Stage};
 use crate::status::StatusBar;
 use crate::style::{self, class, length};
 use crate::toolstrip::{Spacing, ToolStrip};
@@ -99,7 +99,6 @@ impl Window {
         let stage = Rc::new(Stage::new(Pieces {
             documents: center.clone().upcast(),
             tabs: tab_bar.clone().upcast(),
-            status: status.widget().clone().upcast(),
         }));
         let strip = Rc::new(ToolStrip::new());
         let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip));
@@ -385,7 +384,12 @@ impl Window {
         ) else {
             return;
         };
-        self.stage.set_gap(gap);
+        // a bar's padding stands its controls the rest of a gap from the
+        // panels
+        self.stage.set_gaps(Gaps {
+            panels: gap,
+            bars: gap - padding,
+        });
         self.status.set_spacing(gap);
         let sizes = dock::Sizes {
             column,
@@ -413,26 +417,27 @@ impl Window {
         }
     }
 
-    /// Stands the header and the options bar across the window, and the
-    /// status bar at its side between the dock's sides.
+    /// Stands the header, the options bar and the status bar across the
+    /// window, each at its side, in that order from the top down.
     fn place_bars(&self, options: Side, status: Side) {
         if self.sides.replace(Some((options, status))) == Some((options, status)) {
             return;
         }
-        let header = self.header.widget().clone().upcast::<gtk::Widget>();
-        let options_bar = self.options.widget().clone().upcast::<gtk::Widget>();
-        let bars = match options {
-            Side::Top => Bars {
-                top: vec![header, options_bar],
-                bottom: Vec::new(),
-            },
-            Side::Bottom => Bars {
-                top: vec![header],
-                bottom: vec![options_bar],
-            },
+        let mut bars = Bars {
+            top: vec![self.header.widget().clone().upcast()],
+            bottom: Vec::new(),
         };
+        let placed = [
+            (self.options.widget().clone().upcast(), options),
+            (self.status.widget().clone().upcast(), status),
+        ];
+        for (bar, side) in placed {
+            match side {
+                Side::Top => bars.top.push(bar),
+                Side::Bottom => bars.bottom.push(bar),
+            }
+        }
         self.stage.set_bars(bars);
-        self.stage.set_status_side(status);
     }
 }
 

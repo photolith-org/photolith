@@ -107,8 +107,19 @@ pub(crate) mod class {
     /// strip of them is wide.
     pub(crate) const ROW: &str = "control-row";
     /// A bar across the window, padded as libadwaita's compact bars and as
-    /// high as a row, whatever it holds.
+    /// high as a row, whatever it holds: the header, the options bar and
+    /// the status bar. Its controls line up with the dock's edges.
     pub(crate) const COMPACT_BAR: &str = "compact-bar";
+    /// The bar along the window's top edge: on that side it pads a gap, as
+    /// libadwaita's regular header bar does, so its controls stand a gap
+    /// from the edge as from everything else, their rounded corners
+    /// concentric with the window's.
+    pub(crate) const EDGE_TOP: &str = "edge-top";
+    /// The bar along the window's bottom edge, likewise.
+    pub(crate) const EDGE_BOTTOM: &str = "edge-bottom";
+    /// A column bar's grip: in a square a control's size, so its icon
+    /// stands where a button's would.
+    pub(crate) const GRIP: &str = "grip";
     /// A panel group's tabs: flat toggles, their names in regular weight.
     pub(crate) const TABS: &str = "dock-tabs";
     /// A color swatch, rounded as libadwaita rounds its own.
@@ -189,7 +200,10 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let document_tabs = class::DOCUMENT_TABS;
     let controls = class::ROW;
     let compact = class::COMPACT_BAR;
+    let edge_top = class::EDGE_TOP;
+    let edge_bottom = class::EDGE_BOTTOM;
     let tabs = class::TABS;
+    let grip = class::GRIP;
     let swatch = class::SWATCH;
     let tight = class::TIGHT;
     let zone = class::DROP_ZONE;
@@ -214,8 +228,6 @@ fn rules(tokens: &[TokenEntry]) -> String {
         ),
         _ => ("var(--window-bg-color)".to_owned(), String::new()),
     };
-    // a lone document tab shows as selected too, with libadwaita's own
-    // mixes for a selected tab, which it leaves off a lone one
     format!(
         "
 .{documents} {{ background-color: var(--view-bg-color); border-radius: calc(var(--window-radius) * 2); }}
@@ -226,13 +238,15 @@ fn rules(tokens: &[TokenEntry]) -> String {
 .{controls} {{ padding: {pad}px; }}
 headerbar.{compact} {{ min-height: {row}px; }}
 headerbar.{compact} > windowhandle > box {{ padding-top: {pad}px; padding-bottom: {pad}px; }}
+headerbar.{compact}.{edge_top} > windowhandle > box {{ padding-top: {gap}px; }}
 headerbar menubar {{ box-shadow: none; }}
-.{compact}.toolbar {{ padding: {pad}px {gap}px; min-height: {inside}px; }}
+box.{compact} {{ padding: {pad}px {gap}px; border-spacing: {gap}px; min-height: {inside}px; }}
+box.{compact}.{edge_top} {{ padding-top: {gap}px; }}
+box.{compact}.{edge_bottom} {{ padding-bottom: {gap}px; }}
+.{grip} {{ min-width: {inside}px; min-height: {inside}px; }}
 tabbar.{document_tabs} {{ border-bottom-left-radius: 0; border-bottom-right-radius: 0; }}
 tabbar.{document_tabs} .box {{ padding: 0; }}
 tabbar.{document_tabs} tabbox {{ padding-top: {pad}px; padding-bottom: {pad}px; margin-left: -{pull}px; margin-right: -{pull}px; min-width: {pulled}px; }}
-tabbar tabbox.single-tab tab:selected {{ background-color: color-mix(in srgb, currentColor 10%, transparent); }}
-tabbar tabbox.single-tab tab:selected:hover {{ background-color: color-mix(in srgb, currentColor 13%, transparent); }}
 .{tabs} > button {{ font-weight: normal; padding-left: {gap}px; padding-right: {gap}px; }}
 .{swatch} {{ border-radius: {control}px; }}
 button.{tight} {{ min-height: 0; min-width: 0; padding: 0; -gtk-icon-size: {corner}px; }}

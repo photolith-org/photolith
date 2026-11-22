@@ -21,8 +21,7 @@ use crate::workspace::{
 pub enum Design {
     /// Laid out as the reference desktop editor's default workspace: the
     /// options bar across the top, the tools at one side of the documents
-    /// and the panels at the other, the status bar along the foot between
-    /// them.
+    /// and the panels at the other, the status bar across the foot.
     Desktop,
 }
 
@@ -211,9 +210,8 @@ static PANELS: [(Panel, &str, Message, &str); 29] = [
     ),
 ];
 
-/// The desktop design's bars: the options bar across the whole window
-/// under the header, the status bar along the foot between the dock's
-/// columns at the left and right.
+/// The desktop design's bars, each across the whole window: the options
+/// bar under the header, the status bar along the foot.
 const DESKTOP: [(Region, Side); 2] = [(Region::Options, Side::Top), (Region::Status, Side::Bottom)];
 
 /// Whether a dock column shows its panels or only their icons.
@@ -238,9 +236,8 @@ pub(crate) fn panels() -> impl Iterator<Item = (Panel, &'static str, &'static Me
 pub struct LayoutState {
     /// The design it belongs to.
     pub design: Design,
-    /// The bars: the options bar along an edge of the whole window, the
-    /// status bar along an edge of what lies between the dock's columns at
-    /// the left and right.
+    /// The bars, each along an edge of the whole window: the options bar
+    /// and the status bar.
     pub regions: Vec<RegionEntry>,
     /// The dock's columns at the window's left, from its edge to the
     /// documents.

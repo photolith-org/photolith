@@ -646,8 +646,8 @@ impl Build<'_> {
     }
 
     /// The bar at a column's head, `button` at the window's edge; a `wide`
-    /// column has room for the grip beside it. Dragging the bar moves the
-    /// column.
+    /// column has room for the grip at its other end. Dragging the bar
+    /// moves the column.
     fn bar(&self, id: ColumnId, button: &gtk::Button, flank: Flank, wide: bool) -> gtk::Box {
         let way = across(flank.runs());
         let bar = gtk::Box::builder()
@@ -663,18 +663,25 @@ impl Build<'_> {
             };
             let grip = gtk::Image::builder()
                 .icon_name(icon::named(grip))
-                .css_classes(["dimmed"])
-                .hexpand(way == gtk::Orientation::Horizontal)
-                .vexpand(way == gtk::Orientation::Vertical)
+                .css_classes(["dimmed", class::GRIP])
                 .build();
-            // the button where it stood in a narrow column: at the edge
-            if flank.after_documents() {
-                bar.append(&grip);
-                bar.append(button);
+            // the button where it stands in a narrow column, at the window's
+            // edge, and the grip at the bar's other end
+            let (first, last, toward): (&gtk::Widget, &gtk::Widget, _) = if flank.after_documents()
+            {
+                (grip.upcast_ref(), button.upcast_ref(), gtk::Align::Start)
             } else {
-                bar.append(button);
-                bar.append(&grip);
+                (button.upcast_ref(), grip.upcast_ref(), gtk::Align::End)
+            };
+            if way == gtk::Orientation::Horizontal {
+                grip.set_hexpand(true);
+                grip.set_halign(toward);
+            } else {
+                grip.set_vexpand(true);
+                grip.set_valign(toward);
             }
+            bar.append(first);
+            bar.append(last);
         } else {
             bar.append(button);
         }

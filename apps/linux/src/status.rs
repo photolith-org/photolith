@@ -1,13 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The status bar along the foot between the dock's sides, its controls
-//! lined up with the canvas's edges: at its start the zoom of the document shown, a field a percentage can be typed
-//! into joined with its menu, and the document's size; at its end a row
-//! per job in progress with its stage, how far it is and a cancel button.
-//! Shown while it has anything to show, so always while a document is
-//! open: the canvas keeps its size as jobs come and go, and with nothing
-//! open the canvas reaches down as far as the dock.
+//! The status bar across the window's foot, a compact bar as the options
+//! bar is, its controls lined up with the dock's edges: at its start the
+//! zoom of the document shown, a field a percentage can be typed into
+//! joined with its menu, and the document's size; at its end a row per job
+//! in progress with its stage, how far it is and a cancel button. Always a
+//! row high, empty or not, so nothing above it moves as these come and go.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,6 +16,7 @@ use gtk::gio;
 use photolith::{Command, DocumentId, JobId, StatusState, WorkEntry, ZoomChange, ZoomEntry};
 
 use crate::bridge;
+use crate::style::class;
 
 pub(crate) struct StatusBar {
     bar: gtk::Box,
@@ -76,7 +76,9 @@ impl StatusBar {
             .halign(gtk::Align::End)
             .hexpand(true)
             .build();
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let bar = gtk::Box::builder()
+            .css_classes([class::COMPACT_BAR])
+            .build();
         bar.append(&zoom_control);
         bar.append(&size);
         bar.append(&work);
@@ -143,14 +145,13 @@ impl StatusBar {
         &self.bar
     }
 
-    /// Spaces its parts `gap` pixels apart.
+    /// Spaces the parts of a job's row `gap` pixels apart, as the
+    /// stylesheet spaces the bar's own.
     pub(crate) fn set_spacing(&self, gap: i32) {
-        self.bar.set_spacing(gap);
         self.work.set_spacing(gap);
     }
 
     pub(crate) fn show(&self, state: &StatusState) {
-        self.bar.set_visible(!state.is_empty());
         self.zoom_control.set_visible(state.zoom.is_some());
         if let Some(zoom) = &state.zoom {
             self.show_zoom(zoom);
