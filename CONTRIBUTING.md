@@ -1,6 +1,6 @@
 # Contributing to Photolith
 
-Photolith is in early development. This file says how to set up a machine, how to check a change, and what a contribution has to respect. The coding standards themselves are in [CLAUDE.md](CLAUDE.md); they apply to everyone, with or without a coding agent.
+Photolith is in early development. This file says how to set up a machine, how to check a change, and what a contribution has to respect. The coding standards themselves are in [AGENTS.md](AGENTS.md); they apply to everyone, with or without a coding agent.
 
 ## Security problems
 
@@ -19,7 +19,7 @@ Report a security problem in private, as [SECURITY.md](SECURITY.md) describes, n
 
    Release builds use the GNOME 51 Flatpak runtime, which has GTK 4.24 and libadwaita 1.10.
 3. Install [REUSE](https://reuse.software/) at the version `cargo xtask setup` names, for example with `pipx`.
-4. Run `cargo xtask setup`. It checks the toolchain, the targets, the system libraries and the tools, installs the cargo-based tools at their pinned versions, and prints the exact command for anything it cannot install itself.
+4. Run `cargo xtask setup`. It checks the toolchain, the targets, the system libraries and the tools, installs the cargo-based tools at their pinned versions, and prints the exact command for anything it cannot install itself. It also turns on the git hooks in `.githooks/`, which check every commit and push, and runs your own `.agents/local/setup.sh` when you keep one (`AGENTS.md`, "Local notes").
 
 ## Check a change
 

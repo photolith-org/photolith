@@ -12,6 +12,7 @@
 mod check;
 mod command;
 mod golden;
+mod hook;
 mod icons;
 mod layering;
 mod names;
@@ -24,7 +25,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 8] = [
+const COMMANDS: [(&str, &str); 9] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -42,6 +43,7 @@ const COMMANDS: [(&str, &str); 8] = [
         "show, store or discard the pictures that tests left to look at",
     ),
     ("icons", "make each platform's icons from design/icons"),
+    ("hook", "the checks behind a git hook in .githooks"),
 ];
 
 /// Options of `check`, with the line shown by `cargo xtask help`.
@@ -100,6 +102,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "layering" => without_options(command, options).and_then(|()| layering::check()),
         "golden" => golden::run(&golden::action(options)?),
         "icons" => without_options(command, options).and_then(|()| icons::run()),
+        "hook" => hook::run(options),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))
         }

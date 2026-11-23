@@ -1,7 +1,5 @@
-# Local agent notes and settings
-/.agent/
-CLAUDE.local.md
-.claude/settings.local.json
+# Each contributor's own agent notes (AGENTS.md, "Local notes")
+/.agents/local/
 
 # Rust
 target/

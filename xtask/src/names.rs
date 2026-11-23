@@ -16,7 +16,7 @@ const BANNED: &str = "PHOTOLITH_BANNED_TERMS";
 /// approved to appear verbatim. Optional.
 const ALLOWED: &str = "PHOTOLITH_ALLOWED_IDENTIFIERS";
 
-struct Rules {
+pub(crate) struct Rules {
     /// Lowercase.
     banned: Vec<String>,
     allowed: Vec<String>,
@@ -45,7 +45,7 @@ impl Rules {
 
     /// Whether `text` contains a banned name, in any letter case, outside the
     /// approved identifiers.
-    fn names_a_product(&self, text: &str) -> bool {
+    pub(crate) fn names_a_product(&self, text: &str) -> bool {
         let mut rest = text.to_owned();
         for identifier in &self.allowed {
             rest = rest.replace(identifier, "");
@@ -79,12 +79,7 @@ pub(crate) fn check() -> Result<()> {
         match std::fs::read(root.join(path)) {
             Ok(bytes) => {
                 files += 1;
-                let text = String::from_utf8_lossy(&bytes);
-                for (index, line) in text.lines().enumerate() {
-                    if rules.names_a_product(line) {
-                        places.push(format!("{path}:{}", index + 1));
-                    }
-                }
+                places.extend(places_in(&rules, path, &String::from_utf8_lossy(&bytes)));
             }
             // Still in git's index but deleted from the working tree.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -93,9 +88,26 @@ pub(crate) fn check() -> Result<()> {
     }
     if places.is_empty() {
         println!("    {files} files, none names a banned product");
+    }
+    report(&places)
+}
+
+/// The lines of `text` that name a product, as `label:line`.
+pub(crate) fn places_in(rules: &Rules, label: &str, text: &str) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| rules.names_a_product(line))
+        .map(|(index, _)| format!("{label}:{}", index + 1))
+        .collect()
+}
+
+/// Passes when `places` is empty; otherwise lists them, never the name, and
+/// fails.
+pub(crate) fn report(places: &[String]) -> Result<()> {
+    if places.is_empty() {
         return Ok(());
     }
-    for place in &places {
+    for place in places {
         println!("    {place}");
     }
     Err(Failure(format!(
@@ -104,13 +116,20 @@ pub(crate) fn check() -> Result<()> {
     )))
 }
 
-fn rules_from_environment() -> Result<Rules> {
+/// The rules from the environment, or `None` where the list is not set: a
+/// hook then leaves the check to CI rather than stopping a contributor who
+/// has no list.
+pub(crate) fn rules_if_set() -> Option<Rules> {
     let value = |variable: &str| {
         std::env::var_os(variable)
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_default()
     };
-    Rules::new(&value(BANNED), &value(ALLOWED)).ok_or_else(|| {
+    Rules::new(&value(BANNED), &value(ALLOWED))
+}
+
+fn rules_from_environment() -> Result<Rules> {
+    rules_if_set().ok_or_else(|| {
         Failure(format!(
             "{BANNED} is not set, so the check cannot run. The list is not public: \
              maintainers set it on their machines and CI reads it from a secret. \

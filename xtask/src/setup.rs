@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Checks that this machine can build and check the project, installs the
-//! pinned cargo tools, and names the exact command for anything else.
+//! pinned cargo tools, turns on the project's git hooks, runs the
+//! contributor's own setup when there is one, and names the exact command
+//! for anything else.
 
 use std::path::Path;
 
 use crate::command::{self, Failure, Result};
-use crate::workspace::{PORTABILITY_TARGETS, TOOLCHAIN_FILE};
+use crate::workspace::{self, PORTABILITY_TARGETS, TOOLCHAIN_FILE};
 
 /// How a tool reaches a machine.
 enum Source {
@@ -119,6 +121,8 @@ pub(crate) fn run() -> Result<()> {
 
     println!("tools");
     report(git_found());
+    report(hooks_enabled());
+    report(local_setup());
     for tool in &TOOLS {
         report(tool_ready(tool));
     }
@@ -209,6 +213,33 @@ fn git_found() -> Finding {
     match command::output("git", &["--version"]) {
         Ok(version) => Ok(version.trim().to_owned()),
         Err(_) => Err("git not found; install it with the system package manager".to_owned()),
+    }
+}
+
+/// Points git at the hooks in `.githooks`. Every worktree of the clone
+/// shares the setting, so every commit and push runs their checks, whoever
+/// makes it.
+fn hooks_enabled() -> Finding {
+    match command::output("git", &["config", "core.hooksPath", ".githooks"]) {
+        Ok(_) => Ok("git hooks from .githooks".to_owned()),
+        Err(failure) => Err(format!("cannot turn on the git hooks: {failure}")),
+    }
+}
+
+/// Runs the contributor's own setup, `.agents/local/setup.sh`, when there is
+/// one (`AGENTS.md`, "Local notes"): it writes the settings their agents need
+/// in this checkout.
+fn local_setup() -> Finding {
+    let script = workspace::root()
+        .map_err(|failure| failure.0)?
+        .join(".agents/local/setup.sh");
+    if !script.is_file() {
+        return Ok("no local setup in .agents/local".to_owned());
+    }
+    let shown = script.display().to_string();
+    match command::run("bash", &[&shown]) {
+        Ok(()) => Ok(format!("local setup from {shown}")),
+        Err(failure) => Err(format!("the local setup failed: {failure}")),
     }
 }
 

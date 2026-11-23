@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Project settings for one agent, loaded once the folder is trusted. The
+# project's MCP servers are declared for every agent alike: here, in .mcp.json
+# and in .agents/mcp_config.json.
+
+# Current documentation of libraries, for any version; for the version this
+# project pins, `cargo doc` stays the authority. No key: the free limits
+# suffice, and a contributor who wants more adds one in their own settings.
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"

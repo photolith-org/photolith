@@ -2,6 +2,17 @@
 
 Native, offline image editor. PSD is the document format. Application ID `org.photolith.editor`. License GPL-3.0-or-later.
 
+## Start of a session
+
+1. If `git config core.hooksPath` is not `.githooks`, this checkout is not set up yet: run `cargo xtask setup` first.
+2. If `.agents/local/AGENTS.md` exists, read it before anything else (see "Local notes").
+3. See where the project stands: `git status`, the branch and its last commits, the latest CI runs, open issues and pull requests, and the changelog's Unreleased section.
+4. Before a task, look in `.agents/skills/` for a skill that fits; each `SKILL.md` says when to use it.
+
+## Local notes
+
+Each contributor may keep personal agent notes in `.agents/local/`: memory, task tracking, rules of their own. Git ignores the folder. Those notes add to this file and never relax it. When `.agents/local/setup.sh` exists, `cargo xtask setup` runs it, and so does every new worktree: it writes that contributor's agent settings into the checkout. In a linked worktree the notes are in the main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`.
+
 ## Product ground rules
 
 - **Industry-standard workflow.** Tools, panels, shortcuts and behavior follow what professional image editors have made standard, so existing habits carry over. The implementation is our own.
@@ -30,7 +41,7 @@ Native, offline image editor. PSD is the document format. Application ID `org.ph
 
 | Command | Does |
 |---|---|
-| `cargo xtask setup` | Checks the machine and installs the pinned cargo tools. Run it once after cloning |
+| `cargo xtask setup` | Checks the machine, installs the pinned cargo tools and turns on the git hooks. Run it once after cloning |
 | `cargo xtask check` | The project check: everything CI runs, in order, stopping at the first failure |
 | `cargo xtask check --fast` | The check without the full build, the license audit and the portability check, for the inner loop |
 | `cargo xtask test` | The tests alone |
@@ -50,10 +61,27 @@ Before calling a change finished:
 4. No user-visible literal text, no hard-coded appearance values, nothing left for later without an issue.
 5. Say what was verified and what was not.
 
+## Git hooks
+
+`cargo xtask setup` turns on the hooks in `.githooks/`. They run for everyone who commits or pushes, by hand or through an agent, in every worktree:
+
+- before a commit: formatting, and the names check on what is staged;
+- on the message: a subject under 70 characters, a blank line after it, no trailer but a sign-off, the names check;
+- before a push: `cargo xtask check --fast`;
+- when a new worktree is made: the contributor's local setup, if any (see "Local notes").
+
+Fix what they report rather than getting round them. What may reach the server's branches is decided by the repository's rules on the server.
+
+## Agent tools
+
+- The project's MCP servers are declared for each agent in its own project settings: `.mcp.json`, `.agents/mcp_config.json`, and the settings folder of the agent that reads neither. A server added for one is added for all. Today there is one: Context7, current library documentation. For the version this project pins, `cargo doc` stays the authority. No key is committed; if you need higher limits, add your own key in your local settings.
+- The Rust language server comes with the toolchain; an agent that can use one has it turned on in its project settings.
+- Personal tools stay in your own local settings.
+
 ## Contributing changes
 
 - Follow [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow): an issue describes the work; one short-lived branch per issue; a pull request that is small, single-purpose, linked to its issue, and says what changed, why and how it was tested; checks green before merging. The default branch is never force-pushed. Update the changelog when users will notice the change.
-- Commit messages: imperative subject under 70 characters; a short body saying why when it is not obvious; plain wording; no trailers other than a sign-off.
+- Commit messages: imperative subject under 70 characters; a short body saying why when it is not obvious; plain wording; no trailers other than a sign-off (the commit hook checks the form).
 
 ## Hard rules
 
@@ -102,6 +130,8 @@ Function design:
 Comments and prose:
 
 - Comment the reason, never the action. No history in comments: nothing about what changed, what was asked for, or what the old version did.
+- Write as the code's author, not as an assistant answering a request: no "as requested", "per the user", "(updated)", "(new)", "now does", "improved" in code, comments, docs or commit messages. Git keeps the history.
+- No filler words ("robust", "seamless", "comprehensive", "leverage"), and no sentence that restates what the code plainly does.
 - Keep comments short and plain; a fragment is fine. Spelling follows the locale in `typos.toml`.
 - Public items get one or two sentences stating the contract: units, coordinate space, alpha convention, errors.
 - No banners, no emoji, no commented-out code, no `TODO` without an issue reference.

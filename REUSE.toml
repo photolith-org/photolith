@@ -1,8 +1,8 @@
 version = 1
 
 # Files that cannot carry a comment header of their own: prose, the lockfile
-# cargo writes, small configuration files, and the pictures tests compare
-# against. Source files state their
+# cargo writes, small configuration files (the agents' JSON settings among
+# them), and the pictures tests compare against. Source files state their
 # license in an SPDX header instead.
 [[annotations]]
 path = [
@@ -12,6 +12,9 @@ path = [
   ".gitignore",
   "Cargo.lock",
   "**/tests/golden/*.png",
+  ".mcp.json",
+  ".agents/mcp_config.json",
+  ".claude/settings.json",
 ]
 SPDX-FileCopyrightText = "2026 Photolith contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
