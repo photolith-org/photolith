@@ -86,8 +86,8 @@ pub enum Tool {
     Zoom,
 }
 
-/// Whether a tool may be chosen. A gated one waits on a decision about
-/// patents (`BEHAVIOR.md`, tools) and shows unavailable in its place.
+/// Whether a tool may be chosen. A gated one shows in its place,
+/// unavailable.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gate {
     Open,
