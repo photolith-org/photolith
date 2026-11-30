@@ -1,0 +1,5 @@
+<!-- SPDX-FileCopyrightText: 2026 Lucide Icons and Contributors -->
+<!-- SPDX-FileCopyrightText: 2013-present Cole Bemis -->
+<!-- SPDX-License-Identifier: ISC AND MIT -->
+<!-- made by `cargo xtask icons` from design/icons/check.svg -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path d="M3.034 12.26L3 12L3.034 11.74L3.131 11.505L3.293 11.293L3.505 11.131L3.74 11.034L4 11L4.26 11.034L4.495 11.131L4.707 11.293L9 15.586L19.293 5.293L19.505 5.131L19.74 5.034L20 5L20.26 5.034L20.495 5.131L20.707 5.293L20.869 5.505L20.966 5.74L21 6L20.966 6.26L20.869 6.495L20.707 6.707L9.707 17.707L9.495 17.869L9.26 17.966L9 18L8.74 17.966L8.505 17.869L8.293 17.707L3.293 12.707L3.131 12.495Z"/></svg>

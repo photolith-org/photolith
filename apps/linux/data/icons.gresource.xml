@@ -13,6 +13,7 @@
     <file compressed="true">photolith-brush-symbolic.svg</file>
     <file compressed="true">photolith-brush-cleaning-symbolic.svg</file>
     <file compressed="true">photolith-chart-column-symbolic.svg</file>
+    <file compressed="true">photolith-check-symbolic.svg</file>
     <file compressed="true">photolith-chevron-down-symbolic.svg</file>
     <file compressed="true">photolith-chevrons-down-symbolic.svg</file>
     <file compressed="true">photolith-chevrons-left-symbolic.svg</file>
@@ -61,7 +62,9 @@
     <file compressed="true">photolith-magnet-symbolic.svg</file>
     <file compressed="true">photolith-marquee-column-symbolic.svg</file>
     <file compressed="true">photolith-marquee-row-symbolic.svg</file>
+    <file compressed="true">photolith-memory-stick-symbolic.svg</file>
     <file compressed="true">photolith-menu-symbolic.svg</file>
+    <file compressed="true">photolith-monitor-symbolic.svg</file>
     <file compressed="true">photolith-mouse-pointer-symbolic.svg</file>
     <file compressed="true">photolith-mouse-pointer-2-symbolic.svg</file>
     <file compressed="true">photolith-move-symbolic.svg</file>
