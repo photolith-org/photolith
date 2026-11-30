@@ -801,6 +801,44 @@ mod input {
     }
 
     #[test]
+    fn input_that_moves_nothing_leaves_the_view_fitted() {
+        let spot = at(33.3, 47.7);
+        let press = |phase| InputEvent::Drag { phase, at: spot };
+        let part_of_a_notch = InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Wheel,
+            dx: 0.0,
+            dy: -0.25,
+            at: spot,
+            modifiers: Modifiers::default(),
+        });
+        let still_pinch = |phase| InputEvent::Pinch {
+            phase,
+            scale: 1.0,
+            center: spot,
+        };
+        for events in [
+            vec![press(Phase::Begin), press(Phase::End)],
+            vec![part_of_a_notch],
+            vec![still_pinch(Phase::Begin), still_pinch(Phase::End)],
+        ] {
+            let mut scenario = Scenario::new();
+            scenario.open("/pictures/wide.png");
+            let document = scenario.active();
+            let resize = |width, height| Command::ViewResize {
+                document,
+                width,
+                height,
+            };
+            scenario.send(resize(611, 433));
+            scenario.settle();
+            scenario.app.input(document, events.clone()).unwrap();
+            scenario.send(resize(350, 150));
+            scenario.settle();
+            assert!((scenario.zoom() - 0.5).abs() < 1e-9, "{events:?}");
+        }
+    }
+
+    #[test]
     fn input_with_a_bad_number_is_left_out() {
         let (mut scenario, document) = actual_size();
         let before = scenario.app.board().view().version;

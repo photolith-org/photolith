@@ -336,7 +336,7 @@ impl Application {
                     return Err(bad("right, down"));
                 }
                 let view = self.find(document)?.view;
-                self.change_view(document, view.panned(right, down), Hold::Free)
+                self.move_view(document, view.panned(right, down))
             }
             Command::ViewScroll {
                 document,
@@ -347,7 +347,7 @@ impl Application {
                     return Err(bad("across, down"));
                 }
                 let view = self.find(document)?.view;
-                self.change_view(document, view.scrolled_to(across, down), Hold::Free)
+                self.move_view(document, view.scrolled_to(across, down))
             }
             Command::ViewFit { document } => {
                 let open = self.find(document)?;
@@ -712,9 +712,21 @@ impl Application {
                 }
             };
         }
-        if let Err(rejection) = self.change_view(document, view, Hold::Free) {
+        if let Err(rejection) = self.move_view(document, view) {
             log::error!("input lost its view: {rejection}");
         }
+    }
+
+    /// Takes a document's view to where a pan, a scroll or input left it.
+    /// One that did not move, as after a click, stays fitted if it was.
+    fn move_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejection> {
+        let open = self.find(document)?;
+        let hold = if open.view == view {
+            open.hold
+        } else {
+            Hold::Free
+        };
+        self.change_view(document, view, hold)
     }
 
     fn change_view(
