@@ -26,6 +26,9 @@ const IMAGE: &str = "localhost/photolith-ui-shot";
 /// workspace root.
 const FOLDER: &str = "target/ui-shot";
 
+/// The app's name in the container.
+const APP: &str = "photolith-gtk";
+
 /// The screenshot's name.
 const PICTURE: &str = "screenshot.png";
 
@@ -48,6 +51,8 @@ const LIMITS: [&str; 10] = [
 /// The screenshot asked for.
 #[derive(Debug, PartialEq)]
 struct Shot {
+    /// The app to show; without one, it is built first.
+    app: Option<PathBuf>,
     /// Display pixels for each pixel of the app's own measure.
     scale: f64,
     /// The file to open.
@@ -59,6 +64,7 @@ struct Shot {
 impl Shot {
     fn from_options(options: &[String]) -> Result<Self> {
         let mut shot = Self {
+            app: None,
             scale: 1.0,
             open: None,
             passed: Vec::new(),
@@ -75,6 +81,7 @@ impl Shot {
                         .filter(|scale: &f64| scale.is_finite() && *scale > 0.0)
                         .ok_or_else(|| Failure(format!("`{value}` is not a display scale")))?;
                 }
+                "--app" => shot.app = Some(PathBuf::from(value)),
                 "--open" => shot.open = Some(PathBuf::from(value)),
                 "--size" | "--arrange" => shot.passed.extend([option.clone(), value.clone()]),
                 unknown => {
@@ -130,19 +137,17 @@ pub(crate) fn take(options: &[String]) -> Result<PathBuf> {
     let shot = Shot::from_options(options)?;
     let opened = shot.opened()?;
     require_podman()?;
-    let build = ["build", "--locked", "--package", "photolith-gtk"];
-    command::run(
-        command::cargo(),
-        &[&build[..], &["--features", "devtools"]].concat(),
-    )?;
-
     let root = workspace::root()?;
+    let app = match &shot.app {
+        Some(app) => app.clone(),
+        None => build(&root)?,
+    };
     let folder = root.join(FOLDER);
     let (inside, out) = (folder.join("in"), folder.join("out"));
     for fresh in [&inside, &out] {
         clear(fresh).map_err(|error| cannot("make", fresh, &error))?;
     }
-    copy(&root.join("target/debug/photolith-gtk"), &inside)?;
+    fs::copy(&app, inside.join(APP)).map_err(|error| cannot("copy", &app, &error))?;
     copy(&root.join(SCRIPT), &inside)?;
     if let (Some(open), Some(_)) = (&shot.open, opened) {
         let folder = inside.join("open");
@@ -166,6 +171,14 @@ pub(crate) fn take(options: &[String]) -> Result<PathBuf> {
         return Err(Failure("the app ended without a screenshot".to_owned()));
     }
     Ok(picture)
+}
+
+/// Builds the app with its screenshot option, and gives its path.
+fn build(root: &Path) -> Result<PathBuf> {
+    let package = ["build", "--locked", "--package", "photolith-gtk"];
+    let features = ["--features", "devtools"];
+    command::run(command::cargo(), &[&package[..], &features].concat())?;
+    Ok(root.join("target/debug/photolith-gtk"))
 }
 
 /// Fails unless Podman is here and runs without administrator rights.
@@ -221,6 +234,8 @@ mod tests {
         let taken = shot(&[
             "--size",
             "800x600",
+            "--app",
+            "c/app",
             "--scale",
             "1.25",
             "--open",
@@ -232,6 +247,7 @@ mod tests {
         assert_eq!(
             taken,
             Shot {
+                app: Some(PathBuf::from("c/app")),
                 scale: 1.25,
                 open: Some(PathBuf::from("a/b.png")),
                 passed: ["--size", "800x600", "--arrange", "zoom-in"]

@@ -90,7 +90,8 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
 ];
 
 /// Options of `ui-shot`, with the line shown by `cargo xtask help`.
-const UI_SHOT_OPTIONS: [(&str, &str); 4] = [
+const UI_SHOT_OPTIONS: [(&str, &str); 5] = [
+    ("--app <file>", "the app, when it is built already"),
     ("--scale <scale>", "the display's scale: 1, 1.25, 1.5 or 2"),
     ("--open <file>", "a file to open"),
     ("--size <WxH>", "the window's size"),
@@ -139,7 +140,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "sample" => sample::run(options),
         "bench" => without_options(command, options).and_then(|()| bench::run()),
         "ui-shot" => ui_shot::run(options),
-        "exact-pixels" => without_options(command, options).and_then(|()| exact_pixels::run()),
+        "exact-pixels" => exact_pixels::run(options),
         "hook" => hook::run(options),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))
@@ -184,6 +185,7 @@ fn print_help() {
             "check" => &CHECK_OPTIONS,
             "golden" => &GOLDEN_OPTIONS,
             "ui-shot" => &UI_SHOT_OPTIONS,
+            "exact-pixels" => &UI_SHOT_OPTIONS[..1],
             _ => &[],
         };
         for (option, meaning) in options {
