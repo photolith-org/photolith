@@ -28,7 +28,7 @@ use crate::command::{
 use crate::error::Error;
 use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
 use crate::layout;
-use crate::menu;
+use crate::menu::{self, Chord};
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
 use crate::preferences::{PreferenceValue, Preferences, Refusal};
@@ -59,6 +59,8 @@ pub(crate) enum Input {
         document: DocumentId,
         events: Vec<InputEvent>,
     },
+    /// A key was pressed.
+    Key(Chord),
     /// An open job reached a stage or advanced within it.
     JobAdvanced {
         job: JobId,
@@ -306,6 +308,15 @@ impl Application {
                 mailbox.deliver(Input::NotSaved { detail });
             }
         });
+    }
+
+    /// Does what `pressed` is for, as the command a click would send.
+    fn key(&mut self, pressed: &Chord) {
+        if let Some(tool) = self.toolbox.chosen_by(pressed)
+            && let Err(rejection) = self.command(Command::ToolSelect { tool })
+        {
+            log::error!("a key chose a tool that cannot be used: {rejection:?}");
+        }
     }
 
     fn not_saved(&mut self, detail: String) {
@@ -1255,6 +1266,7 @@ impl Machine for Application {
                 }
             }
             Input::View { document, events } => self.input(document, &events),
+            Input::Key(pressed) => self.key(&pressed),
             Input::JobAdvanced {
                 job,
                 stage,
@@ -1277,6 +1289,7 @@ impl Machine for Application {
         match input {
             Input::Command { command, .. } => command.id(),
             Input::View { .. } => "view input",
+            Input::Key(_) => "key",
             Input::JobAdvanced { .. } => "job advanced",
             Input::Opened { .. } => "opened",
             Input::TileMade { .. } => "tile made",

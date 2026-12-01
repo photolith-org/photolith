@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use photolith::{App, Change, Command, FileToken, Setup, Signal, SystemClock};
+use photolith::{App, Change, Chord, Command, FileToken, Setup, Signal, SystemClock};
 
 use crate::services::{self, GioFiles, LogFile, XdgStore};
 use crate::window::Window;
@@ -137,6 +137,14 @@ pub(crate) fn input(document: photolith::DocumentId, events: Vec<photolith::Inpu
     let Some(bridge) = current() else { return };
     if let Err(refused) = bridge.core.input(document, events) {
         log::warn!("input was refused: {refused:?}");
+    }
+}
+
+/// Sends a key press to the core.
+pub(crate) fn key(pressed: Chord) {
+    let Some(bridge) = current() else { return };
+    if let Err(refused) = bridge.core.key(pressed) {
+        log::warn!("a key was refused: {refused:?}");
     }
 }
 

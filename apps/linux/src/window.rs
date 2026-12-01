@@ -13,9 +13,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use gtk::{gdk, gio};
+use gtk::{gdk, gio, glib};
 use photolith::{
-    Board, Change, Command, DocumentId, DocumentsState, LayoutState, NoticeId, NoticesState,
+    Board, Change, Chord, Command, DocumentId, DocumentsState, LayoutState, NoticeId, NoticesState,
     Region, Side, TokenEntry, Topic, ViewState,
 };
 
@@ -170,6 +170,7 @@ impl Window {
         });
         self.shell.add_action(&show);
         self.shell.add_controller(dropped_files());
+        self.shell.add_controller(keys(&self.shell));
         let this = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |tabs| {
             let (Some(this), Some(page)) = (this.upgrade(), tabs.selected_page()) else {
@@ -468,6 +469,41 @@ fn cover(page: &adw::TabPage, covers: Covers) {
         horizontal.set_margin_end(covers.right);
         horizontal.set_margin_bottom(covers.bottom);
     }
+}
+
+/// Hands the core the keys that nothing in `window` takes, unless the
+/// focus is where they are typed or chosen from: a text field, a popover or
+/// a dialog.
+fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
+    let keys = gtk::EventControllerKey::new();
+    let window = window.downgrade();
+    keys.connect_key_pressed(move |_, key, _, held| {
+        let Some(window) = window.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let taken = RootExt::focus(&window).is_some_and(|focus| {
+            focus.is::<gtk::Editable>()
+                || focus.native().as_ref() != Some(window.upcast_ref())
+                || focus.ancestor(adw::Dialog::static_type()).is_some()
+        });
+        // the desktop's own shortcuts
+        let system = gdk::ModifierType::SUPER_MASK
+            | gdk::ModifierType::HYPER_MASK
+            | gdk::ModifierType::META_MASK;
+        if !taken
+            && !held.intersects(system)
+            && let Some(name) = key.name()
+        {
+            bridge::key(Chord {
+                primary: held.contains(gdk::ModifierType::CONTROL_MASK),
+                shift: held.contains(gdk::ModifierType::SHIFT_MASK),
+                alt: held.contains(gdk::ModifierType::ALT_MASK),
+                key: name.into(),
+            });
+        }
+        glib::Propagation::Proceed
+    });
+    keys
 }
 
 /// Opens the files dropped on the window.

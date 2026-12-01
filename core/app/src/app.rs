@@ -14,6 +14,7 @@ use crate::board::{Board, Signal};
 
 use crate::command::{Command, DocumentId, Environment, Ticket};
 use crate::input::InputEvent;
+use crate::menu::Chord;
 use crate::pool::Pool;
 use crate::services::{Clock, Files, Store};
 
@@ -126,6 +127,16 @@ impl App {
     /// Refused when the core is behind by many inputs or has stopped.
     pub fn input(&self, document: DocumentId, events: Vec<InputEvent>) -> Result<(), Refused> {
         self.mailbox.offer(Input::View { document, events })
+    }
+
+    /// Hands a key press to the core, which decides what it means. Not for
+    /// keys typed into a text field, a menu or a dialog. Never blocks.
+    ///
+    /// # Errors
+    ///
+    /// Refused when the core is behind by many inputs or has stopped.
+    pub fn key(&self, pressed: Chord) -> Result<(), Refused> {
+        self.mailbox.offer(Input::Key(pressed))
     }
 
     /// The published state.

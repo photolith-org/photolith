@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
+use crate::menu::Chord;
 use crate::text::{Message, Text};
 use crate::topics::Rejection;
 
@@ -95,7 +96,8 @@ enum Gate {
 }
 
 /// One slot's tools: its key, and each tool with its name, icon and gate.
-/// The key chooses the slot; with Shift it cycles the slot's tools.
+/// The key chooses the slot; with Shift it cycles the slot's tools that
+/// can be chosen.
 type Slot = (
     Option<&'static str>,
     &'static [(Tool, Message, &'static str, Gate)],
@@ -633,6 +635,30 @@ impl Toolbox {
         Ok(())
     }
 
+    /// The tool that `pressed` puts in use instead of the current one: the
+    /// one its slot shows or, with Shift while that is in use, the slot's
+    /// next one that can be chosen. `None` when it changes nothing.
+    pub(crate) fn chosen_by(&self, pressed: &Chord) -> Option<Tool> {
+        if pressed.primary || pressed.alt {
+            return None;
+        }
+        let key = pressed.key.to_lowercase();
+        let (slot, (_, tools)) = SLOTS
+            .iter()
+            .enumerate()
+            .find(|(_, (known, _))| *known == Some(key.as_str()))?;
+        let open: Vec<Tool> = tools
+            .iter()
+            .filter(|(.., gate)| *gate == Gate::Open)
+            .map(|(tool, ..)| *tool)
+            .collect();
+        let front = self.fronts.get(slot)?;
+        let at = open.iter().position(|tool| tool == front)?;
+        let step = usize::from(pressed.shift && *front == self.active);
+        let tool = *open.get((at + step) % open.len())?;
+        (tool != self.active).then_some(tool)
+    }
+
     /// The strip in the words of `catalog`.
     pub(crate) fn state(&self, catalog: &Catalog) -> ToolsState {
         let slots = SLOTS
@@ -720,9 +746,88 @@ fn foot(catalog: &Catalog) -> Foot {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{SLOTS, Tool, Toolbox};
+    use super::{Gate, SLOTS, Tool, Toolbox};
     use crate::catalog::Catalog;
+    use crate::menu::Chord;
     use crate::topics::Rejection;
+
+    fn pressed(key: &str, shift: bool) -> Chord {
+        Chord {
+            primary: false,
+            shift,
+            alt: false,
+            key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_key_chooses_its_slot_and_shift_goes_round_what_can_be_chosen() {
+        for (key, tools) in &SLOTS {
+            let Some(key) = key else {
+                continue;
+            };
+            let open: Vec<Tool> = tools
+                .iter()
+                .filter(|(.., gate)| *gate == Gate::Open)
+                .map(|(tool, ..)| *tool)
+                .collect();
+            let mut toolbox = Toolbox::default();
+            if let Some(tool) = toolbox.chosen_by(&pressed(key, false)) {
+                toolbox.select(tool).unwrap();
+            }
+            if open.is_empty() {
+                assert_eq!(toolbox.active, Tool::Move, "{key}");
+                continue;
+            }
+            let mut seen = vec![toolbox.active];
+            for _ in 1..open.len() {
+                let tool = toolbox.chosen_by(&pressed(key, true)).unwrap();
+                toolbox.select(tool).unwrap();
+                seen.push(tool);
+            }
+            assert_eq!(seen, open, "{key}");
+            // and round again, unless there is only the one
+            let next = toolbox.chosen_by(&pressed(key, true));
+            assert_eq!(next, (open.len() > 1).then(|| open[0]), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_key_brings_back_the_tool_its_slot_shows() {
+        let mut toolbox = Toolbox::default();
+        toolbox.select(Tool::EllipticalMarquee).unwrap();
+        toolbox.select(Tool::Move).unwrap();
+        // not in use yet, so Shift does not step on
+        for shift in [false, true] {
+            assert_eq!(
+                toolbox.chosen_by(&pressed("m", shift)),
+                Some(Tool::EllipticalMarquee)
+            );
+        }
+        // capitals too, as Shift or Caps Lock make them
+        assert_eq!(
+            toolbox.chosen_by(&pressed("M", false)),
+            Some(Tool::EllipticalMarquee)
+        );
+    }
+
+    #[test]
+    fn other_keys_and_shortcuts_choose_no_tool() {
+        let toolbox = Toolbox::default();
+        // the tool in use stays
+        assert_eq!(toolbox.chosen_by(&pressed("v", false)), None);
+        for key in ["", "5", "F5", "mm", "Return"] {
+            assert_eq!(toolbox.chosen_by(&pressed(key, false)), None, "{key}");
+        }
+        for (primary, alt) in [(true, false), (false, true)] {
+            let chord = Chord {
+                primary,
+                alt,
+                ..pressed("m", false)
+            };
+            assert_eq!(toolbox.chosen_by(&chord), None);
+        }
+    }
 
     #[test]
     fn the_strip_starts_with_the_move_tool_in_use() {
