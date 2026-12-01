@@ -6,8 +6,8 @@
 //! marked in the corner when the slot holds more; and its foot: the colors,
 //! quick mask and screen mode. Both stand in one lane or two, running down
 //! or across as the column does; the dock stands them in the column. A
-//! secondary click or a long press lists the slot's tools. Choosing a tool
-//! is a command; the strip shows the result.
+//! secondary click, a long press or the menu keys list the slot's tools.
+//! Choosing a tool is a command; the strip shows the result.
 
 use std::cell::{Cell, RefCell};
 
@@ -16,6 +16,7 @@ use photolith::{Command, ControlEntry, Lanes, SlotEntry, ToolEntry, ToolsState};
 
 use crate::bridge;
 use crate::colors;
+use crate::context;
 use crate::icon;
 use crate::style::class;
 
@@ -156,19 +157,10 @@ fn slot_button(slot: &SlotEntry, state: &ToolsState, names: i32) -> gtk::Widget 
     });
     if slot.tools.len() > 1 {
         let list = tool_list(slot, names);
-        list.set_parent(&button);
-        let secondary = gtk::GestureClick::builder()
-            .button(gtk::gdk::BUTTON_SECONDARY)
-            .build();
-        let shown = list.clone();
-        secondary.connect_pressed(move |_, _, _, _| shown.popup());
-        button.add_controller(secondary);
+        context::opens(&list, &button, &button);
         let hold = gtk::GestureLongPress::new();
-        let shown = list.clone();
-        hold.connect_pressed(move |_, _, _| shown.popup());
+        hold.connect_pressed(move |_, _, _| list.popup());
         button.add_controller(hold);
-        // the popover is the button's child only for placement
-        button.connect_destroy(move |_| list.unparent());
     }
     button.upcast()
 }

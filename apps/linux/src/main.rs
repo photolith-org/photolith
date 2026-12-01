@@ -7,6 +7,7 @@
 mod bridge;
 mod canvas;
 mod colors;
+mod context;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod dock;

@@ -24,7 +24,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::glib;
 use photolith::{
     ColumnEntry, ColumnId, Command, DockItem, DockLimits, DockPlace, DockWords, Flanks, Fold,
     GroupEntry, GroupId, Holds, Lanes, LayoutState, Panel, PanelEntry, Text,
@@ -33,6 +32,7 @@ use photolith::{
 use self::drag::{Drag, Look, Takes};
 use self::resize::Handle;
 use crate::bridge;
+use crate::context;
 use crate::groups::GroupsLayout;
 use crate::icon;
 use crate::menu::PartMenu;
@@ -770,25 +770,7 @@ impl Build<'_> {
         let menu = PartMenu::new(button);
         let popover = gtk::PopoverMenu::from_model(Some(menu.model()));
         popover.set_position(flank.toward_documents());
-        popover.set_parent(button);
-        let secondary = gtk::GestureClick::builder()
-            .button(gtk::gdk::BUTTON_SECONDARY)
-            .build();
-        let shown = popover.clone();
-        secondary.connect_pressed(move |_, _, _, _| shown.popup());
-        bar.add_controller(secondary);
-        let shown = popover.clone();
-        let open = gtk::CallbackAction::new(move |_, _| {
-            shown.popup();
-            glib::Propagation::Stop
-        });
-        let keys = gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10");
-        let controller = gtk::ShortcutController::new();
-        controller.add_shortcut(gtk::Shortcut::new(keys, Some(open)));
-        button.add_controller(controller);
-        button.update_property(&[gtk::accessible::Property::HasPopup(true)]);
-        // the popover is the button's child only for placement
-        button.connect_destroy(move |_| popover.unparent());
+        context::opens(&popover, button, bar);
         let view = BarView {
             button: button.clone(),
             menu,
