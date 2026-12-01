@@ -138,7 +138,7 @@ glib::wrapper! {
     clippy::cast_sign_loss,
     reason = "rounded, positive, and a widget is far smaller than u32's range"
 )]
-fn device(logical: i32, scale: f64) -> u32 {
+pub(crate) fn device(logical: i32, scale: f64) -> u32 {
     let device = (f64::from(logical) * scale).round();
     if device > 0.0 { device as u32 } else { 0 }
 }
@@ -148,7 +148,7 @@ fn device(logical: i32, scale: f64) -> u32 {
     clippy::cast_possible_truncation,
     reason = "screen coordinates are far inside f32's range"
 )]
-fn rect(x: f64, y: f64, width: f64, height: f64) -> graphene::Rect {
+pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> graphene::Rect {
     graphene::Rect::new(x as f32, y as f32, width as f32, height as f32)
 }
 
@@ -157,7 +157,7 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> graphene::Rect {
     clippy::cast_possible_truncation,
     reason = "a display scale is a small number"
 )]
-fn narrow(scale: f64) -> f32 {
+pub(crate) fn narrow(scale: f64) -> f32 {
     scale as f32
 }
 

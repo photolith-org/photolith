@@ -5,7 +5,8 @@
 //! [--open <file>] [--size WxH] [--arrange <steps>]` shows the window,
 //! rearranges it by the comma-separated steps named in [`step`] (or opens
 //! the preferences, step `preferences`), waits until it has painted what
-//! the core published, writes it to a PNG and quits.
+//! the core published, writes it to a PNG and quits. The PNG has the
+//! display's own pixels, so its size follows the display's scale.
 
 #![allow(
     clippy::print_stdout,
@@ -23,6 +24,7 @@ use gtk::{gio, glib};
 use photolith::{Command, DockItem, DockPlace, Edge, Fold, Holds, Lanes, Panel, ZoomChange};
 
 use crate::bridge;
+use crate::canvas::{device, narrow, rect};
 
 /// How long a screenshot run may wait for the window to settle.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -284,18 +286,21 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
     });
 }
 
-/// Renders `window` as it is now into a PNG at `out`.
+/// Renders `window` as it is now into a PNG at `out`, in the pixels of the
+/// display it is on.
 fn picture(window: &gtk::Window, out: &PathBuf) -> Result<(), String> {
+    let surface = window.surface().ok_or("the window has no surface")?;
+    let scale = surface.scale();
+    let (width, height) = (window.width(), window.height());
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();
-    paintable.snapshot(
-        &snapshot,
-        f64::from(window.width()),
-        f64::from(window.height()),
-    );
+    snapshot.scale(narrow(scale), narrow(scale));
+    paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
     let node = snapshot.to_node().ok_or("the window drew nothing")?;
     let renderer = window.renderer().ok_or("the window has no renderer")?;
-    let texture = renderer.render_texture(&node, None);
+    let [across, down] = [width, height].map(|side| f64::from(device(side, scale)));
+    let whole = rect(0.0, 0.0, across, down);
+    let texture = renderer.render_texture(&node, Some(&whole));
     texture
         .save_to_png(out)
         .map_err(|error| format!("{}: {error}", out.display()))
