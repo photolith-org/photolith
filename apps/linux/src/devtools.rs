@@ -126,7 +126,7 @@ pub(crate) fn refuse(problem: &str) -> glib::ExitCode {
 }
 
 /// The steps `--arrange` takes.
-const STEPS: [&str; 10] = [
+const STEPS: [&str; 11] = [
     "preferences",
     "tools-right",
     "tools-top",
@@ -136,6 +136,7 @@ const STEPS: [&str; 10] = [
     "fold-panels",
     "show-info",
     "zoom-in",
+    "actual-size",
     "scroll-end",
 ];
 
@@ -218,6 +219,9 @@ fn step(name: &str, board: &photolith::Board) -> Option<Command> {
                 down: view.down.end - view.down.page,
             }
         }
+        "actual-size" => Command::ViewActualSize {
+            document: board.documents().state.active?,
+        },
         "zoom-in" => Command::ViewZoom {
             document: board.documents().state.active?,
             change: ZoomChange::StepIn,

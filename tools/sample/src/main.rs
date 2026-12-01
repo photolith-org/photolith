@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Makes the pictures that measurements use, so that anyone can repeat
-//! them: `photolith-sample <name> <folder>`. A picture's pixels are the
-//! same on every machine, made from whole numbers alone.
+//! Makes the pictures that measurements and checks use, so that anyone can
+//! repeat them: `photolith-sample <name> <folder>`. A picture's pixels are
+//! the same on every machine, made from whole numbers alone.
+//! `photolith-sample check <screenshot> <x> <y> <width> <height>` checks
+//! that this part of a screenshot shows `pixel-places` pixel for pixel.
 
 #![allow(
     clippy::print_stdout,
@@ -11,11 +13,15 @@
     reason = "a development tool: the terminal is its interface"
 )]
 
+mod places;
+
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
+
+use places::{Area, Picture};
 
 /// A picture this tool makes.
 struct Sample {
@@ -27,7 +33,7 @@ struct Sample {
     pixel: fn(x: u32, y: u32, width: u32, height: u32) -> [u8; 3],
 }
 
-const SAMPLES: [Sample; 1] = [
+const SAMPLES: [Sample; 2] = [
     // one flat picture as large as a high-resolution camera's, 80
     // megapixels; chosen
     Sample {
@@ -35,6 +41,13 @@ const SAMPLES: [Sample; 1] = [
         width: 10_000,
         height: 8_000,
         pixel: photo,
+    },
+    // larger than a view of it at 100% on the screens that are checked
+    Sample {
+        name: "pixel-places",
+        width: 4000,
+        height: 3000,
+        pixel: places::pixel,
     },
 ];
 
@@ -108,13 +121,36 @@ fn make(name: &str, folder: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Checks the part `area` gives of the screenshot at `path`, and says what
+/// it shows.
+fn check(path: &Path, area: &[String]) -> Result<(), Box<dyn Error>> {
+    let numbers: Vec<u32> = area
+        .iter()
+        .map(|word| word.parse())
+        .collect::<Result<_, _>>()?;
+    let &[x, y, width, height] = numbers.as_slice() else {
+        return Err("the part takes four numbers: x, y, width and height".into());
+    };
+    let picture = Picture::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let area = Area {
+        x,
+        y,
+        width,
+        height,
+    };
+    let [across, down] = places::check(&picture, area)?;
+    println!("{width} × {height} pixels, each the picture's own, from {across}, {down} on");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let made = match args.as_slice() {
+    let done = match args.as_slice() {
+        [command, path, area @ ..] if command == "check" => check(Path::new(path), area),
         [name, folder] => make(name, Path::new(folder)),
-        _ => Err("usage: photolith-sample <name> <folder>".into()),
+        _ => Err("usage: photolith-sample <name> <folder>, or check <screenshot> <x> <y> <width> <height>".into()),
     };
-    match made {
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("error: {error}");
@@ -179,10 +215,11 @@ mod tests {
     fn every_sample_has_its_own_name_and_some_pixels() {
         let names: HashSet<&str> = SAMPLES.iter().map(|sample| sample.name).collect();
         assert_eq!(names.len(), SAMPLES.len());
-        assert!(
-            SAMPLES
-                .iter()
-                .all(|sample| sample.width > 0 && sample.height > 0)
-        );
+        for sample in &SAMPLES {
+            assert!(sample.width > 0 && sample.height > 0, "{}", sample.name);
+        }
+        // as far as a pixel can say where it is
+        let places = SAMPLES.iter().find(|sample| sample.name == "pixel-places");
+        assert!(places.is_some_and(|sample| sample.width.max(sample.height) <= 4096));
     }
 }

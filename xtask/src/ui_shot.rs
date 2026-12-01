@@ -121,6 +121,12 @@ impl Shot {
 
 /// Takes the screenshot `options` ask for and says where it is.
 pub(crate) fn run(options: &[String]) -> Result<()> {
+    println!("{}", take(options)?.display());
+    Ok(())
+}
+
+/// Takes the screenshot `options` ask for and gives its path.
+pub(crate) fn take(options: &[String]) -> Result<PathBuf> {
     let shot = Shot::from_options(options)?;
     let opened = shot.opened()?;
     require_podman()?;
@@ -159,8 +165,7 @@ pub(crate) fn run(options: &[String]) -> Result<()> {
     if !picture.is_file() {
         return Err(Failure("the app ended without a screenshot".to_owned()));
     }
-    println!("{}", picture.display());
-    Ok(())
+    Ok(picture)
 }
 
 /// Fails unless Podman is here and runs without administrator rights.

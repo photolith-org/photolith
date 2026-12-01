@@ -12,6 +12,7 @@
 mod bench;
 mod check;
 mod command;
+mod exact_pixels;
 mod golden;
 mod hook;
 mod icons;
@@ -29,7 +30,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 13] = [
+const COMMANDS: [(&str, &str); 14] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -59,6 +60,10 @@ const COMMANDS: [(&str, &str); 13] = [
     (
         "ui-shot",
         "take a screenshot of the app without a display, in Podman",
+    ),
+    (
+        "exact-pixels",
+        "check the window's pixels at four display scales, in Podman",
     ),
     ("hook", "the checks behind a git hook in .githooks"),
 ];
@@ -134,6 +139,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "sample" => sample::run(options),
         "bench" => without_options(command, options).and_then(|()| bench::run()),
         "ui-shot" => ui_shot::run(options),
+        "exact-pixels" => without_options(command, options).and_then(|()| exact_pixels::run()),
         "hook" => hook::run(options),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))

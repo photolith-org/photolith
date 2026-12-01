@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Makes a picture that measurements use, with `tools/sample`.
+//! Makes a picture that measurements and checks use, and checks a
+//! screenshot of one, with `tools/sample`.
+
+use std::path::Path;
 
 use crate::command::{self, Failure, Result};
 
@@ -20,11 +23,31 @@ pub(crate) fn run(options: &[String]) -> Result<()> {
 
 /// Makes the sample `name` and gives its path under the workspace root.
 pub(crate) fn make(name: &str) -> Result<String> {
-    // an unoptimized build takes many times as long
-    let args = ["run", "--release", "--locked", "--package"];
-    let program = ["photolith-sample", "--", name, FOLDER];
-    command::run(command::cargo(), &[args, program].concat())?;
+    tool(&[name, FOLDER])?;
     Ok(format!("{FOLDER}/{name}.png"))
+}
+
+/// Fails unless `area` of the screenshot `picture`, its x, y, width and
+/// height, shows the sample `pixel-places` pixel for pixel.
+pub(crate) fn check_places(picture: &Path, area: [u32; 4]) -> Result<()> {
+    let picture = picture.display().to_string();
+    let area = area.map(|side| side.to_string());
+    let area = area.iter().map(String::as_str);
+    let args: Vec<&str> = ["check", &picture].into_iter().chain(area).collect();
+    tool(&args)
+}
+
+fn tool(args: &[&str]) -> Result<()> {
+    // an unoptimized build takes many times as long
+    let tool = [
+        "run",
+        "--release",
+        "--locked",
+        "--package",
+        "photolith-sample",
+        "--",
+    ];
+    command::run(command::cargo(), &[&tool[..], args].concat())
 }
 
 #[cfg(test)]
