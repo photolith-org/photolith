@@ -61,10 +61,7 @@ fn main() -> glib::ExitCode {
         match devtools::Screenshot::from_args(&args) {
             Ok(Some(shot)) => return shot.run(&app),
             Ok(None) => {}
-            Err(problem) => {
-                log::error!("{problem}");
-                return glib::ExitCode::FAILURE;
-            }
+            Err(problem) => return devtools::refuse(&problem),
         }
     }
     app.run()

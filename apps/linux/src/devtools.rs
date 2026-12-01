@@ -118,6 +118,13 @@ impl Screenshot {
     }
 }
 
+/// Says what is wrong with the options, on the terminal: the log is not
+/// there yet.
+pub(crate) fn refuse(problem: &str) -> glib::ExitCode {
+    eprintln!("error: {problem}");
+    glib::ExitCode::FAILURE
+}
+
 /// The steps `--arrange` takes.
 const STEPS: [&str; 10] = [
     "preferences",
