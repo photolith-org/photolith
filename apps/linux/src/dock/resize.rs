@@ -116,8 +116,9 @@ pub(super) fn column(
 ) -> gtk::Widget {
     let runs = flank.runs();
     let way = across(runs);
-    let strip = gtk::Box::builder()
-        .orientation(way)
+    // draws nothing; a box would pass the Tab key on to its children, and
+    // never take it
+    let strip = gtk::DrawingArea::builder()
         .accessible_role(gtk::AccessibleRole::Separator)
         .build();
     strip.set_cursor_from_name(Some(match runs {
