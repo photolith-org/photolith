@@ -13,10 +13,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{gdk, gio};
 use photolith::{
-    Board, Change, Command, DocumentId, DocumentsState, FileToken, LayoutState, NoticeId,
-    NoticesState, Region, Side, TokenEntry, Topic, ViewState,
+    Board, Change, Command, DocumentId, DocumentsState, LayoutState, NoticeId, NoticesState,
+    Region, Side, TokenEntry, Topic, ViewState,
 };
 
 use crate::bridge;
@@ -169,6 +169,7 @@ impl Window {
             }
         });
         self.shell.add_action(&show);
+        self.shell.add_controller(dropped_files());
         let this = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |tabs| {
             let (Some(this), Some(page)) = (this.upgrade(), tabs.selected_page()) else {
@@ -469,6 +470,21 @@ fn cover(page: &adw::TabPage, covers: Covers) {
     }
 }
 
+/// Opens the files dropped on the window.
+fn dropped_files() -> gtk::DropTarget {
+    let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    target.connect_drop(|_, value, _, _| {
+        let Ok(dropped) = value.get::<gdk::FileList>() else {
+            return false;
+        };
+        for file in dropped.files() {
+            bridge::open(&file);
+        }
+        true
+    });
+    target
+}
+
 /// Asks for a file and opens it.
 pub(crate) fn choose_file(window: &adw::ApplicationWindow) {
     let dialog = gtk::FileDialog::new();
@@ -476,9 +492,7 @@ pub(crate) fn choose_file(window: &adw::ApplicationWindow) {
         Some(window),
         gio::Cancellable::NONE,
         |chosen| match chosen {
-            Ok(file) => bridge::send(Command::DocumentOpen {
-                file: FileToken(file.uri().to_string()),
-            }),
+            Ok(file) => bridge::open(&file),
             Err(error) if error.matches(gtk::DialogError::Dismissed) => {}
             Err(error) => log::warn!("the file dialog failed: {error}"),
         },

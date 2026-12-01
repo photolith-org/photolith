@@ -11,8 +11,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gtk::glib;
-use photolith::{App, Change, Command, Setup, Signal, SystemClock};
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use photolith::{App, Change, Command, FileToken, Setup, Signal, SystemClock};
 
 use crate::services::{self, GioFiles, LogFile, XdgStore};
 use crate::window::Window;
@@ -146,6 +147,13 @@ pub(crate) fn send(command: Command) {
     if let Err(refused) = bridge.core.send(command) {
         log::warn!("`{id}` was refused: {refused:?}");
     }
+}
+
+/// Opens `file`, however the user chose it.
+pub(crate) fn open(file: &gio::File) {
+    send(Command::DocumentOpen {
+        file: FileToken(file.uri().to_string()),
+    });
 }
 
 /// How many jobs the core has published; until there is one, an open just

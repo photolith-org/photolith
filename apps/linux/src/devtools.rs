@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use photolith::FileToken;
 use photolith::{Command, DockItem, DockPlace, Edge, Fold, Holds, Lanes, Panel, ZoomChange};
 
 use crate::bridge;
@@ -99,9 +98,7 @@ impl Screenshot {
         let shot = Rc::new(self);
         app.connect_activate(move |app| {
             if let Some(path) = &shot.open {
-                bridge::send(Command::DocumentOpen {
-                    file: FileToken(gio::File::for_path(path).uri().to_string()),
-                });
+                bridge::open(&gio::File::for_path(path));
             }
             if let (Some((width, height)), Some(window)) = (shot.size, app.active_window()) {
                 window.unmaximize();

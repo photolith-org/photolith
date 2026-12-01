@@ -35,8 +35,12 @@ fn main() -> glib::ExitCode {
     // before GTK starts, which may read the app's resource path for icons
     // only once
     let icons = gio::resources_register_include!("icons.gresource");
-    // one instance: a second launch activates this one
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    // one instance: a second launch activates this one, or hands it the
+    // files to open
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
+        .build();
     app.connect_startup(move |app| {
         bridge::start(app);
         if let Err(error) = &icons {
@@ -44,6 +48,12 @@ fn main() -> glib::ExitCode {
         }
     });
     app.connect_activate(bridge::activate);
+    app.connect_open(|app, files, _| {
+        bridge::activate(app);
+        for file in files {
+            bridge::open(file);
+        }
+    });
     app.connect_shutdown(|_| bridge::stop());
     #[cfg(feature = "devtools")]
     {
