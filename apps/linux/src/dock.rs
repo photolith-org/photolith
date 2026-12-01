@@ -168,6 +168,8 @@ struct GroupView {
 /// A built open column, for its size and which group fills it.
 struct ColumnView {
     widget: gtk::Overlay,
+    /// The handle that resizes it.
+    handle: gtk::Widget,
     layout: GroupsLayout,
     runs: gtk::Orientation,
 }
@@ -258,6 +260,10 @@ impl Dock {
                     _ => view
                         .widget
                         .set_height_request(size.map_or(sizes.group, pixels)),
+                }
+                // by the first panel it shows
+                if let Some(first) = groups.first().and_then(front) {
+                    describe(&view.handle, &first.name);
                 }
                 let filler = groups.iter().position(|group| group.fills);
                 view.layout.set_filler(filler.map(place_of_group));
@@ -355,14 +361,21 @@ impl Dock {
     fn content(&self, panel: &PanelEntry, unavailable: &Text) -> gtk::Widget {
         let mut contents = self.contents.borrow_mut();
         let content = contents.entry(panel.panel).or_insert_with(|| {
-            let note = adw::StatusPage::builder().css_classes(["compact"]).build();
+            // what it scrolls in is named, its own scroller is not
+            let note = adw::StatusPage::builder()
+                .css_classes(["compact"])
+                .can_focus(false)
+                .build();
             let widget = gtk::ScrolledWindow::builder()
                 .child(&note)
                 .vexpand(true)
                 .hexpand(true)
+                .accessible_role(gtk::AccessibleRole::Group)
                 .build();
             Content { widget, note }
         });
+        let name = gtk::accessible::Property::Label(panel.name.as_str());
+        content.widget.update_property(&[name]);
         // none is built yet, so each says so
         content.note.set_description(Some(unavailable.as_str()));
         content.widget.clone().upcast()
@@ -432,13 +445,15 @@ impl Build<'_> {
             column.add_overlay(&self.zone(border, place, Takes::Anything));
         }
         let handle = layout.map(|layout| {
+            let handle = resize::column(&column, entry.id, flank, self.limits, self.words);
             let view = ColumnView {
                 widget: column.clone(),
+                handle: handle.clone(),
                 layout,
                 runs: flank.runs(),
             };
             self.dock.columns.borrow_mut().insert(entry.id, view);
-            resize::column(&column, entry.id, flank, self.limits, self.words)
+            handle
         });
         Column {
             widget: column.upcast(),
@@ -550,6 +565,7 @@ impl Build<'_> {
                 .xalign(0.0)
                 .build();
             let (more, menu) = self.menu_button();
+            describe(&more, &panel.name);
             heading.set_hexpand(true);
             let head = gtk::Box::builder().spacing(self.sizes.padding).build();
             head.append(&heading);
@@ -670,6 +686,8 @@ impl Build<'_> {
             })
         });
         let shown = Rc::clone(&front);
+        let name = gtk::accessible::Property::Label(self.words.tabs.as_str());
+        tabs.widget().update_property(&[name]);
         tabs.connect_chosen(move |panel| {
             if panel != shown.get() {
                 bridge::send(Command::DockSelect { panel });
@@ -803,9 +821,12 @@ impl GroupView {
             handle.set_can_target(own);
             handle.set_focusable(own);
         }
-        let mut panels = entry.panels.iter();
-        if let Some(front) = panels.find(|panel| panel.panel == entry.front) {
+        if let Some(front) = front(entry) {
             self.menu.show(&front.menu);
+            describe(&self.button, &front.name);
+            if let Some(handle) = &self.handle {
+                describe(handle, &front.name);
+            }
         }
     }
 
@@ -855,6 +876,8 @@ fn scroller(strip: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> gtk::Scrol
     };
     let scroller = gtk::ScrolledWindow::builder()
         .child(strip)
+        // its buttons take the focus, and scroll it
+        .focusable(false)
         .hscrollbar_policy(across)
         .vscrollbar_policy(along)
         .propagate_natural_width(true)
@@ -918,6 +941,19 @@ fn shape(layout: &LayoutState) -> LayoutState {
         }
     }
     shape
+}
+
+/// Says which panel `control` is for, as others have the same name.
+fn describe(control: &impl IsA<gtk::Widget>, panel: &Text) {
+    control
+        .upcast_ref::<gtk::Widget>()
+        .update_property(&[gtk::accessible::Property::Description(panel.as_str())]);
+}
+
+/// The panel in front of `group`.
+fn front(group: &GroupEntry) -> Option<&PanelEntry> {
+    let mut panels = group.panels.iter();
+    panels.find(|panel| panel.panel == group.front)
 }
 
 /// A flat icon button named for accessibility by its tooltip.

@@ -321,6 +321,8 @@ pub struct DockWords {
     pub two_lanes: Text,
     /// Names the list of a group's panels whose tabs do not fit.
     pub more: Text,
+    /// Names a group's row of tabs, for accessibility.
+    pub tabs: Text,
     /// Makes a column or a group a step larger.
     pub larger: Text,
     /// Makes a column or a group a step smaller.
@@ -503,6 +505,7 @@ pub(crate) fn desktop(
             one_lane: catalog.text(&Message::DockOneLane {}),
             two_lanes: catalog.text(&Message::DockTwoLanes {}),
             more: catalog.text(&Message::DockMore {}),
+            tabs: catalog.text(&Message::DockTabs {}),
             larger: catalog.text(&Message::DockLarger {}),
             smaller: catalog.text(&Message::DockSmaller {}),
             column_size: catalog.text(&Message::DockColumnSize {}),

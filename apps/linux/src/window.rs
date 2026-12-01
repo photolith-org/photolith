@@ -304,6 +304,9 @@ impl Window {
                 page
             });
             page.set_title(&entry.name);
+            // what scrolls the canvas takes the focus, not the canvas
+            page.child()
+                .update_property(&[gtk::accessible::Property::Label(&entry.name)]);
             if let Some(canvas) = Canvas::inside(&page.child()) {
                 canvas.update_property(&[gtk::accessible::Property::Label(&entry.name)]);
             }

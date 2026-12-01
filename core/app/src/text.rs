@@ -915,6 +915,8 @@ messages! {
     DockTwoLanes = "dock-two-lanes" {}
     /// The list of a group's panels whose tabs do not fit.
     DockMore = "dock-more" {}
+    /// The name of a group's row of panel tabs.
+    DockTabs = "dock-tabs" {}
     /// The submenu that moves a panel.
     DockMovePanel = "dock-move-panel" {}
     /// The submenu that moves a panel group.

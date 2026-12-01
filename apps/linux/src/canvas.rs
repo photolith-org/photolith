@@ -314,6 +314,7 @@ impl Canvas {
     pub(crate) fn scrolled(&self) -> gtk::ScrolledWindow {
         let scrolled = gtk::ScrolledWindow::builder()
             .child(self)
+            .accessible_role(gtk::AccessibleRole::Group)
             .kinetic_scrolling(false)
             .build();
         // the canvas never mirrors, so neither do its scroll bars: where

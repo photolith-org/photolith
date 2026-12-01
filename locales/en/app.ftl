@@ -414,6 +414,7 @@ dock-close-group = Close Tab Group
 dock-one-lane = Show Tools in One Column
 dock-two-lanes = Show Tools in Two Columns
 dock-more = More Panels
+dock-tabs = Panel Tabs
 dock-move-panel = Move Panel
 dock-move-group = Move Tab Group
 dock-tab-earlier = Earlier in the Tabs
