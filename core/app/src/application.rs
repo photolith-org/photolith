@@ -13,6 +13,7 @@ use photolith_render::{
     Frame, FrameTile, GridId, Margins, Pyramid, RenderError, ScreenGrid, ScreenTile,
     ScreenTileCoord, Spot, StaleTile, View, ViewportSize, Zoom, produce,
 };
+use toml::Table;
 
 use crate::actor::{Flow, Machine, Mailbox};
 use crate::app::Setup;
@@ -32,7 +33,7 @@ use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
 use crate::preferences::{PreferenceValue, Preferences, Refusal};
 use crate::services::{Files, Store};
-use crate::settings::{self, Found, PREFERENCES_FILE, Save, Saver};
+use crate::settings::{self, Found, PREFERENCES_FILE, STATE_FILE, Save, Saver, WORKSPACE_FILE};
 use crate::text::Message;
 use crate::toolbox::Toolbox;
 use crate::topics::{
@@ -40,7 +41,7 @@ use crate::topics::{
     JobState, JobsState, NoticeEntry, NoticeId, NoticesState, Rejection, RejectionEntry,
     RejectionsState, ScrollSpan, StatusState, ViewEntry, ViewState, WorkEntry, ZoomEntry,
 };
-use crate::workspace::Workspace;
+use crate::workspace::{self, Workspace};
 
 /// How many ended jobs stay on the board, so that a user interface that
 /// looks late still sees how they ended. Chosen; nothing depends on it.
@@ -167,6 +168,13 @@ pub(crate) struct Application {
     direction: Direction,
     /// Where the panels are.
     workspace: Workspace,
+    /// The workspace file: where the panels are, and keys this build does
+    /// not know.
+    places: Table,
+    places_saver: Saver,
+    /// The state file: the dock's sizes, and keys this build does not know.
+    state: Table,
+    state_saver: Saver,
     /// Which tool is in use.
     toolbox: Toolbox,
     /// The system's own mode; matters under the system theme only.
@@ -187,8 +195,8 @@ pub(crate) struct Application {
 }
 
 impl Application {
-    /// Reads the preferences from the store on the calling thread: a small
-    /// file, read once, before anything else happens.
+    /// Reads the settings from the store on the calling thread: small
+    /// files, read once, before anything else happens.
     pub(crate) fn new(wiring: Wiring, setup: Setup) -> Self {
         let direction = setup.environment.direction;
         let platform_dark = setup.environment.dark;
@@ -198,6 +206,13 @@ impl Application {
         let (table, found) = settings::load(&*setup.store, &PREFERENCES_FILE);
         let preferences_saver = Saver::new(&PREFERENCES_FILE, &table, &found);
         let preferences = Preferences::from_table(table);
+        let (places, places_found) = settings::load(&*setup.store, &WORKSPACE_FILE);
+        let (state, state_found) = settings::load(&*setup.store, &STATE_FILE);
+        let mut workspace = workspace::file::read(&places).unwrap_or_else(|problem| {
+            log::warn!("a newer build's arrangement cannot be shown: {problem}");
+            Workspace::default()
+        });
+        workspace::file::read_sizes(&mut workspace, &state);
         let budget = Budget::new(budget::share(setup.memory, preferences.memory_limit()));
         let mut application = Self {
             board: wiring.board,
@@ -213,7 +228,11 @@ impl Application {
             catalog,
             languages,
             direction,
-            workspace: Workspace::default(),
+            workspace,
+            places_saver: Saver::new(&WORKSPACE_FILE, &places, &places_found),
+            places,
+            state_saver: Saver::new(&STATE_FILE, &state, &state_found),
+            state,
             toolbox: Toolbox::default(),
             platform_dark,
             log: setup.log,
@@ -235,8 +254,10 @@ impl Application {
         application.publish_layout();
         application.publish_tools();
         application.publish_appearance();
-        if let Found::Damaged { kept } = found {
-            application.notify(&Error::SettingsDamaged { kept });
+        for found in [found, places_found, state_found] {
+            if let Found::Damaged { kept } = found {
+                application.notify(&Error::SettingsDamaged { kept });
+            }
         }
         application
     }
@@ -285,6 +306,12 @@ impl Application {
                 mailbox.deliver(Input::NotSaved { detail });
             }
         });
+    }
+
+    fn not_saved(&mut self, detail: String) {
+        let error = Error::NotSaved { detail };
+        log::warn!("{error}");
+        self.notify(&error);
     }
 
     fn new_id(&mut self) -> u64 {
@@ -930,14 +957,29 @@ impl Application {
         self.board.publish_appearance(state);
     }
 
-    /// Changes how the dock stands and shows it.
+    /// Changes how the dock stands, shows it and saves it.
     fn arrange(
         &mut self,
         change: impl FnOnce(&mut Workspace) -> Result<(), Rejection>,
     ) -> Result<(), Rejection> {
         change(&mut self.workspace)?;
         self.publish_layout();
+        self.save_workspace();
         Ok(())
+    }
+
+    /// Saves where the panels are and the dock's sizes, each in its file.
+    fn save_workspace(&mut self) {
+        match workspace::file::write(&self.workspace, &mut self.places) {
+            Ok(()) => {
+                let save = self.places_saver.save(&self.places, &self.store);
+                self.write(save);
+            }
+            Err(detail) => self.not_saved(detail),
+        }
+        workspace::file::write_sizes(&self.workspace, &mut self.state);
+        let save = self.state_saver.save(&self.state, &self.store);
+        self.write(save);
     }
 
     /// Changes which panels the dock holds, and shows the result: the dock
@@ -1225,11 +1267,7 @@ impl Machine for Application {
                 coord,
                 tile,
             } => self.tile_made(document, grid, coord, tile),
-            Input::NotSaved { detail } => {
-                let error = Error::NotSaved { detail };
-                log::warn!("{error}");
-                self.notify(&error);
-            }
+            Input::NotSaved { detail } => self.not_saved(detail),
             Input::Stop => return Flow::Stop,
         }
         Flow::Continue

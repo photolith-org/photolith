@@ -224,6 +224,12 @@ pub enum Fold {
     Icons,
 }
 
+/// The stable name of `panel`.
+pub(crate) fn panel_id(panel: Panel) -> &'static str {
+    // the table follows the declaration order, which a test checks
+    PANELS[panel as usize].1
+}
+
 /// Every panel: its stable name and its name for the user.
 pub(crate) fn panels() -> impl Iterator<Item = (Panel, &'static str, &'static Message)> {
     PANELS

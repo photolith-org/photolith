@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use toml::{Table, Value};
 
 use crate::services::{Place, Store};
+use crate::workspace;
 
 /// One kind of settings file.
 pub(crate) struct FileKind {
@@ -20,6 +21,9 @@ pub(crate) struct FileKind {
     /// version 1 into 2, and so on. The current version is one more than
     /// their number.
     pub(crate) migrations: &'static [fn(&mut Table)],
+    /// Fails, saying why, for a table of the current version that cannot be
+    /// used, which makes the file a damaged one.
+    pub(crate) check: fn(&Table) -> Result<(), String>,
 }
 
 impl FileKind {
@@ -33,6 +37,26 @@ pub(crate) static PREFERENCES_FILE: FileKind = FileKind {
     name: "settings.toml",
     place: Place::Config,
     migrations: &[],
+    // a value that is not valid reads as its default
+    check: |_| Ok(()),
+};
+
+/// Where the tools and panels stand. Anything new it can name, such as a
+/// panel, raises its version, so that an older build leaves it alone.
+pub(crate) static WORKSPACE_FILE: FileKind = FileKind {
+    name: "workspace.toml",
+    place: Place::Config,
+    migrations: &[],
+    check: workspace::file::check,
+};
+
+/// What describes this machine: the sizes of the dock's parts.
+pub(crate) static STATE_FILE: FileKind = FileKind {
+    name: "state.toml",
+    place: Place::State,
+    migrations: &[],
+    // a size that is not valid is left out
+    check: |_| Ok(()),
 };
 
 /// The key that holds a file's version.
@@ -159,6 +183,7 @@ fn parse(bytes: &[u8], kind: &FileKind) -> Result<(Table, Found), String> {
     for migrate in kind.migrations.iter().skip(done) {
         migrate(&mut table);
     }
+    (kind.check)(&table)?;
     Ok((table, Found::Current))
 }
 
@@ -198,6 +223,10 @@ mod tests {
         name: "test.toml",
         place: Place::Config,
         migrations: &[rename_zoom],
+        check: |table| match table.get("broken") {
+            Some(_) => Err("it is broken".to_owned()),
+            None => Ok(()),
+        },
     };
 
     fn store_with(content: &str) -> MemoryStore {
@@ -252,6 +281,7 @@ mod tests {
             "zoom = 3\n",
             "version = \"one\"\n",
             "version = 0\n",
+            "version = 2\nbroken = true\n",
         ] {
             let store = store_with(content);
             let (table, found) = load(&store, &TWO);

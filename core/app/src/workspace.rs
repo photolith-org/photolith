@@ -7,6 +7,8 @@
 //! groups of panel tabs. A group can collapse to its tabs, a panel column
 //! fold to icons, and the tools stand in one lane of buttons or two.
 
+pub(crate) mod file;
+
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{Fold, Panel};
