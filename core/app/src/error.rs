@@ -46,12 +46,12 @@ pub enum Error {
         /// The memory that was asked for.
         needed: Bytes,
     },
-    /// The preferences file could not be understood. Defaults are used.
+    /// A settings file could not be understood. Defaults are used.
     SettingsDamaged {
         /// The name under which the file was kept.
         kept: String,
     },
-    /// The preferences could not be written.
+    /// A settings file could not be written.
     NotSaved {
         /// What the system reported, for the log.
         detail: String,
@@ -110,9 +110,9 @@ impl fmt::Display for Error {
                 write!(f, "{} bytes of memory could not be obtained", needed.0)
             }
             Self::SettingsDamaged { kept } => {
-                write!(f, "the preferences were damaged and kept as `{kept}`")
+                write!(f, "a settings file was damaged and kept as `{kept}`")
             }
-            Self::NotSaved { detail } => write!(f, "the preferences could not be saved: {detail}"),
+            Self::NotSaved { detail } => write!(f, "settings could not be saved: {detail}"),
             Self::Defect { detail } => write!(f, "defect: {detail}"),
         }
     }

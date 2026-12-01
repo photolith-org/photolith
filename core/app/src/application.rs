@@ -5,8 +5,8 @@
 //! runs on the actor; anything slow is handed to the pool.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use photolith_document::Document;
 use photolith_render::{
@@ -32,7 +32,7 @@ use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
 use crate::preferences::{PreferenceValue, Preferences, Refusal};
 use crate::services::{Files, Store};
-use crate::settings::{self, Found, PREFERENCES_FILE};
+use crate::settings::{self, Found, PREFERENCES_FILE, Save, Saver};
 use crate::text::Message;
 use crate::toolbox::Toolbox;
 use crate::topics::{
@@ -73,19 +73,10 @@ pub(crate) enum Input {
         coord: ScreenTileCoord,
         tile: Result<ScreenTile, RenderError>,
     },
-    /// Preferences could not be written.
+    /// A settings file could not be written.
     NotSaved { detail: String },
     /// The app is closing.
     Stop,
-}
-
-/// Keeps the writes of one file in order.
-#[derive(Default)]
-struct Saves {
-    /// The number of the latest save asked for.
-    latest: AtomicU64,
-    /// Held while a save writes.
-    writing: Mutex<()>,
 }
 
 /// A number field that is not finite or is out of range.
@@ -164,10 +155,7 @@ pub(crate) struct Application {
     files: Arc<dyn Files>,
     store: Arc<dyn Store>,
     preferences: Preferences,
-    /// Whether the preferences file may be written: not when a newer build
-    /// wrote it or it could not be read.
-    preferences_writable: bool,
-    saves: Arc<Saves>,
+    preferences_saver: Saver,
     tokens: Tokens,
     /// The machine's memory in bytes.
     memory: u64,
@@ -208,6 +196,7 @@ impl Application {
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let catalog = Catalog::new(&tags);
         let (table, found) = settings::load(&*setup.store, &PREFERENCES_FILE);
+        let preferences_saver = Saver::new(&PREFERENCES_FILE, &table, &found);
         let preferences = Preferences::from_table(table);
         let budget = Budget::new(budget::share(setup.memory, preferences.memory_limit()));
         let mut application = Self {
@@ -219,8 +208,7 @@ impl Application {
             preferences,
             memory: setup.memory,
             budget,
-            preferences_writable: found.writable(),
-            saves: Arc::default(),
+            preferences_saver,
             tokens: Tokens::compiled(),
             catalog,
             languages,
@@ -269,9 +257,10 @@ impl Application {
             if key.starts_with("appearance.") {
                 self.publish_appearance();
             }
-            if self.preferences_writable {
-                self.save_preferences();
-            }
+            let save = self
+                .preferences_saver
+                .save(self.preferences.table(), &self.store);
+            self.write(save);
         }
         Ok(())
     }
@@ -284,24 +273,15 @@ impl Application {
         ));
     }
 
-    /// Writes the preferences on a worker. Saves end in the order they were
-    /// asked for: a save that a newer one has overtaken writes nothing.
-    fn save_preferences(&self) {
-        let text = settings::render(&PREFERENCES_FILE, self.preferences.table());
-        let saves = Arc::clone(&self.saves);
-        let ticket = saves.latest.fetch_add(1, Ordering::AcqRel) + 1;
-        let store = Arc::clone(&self.store);
+    /// Does `save`, if there is one, on a worker, which reports back when
+    /// it fails.
+    fn write(&self, save: Option<Save>) {
+        let Some(save) = save else {
+            return;
+        };
         let mailbox = self.mailbox.clone();
         self.pool.submit(Urgency::Background, move || {
-            let _writing = saves.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            if saves.latest.load(Ordering::Acquire) != ticket {
-                return;
-            }
-            if let Err(detail) = store.replace(
-                PREFERENCES_FILE.place,
-                PREFERENCES_FILE.name,
-                text.as_bytes(),
-            ) {
+            if let Err(detail) = save() {
                 mailbox.deliver(Input::NotSaved { detail });
             }
         });
@@ -1246,8 +1226,9 @@ impl Machine for Application {
                 tile,
             } => self.tile_made(document, grid, coord, tile),
             Input::NotSaved { detail } => {
-                log::warn!("the preferences could not be saved: {detail}");
-                self.notify(&Error::NotSaved { detail });
+                let error = Error::NotSaved { detail };
+                log::warn!("{error}");
+                self.notify(&error);
             }
             Input::Stop => return Flow::Stop,
         }

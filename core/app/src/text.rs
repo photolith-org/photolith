@@ -157,12 +157,12 @@ messages! {
     AccentSlate = "accent-slate" {}
     /// A white accent, black on light themes.
     AccentWhite = "accent-white" {}
-    /// The preferences could not be understood and were reset.
+    /// A settings file could not be understood, and its settings were reset.
     SettingsDamaged = "error-settings-damaged" {
         /// The name under which the old file was kept.
         kept: String,
     }
-    /// The preferences could not be written.
+    /// A settings file could not be written.
     NotSaved = "error-not-saved" {}
     /// The window title with nothing open.
     AppTitle = "app-title" {}

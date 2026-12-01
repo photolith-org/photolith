@@ -4,6 +4,9 @@
 //! The app's settings files: readable TOML with a version, migrated on
 //! reading, and keys this build does not know kept as they are.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use toml::{Table, Value};
 
 use crate::services::{Place, Store};
@@ -26,7 +29,7 @@ impl FileKind {
 }
 
 /// The preferences: choices the user made.
-pub(crate) const PREFERENCES_FILE: FileKind = FileKind {
+pub(crate) static PREFERENCES_FILE: FileKind = FileKind {
     name: "settings.toml",
     place: Place::Config,
     migrations: &[],
@@ -55,8 +58,64 @@ pub(crate) enum Found {
 
 impl Found {
     /// Whether the file may be written.
-    pub(crate) const fn writable(&self) -> bool {
+    const fn writable(&self) -> bool {
         matches!(self, Self::Nothing | Self::Current | Self::Damaged { .. })
+    }
+}
+
+/// Keeps the writes of one file in order.
+#[derive(Default)]
+struct Saves {
+    /// The number of the latest save asked for.
+    latest: AtomicU64,
+    /// Held while a save writes.
+    writing: Mutex<()>,
+}
+
+/// The work of writing a file, for a worker. Fails with a description for
+/// the log.
+pub(crate) type Save = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// Decides when one settings file is written.
+pub(crate) struct Saver {
+    kind: &'static FileKind,
+    writable: bool,
+    /// What the file holds once the saves asked for are done; none when
+    /// this build did not understand it.
+    text: Option<String>,
+    saves: Arc<Saves>,
+}
+
+impl Saver {
+    /// For the file of `kind`, after reading gave `table` and `found`.
+    pub(crate) fn new(kind: &'static FileKind, table: &Table, found: &Found) -> Self {
+        let understood = matches!(found, Found::Nothing | Found::Current);
+        Self {
+            kind,
+            writable: found.writable(),
+            text: understood.then(|| render(kind, table)),
+            saves: Arc::default(),
+        }
+    }
+
+    /// The work of writing `table` to `store`; none when the file holds it
+    /// already or must not be written. Saves end in the order they were
+    /// asked for: one that a newer one has overtaken writes nothing.
+    pub(crate) fn save(&mut self, table: &Table, store: &Arc<dyn Store>) -> Option<Save> {
+        let text = render(self.kind, table);
+        if !self.writable || self.text.as_ref() == Some(&text) {
+            return None;
+        }
+        self.text = Some(text.clone());
+        let ticket = self.saves.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        let (kind, saves, store) = (self.kind, Arc::clone(&self.saves), Arc::clone(store));
+        Some(Box::new(move || {
+            let _writing = saves.writing.lock().unwrap_or_else(PoisonError::into_inner);
+            if saves.latest.load(Ordering::Acquire) != ticket {
+                return Ok(());
+            }
+            store.replace(kind.place, kind.name, text.as_bytes())
+        }))
     }
 }
 
@@ -118,9 +177,11 @@ pub(crate) fn render(kind: &FileKind, table: &Table) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use toml::{Table, Value};
 
-    use super::{FileKind, Found, load, render};
+    use super::{FileKind, Found, Saver, load, render};
     use crate::memory::MemoryStore;
     use crate::services::{Place, Store};
 
@@ -133,7 +194,7 @@ mod tests {
         }
     }
 
-    const TWO: FileKind = FileKind {
+    static TWO: FileKind = FileKind {
         name: "test.toml",
         place: Place::Config,
         migrations: &[rename_zoom],
@@ -206,6 +267,62 @@ mod tests {
                 Ok(Some(content.as_bytes().to_vec()))
             );
         }
+    }
+
+    /// Reads the file in `store` and saves `table` over it; whether that
+    /// was needed and allowed.
+    fn saved(store: &Arc<dyn Store>, table: &Table) -> bool {
+        let (read, found) = load(&**store, &TWO);
+        let save = Saver::new(&TWO, &read, &found).save(table, store);
+        let asked = save.is_some();
+        if let Some(save) = save {
+            save().unwrap();
+        }
+        asked
+    }
+
+    fn zoom(value: i64) -> Table {
+        let mut table = Table::new();
+        table.insert("zoom".to_owned(), Value::Integer(value));
+        table
+    }
+
+    fn content(store: &Arc<dyn Store>) -> Option<String> {
+        let bytes = store.read(Place::Config, "test.toml").unwrap()?;
+        Some(String::from_utf8(bytes).unwrap())
+    }
+
+    #[test]
+    fn only_a_change_is_saved() {
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::default());
+        assert!(!saved(&store, &Table::new()));
+        assert_eq!(content(&store), None);
+        assert!(saved(&store, &zoom(3)));
+        assert_eq!(content(&store).unwrap(), "version = 2\n\nzoom = 3\n");
+        assert!(!saved(&store, &zoom(3)));
+    }
+
+    #[test]
+    fn a_damaged_file_is_replaced_and_a_newer_one_never_is() {
+        let store: Arc<dyn Store> = Arc::new(store_with("not a table"));
+        assert!(saved(&store, &Table::new()));
+        assert_eq!(content(&store).unwrap(), "version = 2\n");
+
+        let newer = "version = 3\nzoom = 3\n";
+        let store: Arc<dyn Store> = Arc::new(store_with(newer));
+        assert!(!saved(&store, &zoom(4)));
+        assert_eq!(content(&store).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_save_that_a_newer_one_overtook_writes_nothing() {
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::default());
+        let mut saver = Saver::new(&TWO, &Table::new(), &Found::Nothing);
+        let first = saver.save(&zoom(1), &store).unwrap();
+        let second = saver.save(&zoom(2), &store).unwrap();
+        second().unwrap();
+        first().unwrap();
+        assert_eq!(content(&store).unwrap(), "version = 2\n\nzoom = 2\n");
     }
 
     #[test]

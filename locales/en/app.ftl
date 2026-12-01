@@ -481,7 +481,7 @@ error-too-large = “{ $name }” needs { $needed } of memory and { $limit } is 
 # $needed is a size of memory.
 error-out-of-memory = The system could not provide { $needed } of memory. Close other documents or applications and try again.
 # $kept is the name of a file.
-error-settings-damaged = Your preferences could not be read and were reset. The old file was kept as “{ $kept }”.
-error-not-saved = Your preferences could not be saved. They apply until { -app-name } is closed.
+error-settings-damaged = Some of your settings could not be read and were reset. The old file was kept as “{ $kept }”.
+error-not-saved = Some of your settings could not be saved. They apply until { -app-name } is closed.
 # $log is the location of a file.
 error-defect = { -app-name } ran into a problem it did not expect. The details are in the log at { $log }.
