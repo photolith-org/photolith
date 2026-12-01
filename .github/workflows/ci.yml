@@ -80,3 +80,41 @@ jobs:
         run: |
           echo "::notice title=Banned-names check::skipped; runs on merge"
           cargo xtask check --without-names
+
+  # Shows the app in a window, without a display, and checks its pixels. The
+  # runner has Podman but not the app's libraries, so the app is built in the
+  # CI image. The image it is shown in is built here and never published. A
+  # job of its own, as that needs packages from Fedora's servers each time.
+  window:
+    name: Window
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # the whole checkout goes into the container that builds the app
+          persist-credentials: false
+      - name: Get the CI image
+        env:
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # signed out again before anything from the repository runs
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker pull --quiet "$IMAGE"
+          docker logout ghcr.io
+      - name: Build the app
+        # the folder is made first, or it and target would be root's
+        run: |
+          mkdir -p target/window
+          docker run --rm --volume "$PWD:/work" --workdir /work "$IMAGE" \
+            cargo build --locked --package photolith-gtk --features devtools \
+            --target-dir target/window
+      - name: Check the window's pixels
+        run: cargo xtask exact-pixels --app target/window/debug/photolith-gtk
