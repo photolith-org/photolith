@@ -16,6 +16,7 @@ members = [
   "core/render",
   "core/tools",
   "tools/golden",
+  "tools/sample",
   "tools/scenario",
   "xtask",
 ]

@@ -793,6 +793,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "photolith-sample"
+version = "0.0.0"
+dependencies = [
+ "png",
+]
+
+[[package]]
 name = "photolith-scenario"
 version = "0.0.0"
 dependencies = [
