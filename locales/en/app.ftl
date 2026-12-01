@@ -414,6 +414,25 @@ dock-close-group = Close Tab Group
 dock-one-lane = Show Tools in One Column
 dock-two-lanes = Show Tools in Two Columns
 dock-more = More Panels
+dock-move-panel = Move Panel
+dock-move-group = Move Tab Group
+dock-tab-earlier = Earlier in the Tabs
+dock-tab-later = Later in the Tabs
+dock-previous-group = To the Previous Tab Group
+dock-next-group = To the Next Tab Group
+dock-new-group = To a New Tab Group
+dock-up = Up
+dock-down = Down
+dock-left = Left
+dock-right = Right
+dock-previous-column = To the Previous Column
+dock-next-column = To the Next Column
+dock-toward = Toward the Documents
+dock-away = Away from the Documents
+dock-beside-left = Left of the Documents
+dock-beside-right = Right of the Documents
+dock-above = Above the Documents
+dock-below = Below the Documents
 
 ## Preferences: the window's title, its categories, and each preference's
 ## name and a sentence saying what it does. The sentence shows under the name

@@ -307,6 +307,11 @@ impl Tabs {
         self.widget.queue_allocate();
     }
 
+    /// Whether `panel` has a tab here.
+    pub(crate) fn holds(&self, panel: Panel) -> bool {
+        self.tabs.iter().any(|tab| tab.panel == panel)
+    }
+
     /// The panel whose tab is at `x`, `y` in `within`.
     pub(crate) fn panel_at(&self, within: &gtk::Widget, x: f64, y: f64) -> Option<Panel> {
         let point = gtk::graphene::Point::new(narrow(x), narrow(y));

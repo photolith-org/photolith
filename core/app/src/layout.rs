@@ -4,10 +4,14 @@
 //! Where everything is in the window. One layout per interface design,
 //! defined here as data; every user interface shows it as it is.
 
+mod menus;
+
 use serde::{Deserialize, Serialize};
 
+use self::menus::{GroupSpot, Menus, Spot};
 use crate::catalog::Catalog;
 use crate::command::Direction;
+use crate::menu::MenuNode;
 use crate::text::{Message, Text};
 use crate::workspace::{
     COLUMN_SIZES, Column, ColumnId, DockPlace, Edge, GROUP_SIZES, GroupId, Holding, Lanes,
@@ -238,7 +242,7 @@ pub(crate) fn panels() -> impl Iterator<Item = (Panel, &'static str, &'static Me
 }
 
 /// The layout to show.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayoutState {
     /// The design it belongs to.
     pub design: Design,
@@ -307,16 +311,8 @@ pub struct DockWords {
     pub fold: Text,
     /// Opens a folded column.
     pub unfold: Text,
-    /// Collapses a group to its tabs.
-    pub collapse: Text,
-    /// Opens a collapsed group.
-    pub expand: Text,
-    /// Names a group's menu.
+    /// Names a panel's menu.
     pub menu: Text,
-    /// Closes the panel in front.
-    pub close: Text,
-    /// Closes the whole group.
-    pub close_group: Text,
     /// Stands the tools in one lane.
     pub one_lane: Text,
     /// Stands the tools in two lanes.
@@ -367,7 +363,7 @@ pub struct RegionEntry {
 }
 
 /// One column of the dock.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnEntry {
     /// The column, for the dock commands.
     pub id: ColumnId,
@@ -377,10 +373,12 @@ pub struct ColumnEntry {
     pub holds: Holds,
     /// Where a column dropped against its long sides goes.
     pub flanks: Flanks,
+    /// Its menu: sections of moves.
+    pub menu: Vec<Vec<MenuNode>>,
 }
 
 /// What a dock column holds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "holds", rename_all = "kebab-case")]
 pub enum Holds {
     /// The tools, standing in `lanes`.
@@ -400,7 +398,7 @@ pub enum Holds {
 }
 
 /// Panels that share a place, one shown at a time under their tabs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroupEntry {
     /// The group, for the dock commands.
     pub id: GroupId,
@@ -419,7 +417,7 @@ pub struct GroupEntry {
 }
 
 /// One panel.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PanelEntry {
     /// The panel.
     pub panel: Panel,
@@ -430,6 +428,8 @@ pub struct PanelEntry {
     /// Whether it works yet; one that does not says
     /// [`DockWords::unavailable`].
     pub available: bool,
+    /// Its menu, for it and the group it is in.
+    pub menu: Vec<Vec<MenuNode>>,
 }
 
 /// The desktop layout with the dock as `workspace` has it, for text that
@@ -456,29 +456,39 @@ pub(crate) fn desktop(
         Direction::RightToLeft => (Edge::End, Edge::Start),
     };
     let beside = |edge| DockPlace::Column { edge, index: 0 };
+    let around = Around {
+        left: beside(left),
+        right: beside(right),
+        top: beside(Edge::Top),
+        bottom: beside(Edge::Bottom),
+    };
+    let sides = [
+        (left, Outward::Before),
+        (right, Outward::After),
+        (Edge::Top, Outward::Before),
+        (Edge::Bottom, Outward::After),
+    ];
+    let in_order = sides
+        .iter()
+        .flat_map(|&(edge, outward)| on_screen(workspace, edge, outward))
+        .map(|(_, column)| column);
+    let menus = Menus::new(in_order, around, catalog);
+    let [left, right, top, bottom] =
+        sides.map(|(edge, outward)| columns(workspace, edge, outward, &menus, catalog));
     LayoutState {
         design: Design::Desktop,
         regions,
-        left: columns(workspace, left, Outward::Before, catalog),
-        right: columns(workspace, right, Outward::After, catalog),
-        top: columns(workspace, Edge::Top, Outward::Before, catalog),
-        bottom: columns(workspace, Edge::Bottom, Outward::After, catalog),
-        around: Around {
-            left: beside(left),
-            right: beside(right),
-            top: beside(Edge::Top),
-            bottom: beside(Edge::Bottom),
-        },
+        left,
+        right,
+        top,
+        bottom,
+        around,
         limits: LIMITS,
         words: DockWords {
             unavailable: catalog.text(&Message::PanelUnavailable {}),
             fold: catalog.text(&Message::DockFold {}),
             unfold: catalog.text(&Message::DockUnfold {}),
-            collapse: catalog.text(&Message::DockCollapse {}),
-            expand: catalog.text(&Message::DockExpand {}),
             menu: catalog.text(&Message::DockMenu {}),
-            close: catalog.text(&Message::DockClose {}),
-            close_group: catalog.text(&Message::DockCloseGroup {}),
             one_lane: catalog.text(&Message::DockOneLane {}),
             two_lanes: catalog.text(&Message::DockTwoLanes {}),
             more: catalog.text(&Message::DockMore {}),
@@ -494,18 +504,29 @@ enum Outward {
     After,
 }
 
+/// The columns at `edge` in screen order, each with its place from the
+/// documents outward.
+fn on_screen(workspace: &Workspace, edge: Edge, outward: Outward) -> Vec<(usize, &Column)> {
+    let mut columns: Vec<(usize, &Column)> = workspace.columns(edge).iter().enumerate().collect();
+    // kept from the documents outward, shown from the screen's start
+    if let Outward::Before = outward {
+        columns.reverse();
+    }
+    columns
+}
+
 /// The columns at `edge` in screen order, with the places against their
-/// long sides.
+/// long sides and their `menus`.
 fn columns(
     workspace: &Workspace,
     edge: Edge,
     outward: Outward,
+    menus: &Menus<'_>,
     catalog: &Catalog,
 ) -> Vec<ColumnEntry> {
-    let mut columns: Vec<ColumnEntry> = workspace
-        .columns(edge)
-        .iter()
-        .enumerate()
+    let count = workspace.columns(edge).len();
+    on_screen(workspace, edge, outward)
+        .into_iter()
         .map(|(index, column)| {
             let inner = DockPlace::Column { edge, index };
             let outer = DockPlace::Column {
@@ -522,35 +543,45 @@ fn columns(
                     after: outer,
                 },
             };
-            column_entry(column, flanks, catalog)
+            let spot = Spot { edge, index, count };
+            column_entry(column, flanks, spot, menus, catalog)
         })
-        .collect();
-    // kept from the documents outward, shown from the screen's start
-    if let Outward::Before = outward {
-        columns.reverse();
-    }
-    columns
+        .collect()
 }
 
-fn column_entry(column: &Column, flanks: Flanks, catalog: &Catalog) -> ColumnEntry {
+fn column_entry(
+    column: &Column,
+    flanks: Flanks,
+    spot: Spot,
+    menus: &Menus<'_>,
+    catalog: &Catalog,
+) -> ColumnEntry {
     let (name, holds) = match &column.holds {
         Holding::Tools { lanes } => (Message::RegionTools {}, Holds::Tools { lanes: *lanes }),
         Holding::Panels { fold, size, groups } => {
             let fills = groups.iter().rposition(|group| !group.collapsed);
-            let groups = groups
+            let entries = groups
                 .iter()
                 .enumerate()
-                .map(|(index, group)| GroupEntry {
-                    id: group.id,
-                    panels: group
-                        .panels
-                        .iter()
-                        .map(|&panel| entry(panel, catalog))
-                        .collect(),
-                    front: group.front,
-                    collapsed: group.collapsed,
-                    size: group.size,
-                    fills: Some(index) == fills,
+                .map(|(index, group)| {
+                    let at = GroupSpot {
+                        column: column.id,
+                        spot,
+                        fold: *fold,
+                        groups,
+                        index,
+                    };
+                    let panels = group.panels.iter().enumerate();
+                    GroupEntry {
+                        id: group.id,
+                        panels: panels
+                            .map(|(tab, &panel)| entry(panel, menus.panel(at, tab), catalog))
+                            .collect(),
+                        front: group.front,
+                        collapsed: group.collapsed,
+                        size: group.size,
+                        fills: Some(index) == fills,
+                    }
                 })
                 .collect();
             (
@@ -558,7 +589,7 @@ fn column_entry(column: &Column, flanks: Flanks, catalog: &Catalog) -> ColumnEnt
                 Holds::Panels {
                     fold: *fold,
                     size: *size,
-                    groups,
+                    groups: entries,
                 },
             )
         }
@@ -568,10 +599,11 @@ fn column_entry(column: &Column, flanks: Flanks, catalog: &Catalog) -> ColumnEnt
         name: catalog.text(&name),
         holds,
         flanks,
+        menu: menus.column(column.id, spot),
     }
 }
 
-fn entry(panel: Panel, catalog: &Catalog) -> PanelEntry {
+fn entry(panel: Panel, menu: Vec<Vec<MenuNode>>, catalog: &Catalog) -> PanelEntry {
     // the table follows the declaration order, which a test checks
     let (_, _, name, icon) = &PANELS[panel as usize];
     PanelEntry {
@@ -580,6 +612,7 @@ fn entry(panel: Panel, catalog: &Catalog) -> PanelEntry {
         icon: (*icon).to_owned(),
         // none works yet; each says so until its phase builds it
         available: false,
+        menu,
     }
 }
 

@@ -915,6 +915,44 @@ messages! {
     DockTwoLanes = "dock-two-lanes" {}
     /// The list of a group's panels whose tabs do not fit.
     DockMore = "dock-more" {}
+    /// The submenu that moves a panel.
+    DockMovePanel = "dock-move-panel" {}
+    /// The submenu that moves a panel group.
+    DockMoveGroup = "dock-move-group" {}
+    /// Moves a panel one tab toward the first.
+    DockTabEarlier = "dock-tab-earlier" {}
+    /// Moves a panel one tab toward the last.
+    DockTabLater = "dock-tab-later" {}
+    /// Moves a panel into the group before its own.
+    DockPreviousGroup = "dock-previous-group" {}
+    /// Moves a panel into the group after its own.
+    DockNextGroup = "dock-next-group" {}
+    /// Moves a panel out into a group of its own.
+    DockNewGroup = "dock-new-group" {}
+    /// Moves a group one place up its column.
+    DockUp = "dock-up" {}
+    /// Moves a group one place down its column.
+    DockDown = "dock-down" {}
+    /// Moves a group one place to the left in its column.
+    DockLeft = "dock-left" {}
+    /// Moves a group one place to the right in its column.
+    DockRight = "dock-right" {}
+    /// Moves a group into the column of panels before its own.
+    DockPreviousColumn = "dock-previous-column" {}
+    /// Moves a group into the column of panels after its own.
+    DockNextColumn = "dock-next-column" {}
+    /// Moves a column one place toward the documents.
+    DockToward = "dock-toward" {}
+    /// Moves a column one place away from the documents.
+    DockAway = "dock-away" {}
+    /// Moves something to a column against the documents' left side.
+    DockBesideLeft = "dock-beside-left" {}
+    /// Moves something to a column against the documents' right side.
+    DockBesideRight = "dock-beside-right" {}
+    /// Moves something to a column above the documents.
+    DockAbove = "dock-above" {}
+    /// Moves something to a column below the documents.
+    DockBelow = "dock-below" {}
     /// The name of the command that reports the user's settings.
     CommandEnvironmentChange = "command-environment-change" {}
     /// The name of the command that says what floating bars cover.

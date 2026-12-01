@@ -86,7 +86,7 @@ impl Menu {
             self.bar_model.remove_all();
             for menu in &state.bar {
                 self.bar_model
-                    .append_submenu(Some(menu.name.as_str()), &model(&menu.sections));
+                    .append_submenu(Some(menu.name.as_str()), &model("app", &menu.sections));
             }
             self.built.replace(built);
         }
@@ -158,24 +158,92 @@ fn collect(menu: &MenuEntry, items: &mut Vec<MenuItem>) {
     }
 }
 
-/// GTK's menu model for `sections`, each item naming its app action.
-pub(crate) fn model(sections: &[Vec<MenuNode>]) -> gio::Menu {
+/// GTK's menu model for `sections`, each item naming its action in `group`.
+pub(crate) fn model(group: &str, sections: &[Vec<MenuNode>]) -> gio::Menu {
     let built = gio::Menu::new();
+    fill(&built, group, sections);
+    built
+}
+
+/// Puts `sections` in `built`, each item naming its action in `group`.
+fn fill(built: &gio::Menu, group: &str, sections: &[Vec<MenuNode>]) {
     for section in sections {
         let part = gio::Menu::new();
         for node in section {
             match node {
                 MenuNode::Item(item) => {
-                    part.append(Some(item.name.as_str()), Some(&format!("app.{}", item.id)));
+                    let action = format!("{group}.{}", item.id);
+                    part.append(Some(item.name.as_str()), Some(&action));
                 }
                 MenuNode::Menu(menu) => {
-                    part.append_submenu(Some(menu.name.as_str()), &model(&menu.sections));
+                    part.append_submenu(Some(menu.name.as_str()), &model(group, &menu.sections));
                 }
             }
         }
         built.append_section(None, &part);
     }
-    built
+}
+
+/// The menu of one part of the window. Its actions go on the widget it
+/// opens from, so every part can have the same items.
+pub(crate) struct PartMenu {
+    model: gio::Menu,
+    from: gtk::Widget,
+    shown: RefCell<Vec<Vec<MenuNode>>>,
+}
+
+impl PartMenu {
+    /// The name of the actions' group.
+    const GROUP: &'static str = "part";
+
+    /// An empty menu that opens from `from`.
+    pub(crate) fn new(from: &impl IsA<gtk::Widget>) -> Self {
+        Self {
+            model: gio::Menu::new(),
+            from: from.clone().upcast(),
+            shown: RefCell::default(),
+        }
+    }
+
+    /// The model, for the widget that shows the menu.
+    pub(crate) fn model(&self) -> &gio::Menu {
+        &self.model
+    }
+
+    /// Brings the menu up to `sections`.
+    pub(crate) fn show(&self, sections: &[Vec<MenuNode>]) {
+        // left alone while it is the same, so an open menu stays open
+        if *self.shown.borrow() == sections {
+            return;
+        }
+        let actions = gio::SimpleActionGroup::new();
+        add_actions(&actions, sections);
+        self.from.insert_action_group(Self::GROUP, Some(&actions));
+        self.model.remove_all();
+        fill(&self.model, Self::GROUP, sections);
+        self.shown.replace(sections.to_vec());
+    }
+}
+
+/// Adds an action to `actions` for each item of `sections`, through their
+/// submenus, which sends the item's command.
+fn add_actions(actions: &gio::SimpleActionGroup, sections: &[Vec<MenuNode>]) {
+    for node in sections.iter().flatten() {
+        match node {
+            MenuNode::Item(item) => {
+                let action = gio::SimpleAction::new(&item.id, None);
+                action.set_enabled(item.enabled);
+                let command = item.command.clone();
+                action.connect_activate(move |_, _| {
+                    if let Some(command) = command.clone() {
+                        bridge::send(command);
+                    }
+                });
+                actions.add_action(&action);
+            }
+            MenuNode::Menu(menu) => add_actions(actions, &menu.sections),
+        }
+    }
 }
 
 #[cfg(test)]

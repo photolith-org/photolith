@@ -46,7 +46,7 @@ pub enum TopicState {
     /// See [`Topic::Preferences`].
     Preferences(PreferencesState),
     /// See [`Topic::Layout`].
-    Layout(LayoutState),
+    Layout(Box<LayoutState>),
     /// See [`Topic::Appearance`].
     Appearance(AppearanceState),
     /// See [`Topic::Rejections`].
@@ -56,7 +56,7 @@ pub enum TopicState {
     /// See [`Topic::Status`].
     Status(StatusState),
     /// See [`Topic::Tools`].
-    Tools(ToolsState),
+    Tools(Box<ToolsState>),
 }
 
 /// Names the pixels of one screen tile.
@@ -141,7 +141,7 @@ impl Board {
                 let published = self.$read();
                 Snapshot {
                     version: published.version,
-                    state: TopicState::$variant((*published.state).clone()),
+                    state: TopicState::$variant((*published.state).clone().into()),
                 }
             }};
         }

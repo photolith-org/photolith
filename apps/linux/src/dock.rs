@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::gio;
+use gtk::glib;
 use photolith::{
     ColumnEntry, ColumnId, Command, DockItem, DockLimits, DockPlace, DockWords, Flanks, Fold,
     GroupEntry, GroupId, Holds, Lanes, LayoutState, Panel, PanelEntry, Text,
@@ -35,6 +35,7 @@ use self::resize::Handle;
 use crate::bridge;
 use crate::groups::GroupsLayout;
 use crate::icon;
+use crate::menu::PartMenu;
 use crate::stage::{Column, Docks, Stage};
 use crate::style::class;
 use crate::tabs::Tabs;
@@ -153,7 +154,11 @@ struct GroupView {
     /// The tab in front, as last published.
     front: Rc<Cell<Panel>>,
     collapsed: Rc<Cell<bool>>,
-    menu: gio::Menu,
+    /// The whole group, to find the focus in.
+    widget: gtk::Box,
+    /// The button that opens the menu of the panel in front.
+    button: gtk::MenuButton,
+    menu: PartMenu,
     /// Its column's layout and its place there, for its size.
     place: (GroupsLayout, usize),
     /// The separator after it that resizes it, but after the last group.
@@ -167,16 +172,38 @@ struct ColumnView {
     runs: gtk::Orientation,
 }
 
+/// A panel in a folded column: the icon that opens it, and the menu in
+/// its popover.
+struct IconView {
+    button: gtk::MenuButton,
+    menu: PartMenu,
+}
+
+/// A column's bar: the button at its end, and the menu that opens there.
+struct BarView {
+    button: gtk::Button,
+    menu: PartMenu,
+}
+
+/// The part of the dock the keyboard is on, which a rebuild keeps it on.
+#[derive(Clone, Copy)]
+enum Focus {
+    Panel(Panel),
+    Column(ColumnId),
+}
+
 pub(crate) struct Dock {
     /// Where the columns stand, around the documents.
     stage: Rc<Stage>,
     tools: Rc<ToolStrip>,
     /// Each panel's content, kept while the dock is rebuilt around it.
     contents: RefCell<HashMap<Panel, Content>>,
-    /// What the last rebuild showed, fronts, collapses and sizes left out.
+    /// What the last rebuild showed, without what changes in place.
     built: RefCell<Option<(LayoutState, Sizes)>>,
     groups: RefCell<HashMap<GroupId, GroupView>>,
     columns: RefCell<HashMap<ColumnId, ColumnView>>,
+    icons: RefCell<HashMap<Panel, IconView>>,
+    bars: RefCell<HashMap<ColumnId, BarView>>,
     drag: Rc<Drag>,
 }
 
@@ -191,22 +218,37 @@ impl Dock {
             built: RefCell::default(),
             groups: RefCell::default(),
             columns: RefCell::default(),
+            icons: RefCell::default(),
+            bars: RefCell::default(),
             drag: Rc::default(),
         }
     }
 
-    /// Shows the dock as `layout` has it. Fronts, collapses and sizes
-    /// change in place, so focus stays; anything else rebuilds it.
+    /// Shows the dock as `layout` has it. Fronts, collapses, sizes and
+    /// menus change in place; anything else rebuilds it and puts the focus
+    /// back on the part it was on.
     pub(crate) fn show(&self, layout: &LayoutState, sizes: Sizes) {
         let shape = (shape(layout), sizes);
         if self.built.borrow().as_ref() != Some(&shape) {
+            let focus = self.focus();
             self.rebuild(layout, sizes);
             self.built.replace(Some(shape));
+            if let Some(focus) = focus {
+                self.grab(focus);
+            }
         }
         for column in all_columns(layout) {
+            if let Some(bar) = self.bars.borrow().get(&column.id) {
+                bar.menu.show(&column.menu);
+            }
             let Holds::Panels { size, groups, .. } = &column.holds else {
                 continue;
             };
+            for panel in groups.iter().flat_map(|group| &group.panels) {
+                if let Some(icon) = self.icons.borrow().get(&panel.panel) {
+                    icon.menu.show(&panel.menu);
+                }
+            }
             if let Some(view) = self.columns.borrow().get(&column.id) {
                 // lying across, a column is as thick as a group is long
                 match view.runs {
@@ -222,7 +264,52 @@ impl Dock {
             }
             for group in groups {
                 if let Some(view) = self.groups.borrow().get(&group.id) {
-                    view.update(group, &layout.words, sizes);
+                    view.update(group, sizes);
+                }
+            }
+        }
+    }
+
+    /// The part the keyboard focus is on.
+    fn focus(&self) -> Option<Focus> {
+        let focus = self.tools.slots().root()?.focus()?;
+        let on = |widget: &gtk::Widget| focus == *widget || focus.is_ancestor(widget);
+        let group = self
+            .groups
+            .borrow()
+            .values()
+            .find(|view| on(view.widget.upcast_ref()))
+            .map(|view| Focus::Panel(view.front.get()));
+        let icon = || {
+            let icons = self.icons.borrow();
+            let (panel, _) = icons
+                .iter()
+                .find(|(_, view)| on(view.button.upcast_ref()))?;
+            Some(Focus::Panel(*panel))
+        };
+        let bar = || {
+            let bars = self.bars.borrow();
+            let (column, _) = bars.iter().find(|(_, view)| on(view.button.upcast_ref()))?;
+            Some(Focus::Column(*column))
+        };
+        group.or_else(icon).or_else(bar)
+    }
+
+    /// Puts the keyboard focus on `part`, if it is still in the dock: on
+    /// the button its menu opens from.
+    fn grab(&self, part: Focus) {
+        match part {
+            Focus::Panel(panel) => {
+                let groups = self.groups.borrow();
+                if let Some(view) = groups.values().find(|view| view.tabs.holds(panel)) {
+                    view.button.grab_focus();
+                } else if let Some(view) = self.icons.borrow().get(&panel) {
+                    view.button.grab_focus();
+                }
+            }
+            Focus::Column(column) => {
+                if let Some(view) = self.bars.borrow().get(&column) {
+                    view.button.grab_focus();
                 }
             }
         }
@@ -237,6 +324,8 @@ impl Dock {
         }
         self.groups.borrow_mut().clear();
         self.columns.borrow_mut().clear();
+        self.icons.borrow_mut().clear();
+        self.bars.borrow_mut().clear();
         self.drag.reset(sizes.gap);
         let build = Build {
             dock: self,
@@ -458,12 +547,17 @@ impl Build<'_> {
                 .css_classes(["heading"])
                 .xalign(0.0)
                 .build();
+            let (more, menu) = self.menu_button();
+            heading.set_hexpand(true);
+            let head = gtk::Box::builder().spacing(self.sizes.padding).build();
+            head.append(&heading);
+            head.append(&more);
             let body = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .width_request(self.sizes.column)
                 .height_request(self.sizes.group)
                 .build();
-            body.append(&heading);
+            body.append(&head);
             body.append(&self.dock.content(panel, &self.words.unavailable));
             let popover = gtk::Popover::builder()
                 .child(&body)
@@ -486,6 +580,8 @@ impl Build<'_> {
                 Some((item, look))
             });
             icons.append(&button);
+            let view = IconView { button, menu };
+            self.dock.icons.borrow_mut().insert(panel.panel, view);
         }
         let (group, count) = (group.id, group.panels.len());
         self.dock.drag.land(&icons, Takes::Panels, move |_, _| {
@@ -509,13 +605,13 @@ impl Build<'_> {
         }
         let front = Rc::new(Cell::new(entry.front));
         let collapsed = Rc::new(Cell::new(entry.collapsed));
-        let menu = gio::Menu::new();
+        let (button, menu) = self.menu_button();
         let head = gtk::Box::builder()
             .spacing(self.sizes.padding)
             .css_classes([class::ROW])
             .build();
         head.append(tabs.widget());
-        head.append(&self.group_menu(entry.id, &menu, &front, &collapsed));
+        head.append(&button);
         let group = entry.id;
         let state = Rc::clone(&collapsed);
         let twice = gtk::GestureClick::new();
@@ -582,6 +678,8 @@ impl Build<'_> {
             pages,
             front,
             collapsed,
+            widget: widget.clone(),
+            button,
             menu,
             place,
             handle: None,
@@ -590,44 +688,17 @@ impl Build<'_> {
         (widget, view)
     }
 
-    /// The group's menu: close the panel in front or the whole group;
-    /// collapse or expand it.
-    fn group_menu(
-        &self,
-        group: GroupId,
-        menu: &gio::Menu,
-        front: &Rc<Cell<Panel>>,
-        collapsed: &Rc<Cell<bool>>,
-    ) -> gtk::MenuButton {
-        let actions = gio::SimpleActionGroup::new();
-        let close = gio::SimpleAction::new("close", None);
-        let shown = Rc::clone(front);
-        close.connect_activate(move |_, _| {
-            bridge::send(Command::DockClose { panel: shown.get() });
-        });
-        actions.add_action(&close);
-        let close_group = gio::SimpleAction::new("close-group", None);
-        close_group.connect_activate(move |_, _| bridge::send(Command::DockCloseGroup { group }));
-        actions.add_action(&close_group);
-        let collapse = gio::SimpleAction::new("collapse", None);
-        let state = Rc::clone(collapsed);
-        collapse.connect_activate(move |_, _| {
-            bridge::send(Command::DockCollapse {
-                group,
-                collapsed: !state.get(),
-            });
-        });
-        actions.add_action(&collapse);
-        fill_menu(menu, self.words, collapsed.get());
+    /// A button that opens a panel's menu, and the menu, still empty.
+    fn menu_button(&self) -> (gtk::MenuButton, PartMenu) {
         let button = gtk::MenuButton::builder()
             .icon_name(icon::named("ellipsis-vertical"))
-            .menu_model(menu)
             .tooltip_text(self.words.menu.as_str())
             .css_classes(["flat"])
             .build();
         button.update_property(&[gtk::accessible::Property::Label(self.words.menu.as_str())]);
-        button.insert_action_group("group", Some(&actions));
-        button
+        let menu = PartMenu::new(&button);
+        button.set_menu_model(Some(menu.model()));
+        (button, menu)
     }
 
     /// `content`, a group in a column running `runs`, with strips at its
@@ -685,11 +756,44 @@ impl Build<'_> {
         } else {
             bar.append(button);
         }
+        self.bar_menu(id, &bar, button, flank);
         // the strips show where a column lands; nothing follows the pointer
         self.dock.drag.carry(&bar, move |_, _| {
             Some((DockItem::Column { column: id }, Look::Bare))
         });
         bar
+    }
+
+    /// The menu of the column `id`, opened at `button` by a secondary
+    /// click on its `bar`, or by the menu keys on the button.
+    fn bar_menu(&self, id: ColumnId, bar: &gtk::Box, button: &gtk::Button, flank: Flank) {
+        let menu = PartMenu::new(button);
+        let popover = gtk::PopoverMenu::from_model(Some(menu.model()));
+        popover.set_position(flank.toward_documents());
+        popover.set_parent(button);
+        let secondary = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_SECONDARY)
+            .build();
+        let shown = popover.clone();
+        secondary.connect_pressed(move |_, _, _, _| shown.popup());
+        bar.add_controller(secondary);
+        let shown = popover.clone();
+        let open = gtk::CallbackAction::new(move |_, _| {
+            shown.popup();
+            glib::Propagation::Stop
+        });
+        let keys = gtk::ShortcutTrigger::parse_string("Menu|<Shift>F10");
+        let controller = gtk::ShortcutController::new();
+        controller.add_shortcut(gtk::Shortcut::new(keys, Some(open)));
+        button.add_controller(controller);
+        button.update_property(&[gtk::accessible::Property::HasPopup(true)]);
+        // the popover is the button's child only for placement
+        button.connect_destroy(move |_| popover.unparent());
+        let view = BarView {
+            button: button.clone(),
+            menu,
+        };
+        self.dock.bars.borrow_mut().insert(id, view);
     }
 
     /// A strip along `border` that takes a dragged item to `place`.
@@ -700,7 +804,7 @@ impl Build<'_> {
 
 impl GroupView {
     /// Brings the group to `entry`'s front, collapse and size.
-    fn update(&self, entry: &GroupEntry, words: &DockWords, sizes: Sizes) {
+    fn update(&self, entry: &GroupEntry, sizes: Sizes) {
         self.front.set(entry.front);
         self.collapsed.set(entry.collapsed);
         self.show_front(entry);
@@ -714,7 +818,10 @@ impl GroupView {
         if let Some(handle) = &self.handle {
             handle.set_can_target(own);
         }
-        fill_menu(&self.menu, words, entry.collapsed);
+        let mut panels = entry.panels.iter();
+        if let Some(front) = panels.find(|panel| panel.panel == entry.front) {
+            self.menu.show(&front.menu);
+        }
     }
 
     /// Brings `entry`'s front panel to the front: its tab and its page.
@@ -786,23 +893,6 @@ fn group_places(column: ColumnId, index: usize) -> [DockPlace; 2] {
     [index, index + 1].map(|at| DockPlace::Group { column, index: at })
 }
 
-/// The group menu's items for a group that is `collapsed` or not.
-fn fill_menu(menu: &gio::Menu, words: &DockWords, collapsed: bool) {
-    menu.remove_all();
-    let closing = gio::Menu::new();
-    closing.append(Some(words.close.as_str()), Some("group.close"));
-    closing.append(Some(words.close_group.as_str()), Some("group.close-group"));
-    menu.append_section(None, &closing);
-    let folding = gio::Menu::new();
-    let fold = if collapsed {
-        &words.expand
-    } else {
-        &words.collapse
-    };
-    folding.append(Some(fold.as_str()), Some("group.collapse"));
-    menu.append_section(None, &folding);
-}
-
 /// Takes a widget that outlives a rebuild out of its old place.
 fn detach(widget: &impl IsA<gtk::Widget>) {
     let Some(parent) = widget.parent() else {
@@ -817,8 +907,8 @@ fn detach(widget: &impl IsA<gtk::Widget>) {
     }
 }
 
-/// What a rebuild depends on: the layout without fronts, collapses and
-/// sizes, which change in place.
+/// What a rebuild depends on: the layout without fronts, collapses, sizes
+/// and menus, which change in place.
 fn shape(layout: &LayoutState) -> LayoutState {
     let mut shape = layout.clone();
     for column in shape
@@ -828,9 +918,13 @@ fn shape(layout: &LayoutState) -> LayoutState {
         .chain(&mut shape.top)
         .chain(&mut shape.bottom)
     {
+        column.menu = Vec::new();
         if let Holds::Panels { size, groups, .. } = &mut column.holds {
             *size = None;
             for group in groups {
+                for panel in &mut group.panels {
+                    panel.menu = Vec::new();
+                }
                 group.front = Panel::Color;
                 group.collapsed = false;
                 group.size = None;
