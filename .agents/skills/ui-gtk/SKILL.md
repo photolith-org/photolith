@@ -1,0 +1,66 @@
+---
+name: ui-gtk
+description: Change the Linux interface in apps/linux (GTK 4 and libadwaita). Use for any change to what its window shows or how it responds, including styles, design tokens, icons, focus, keyboard use and accessibility.
+---
+
+# Change the GTK interface
+
+The interface shows what the core publishes and sends commands. If a change needs a decision about the document, the tools or the layout, make that decision in the core first and publish the result.
+
+## How it fits together
+
+- `bridge.rs` is the only code that talks to the core. `Window::update` (`window.rs`) gives each changed topic to the module that shows it, usually through its `show`.
+- The comment at the top of each file says what it does. Read it before adding a file.
+- Use a stock widget if there is one. Check that it, and each method you call, exists in the pinned bindings (`cargo doc`).
+- Change widgets in place. Rebuild them only when what they are built from has changed: a rebuild closes open menus and loses the focus. The dock puts the focus back after one (`Dock::focus` and `Dock::grab`).
+
+## Looks
+
+- **Sizes and colors come from design tokens or the toolkit.** A new size is a token in four places: `design/tokens/tokens.toml`, with a comment saying where its value comes from; the list in `read` in `core/app/src/appearance.rs`; where it is used, through `length`; and, if `style.rs` uses it, the tokens its tests use.
+- **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
+- `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
+- What the core gives in screen order, such as the dock's columns, stands in a box set to left-to-right. Everything else follows the language.
+
+## Keyboard and accessibility
+
+- **Every control has a name** (`Property::Label`), and a tooltip if it shows only an icon. When several have the same name, describe each with what it is for (`Property::Description`).
+- **Every action works from the keyboard.** If it takes a drag, it also needs a way for the pointer without one. Menus that open on request use `context::opens`, which adds the menu keys.
+- **Go through the window with the Tab key.** `grab_focus` working, or a widget being focusable, does not mean Tab stops there: it skips an empty `gtk::Box`. To list the stops, call `child_focus(gtk::DirectionType::TabForward)` on the window from temporary code until it comes round.
+- **A scroll area that takes the focus needs a name** and a role that can have one. If everything in it takes the focus itself, make the area not focusable.
+- The focus is always visible, and nothing is shown by color alone.
+
+## Look at it
+
+Take a screenshot and look at it:
+
+```sh
+cargo xtask ui-shot --size 1280x900 --open <file> --arrange <steps>
+```
+
+It needs Podman, and shows nothing on your desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if what you changed cannot be reached. The font and the way it is drawn differ from a desktop's.
+
+To use your desktop instead, which shows a window for a moment, run the app with its own empty settings folders, so that yours are neither read nor changed:
+
+```sh
+mkdir -p target/shot/config target/shot/state
+XDG_CONFIG_HOME=$PWD/target/shot/config XDG_STATE_HOME=$PWD/target/shot/state \
+  cargo run -p photolith-gtk --features devtools -- \
+  --screenshot target/shot/window.png --size 1280x900
+```
+
+Look at a narrow window too. Check large text and a right-to-left language if the change could affect them; `LC_ALL=ar_AE.utf8 LANGUAGE=ar` gives the latter where that locale is installed.
+
+**Never run `dbus-run-session` on a desktop.** It starts a second set of the desktop's services, which can unmount folders the first set provides and other apps use.
+
+## What catches a missed step
+
+| Missed | Caught by |
+|---|---|
+| A color, font or size written out where it is used | `cargo xtask literals`, part of the check |
+| One that comes through a constant or a variable | **Nothing.** Look for it in the diff |
+| A token in only one of `tokens.toml` and `appearance.rs` | `the_token_file_has_every_palette_and_accent` |
+| Icons that were not made again | The check's `icons` step |
+| A blurred, moved or stretched canvas | `cargo xtask exact-pixels`, and the `window` job in CI. If the default layout changes, check that `AREA` in `xtask/src/exact_pixels.rs` is still inside the canvas |
+| A name, a Tab stop, visible focus, a way without a drag, or a good look | **Nothing.** Check them yourself |
+
+When you finish, say what you checked and what you did not. Real key presses, a drag with the pointer and a screen reader need a person.
