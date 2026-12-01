@@ -15,7 +15,7 @@ use crate::menu::MenuNode;
 use crate::text::{Message, Text};
 use crate::workspace::{
     COLUMN_SIZES, Column, ColumnId, DockPlace, Edge, GROUP_SIZES, GroupId, Holding, Lanes,
-    Workspace,
+    SIZE_STEP, Workspace,
 };
 
 /// One of the interface designs. Which one is shown follows the window's
@@ -300,6 +300,8 @@ pub struct DockLimits {
     pub columns: [u32; 2],
     /// A group's size along its column.
     pub groups: [u32; 2],
+    /// How much one step without a drag changes a size.
+    pub step: u32,
 }
 
 /// What the dock's own controls say.
@@ -319,6 +321,14 @@ pub struct DockWords {
     pub two_lanes: Text,
     /// Names the list of a group's panels whose tabs do not fit.
     pub more: Text,
+    /// Makes a column or a group a step larger.
+    pub larger: Text,
+    /// Makes a column or a group a step smaller.
+    pub smaller: Text,
+    /// Names the handle that resizes a column.
+    pub column_size: Text,
+    /// Names the handle that resizes a group.
+    pub group_size: Text,
 }
 
 impl Default for LayoutState {
@@ -349,6 +359,7 @@ impl Default for LayoutState {
 const LIMITS: DockLimits = DockLimits {
     columns: COLUMN_SIZES,
     groups: GROUP_SIZES,
+    step: SIZE_STEP,
 };
 
 /// One bar of the window.
@@ -492,6 +503,10 @@ pub(crate) fn desktop(
             one_lane: catalog.text(&Message::DockOneLane {}),
             two_lanes: catalog.text(&Message::DockTwoLanes {}),
             more: catalog.text(&Message::DockMore {}),
+            larger: catalog.text(&Message::DockLarger {}),
+            smaller: catalog.text(&Message::DockSmaller {}),
+            column_size: catalog.text(&Message::DockColumnSize {}),
+            group_size: catalog.text(&Message::DockGroupSize {}),
         },
     }
 }

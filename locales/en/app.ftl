@@ -433,6 +433,10 @@ dock-beside-left = Left of the Documents
 dock-beside-right = Right of the Documents
 dock-above = Above the Documents
 dock-below = Below the Documents
+dock-larger = Larger
+dock-smaller = Smaller
+dock-column-size = Column Size
+dock-group-size = Tab Group Size
 
 ## Preferences: the window's title, its categories, and each preference's
 ## name and a sentence saying what it does. The sentence shows under the name

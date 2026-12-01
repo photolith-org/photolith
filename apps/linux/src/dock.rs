@@ -30,7 +30,7 @@ use photolith::{
 };
 
 use self::drag::{Drag, Look, Takes};
-use self::resize::Handle;
+use self::resize::{Handle, Steps};
 use crate::bridge;
 use crate::context;
 use crate::groups::GroupsLayout;
@@ -438,7 +438,7 @@ impl Build<'_> {
                 runs: flank.runs(),
             };
             self.dock.columns.borrow_mut().insert(entry.id, view);
-            resize::column(&column, entry.id, flank, self.limits.columns)
+            resize::column(&column, entry.id, flank, self.limits, self.words)
         });
         Column {
             widget: column.upcast(),
@@ -488,16 +488,18 @@ impl Build<'_> {
                 let line = gtk::Separator::new(across(runs));
                 body.append(&line);
                 view.handle = Some(line.clone());
+                let keys = resize::group_keys(runs);
+                let steps = Steps::new(&line, &self.words.group_size, keys, self.words);
                 handles.push(Handle {
                     group: entry.id,
                     place,
                     line,
+                    steps,
                 });
             }
             self.dock.groups.borrow_mut().insert(entry.id, view);
         }
-        let (limits, reach) = (self.limits.groups, self.sizes.padding);
-        resize::groups(&body, &layout, handles, limits, reach);
+        resize::groups(&body, &layout, handles, self.limits, self.sizes.padding);
         let bar = self.bar(id, &fold, flank, true).upcast();
         (panel(&[bar, body.upcast()], runs), layout)
     }
@@ -799,6 +801,7 @@ impl GroupView {
         layout.set_size(*place, own.then_some(size));
         if let Some(handle) = &self.handle {
             handle.set_can_target(own);
+            handle.set_focusable(own);
         }
         let mut panels = entry.panels.iter();
         if let Some(front) = panels.find(|panel| panel.panel == entry.front) {

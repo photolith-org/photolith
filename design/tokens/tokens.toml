@@ -58,6 +58,8 @@ drop-zone = 16
 # thickness of the line showing where a dragged panel would land; chosen,
 # a little bolder than libadwaita's 2-pixel focus ring so it reads at a glance
 drop-line = 3
+# thickness of the focus ring around a handle: libadwaita's
+focus-ring = 2
 
 # The background around the panels (the header, the options and status
 # bars, the gaps) is opaque by default; these apply when transparency

@@ -279,6 +279,7 @@ fn read(file: &str) -> Result<Tokens, String> {
         "preferences-height",
         "drop-zone",
         "drop-line",
+        "focus-ring",
     ] {
         tokens.push(layout.length(key, format!("layout.{key}"))?);
     }

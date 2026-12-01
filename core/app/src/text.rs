@@ -953,6 +953,14 @@ messages! {
     DockAbove = "dock-above" {}
     /// Moves something to a column below the documents.
     DockBelow = "dock-below" {}
+    /// Makes a column or a group larger.
+    DockLarger = "dock-larger" {}
+    /// Makes a column or a group smaller.
+    DockSmaller = "dock-smaller" {}
+    /// The name of the handle that resizes a column.
+    DockColumnSize = "dock-column-size" {}
+    /// The name of the handle that resizes a panel group.
+    DockGroupSize = "dock-group-size" {}
     /// The name of the command that reports the user's settings.
     CommandEnvironmentChange = "command-environment-change" {}
     /// The name of the command that says what floating bars cover.

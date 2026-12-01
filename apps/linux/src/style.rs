@@ -142,6 +142,9 @@ pub(crate) mod class {
     pub(crate) const DROP_ZONE: &str = "drop-zone";
     /// The line a drop zone shows while something would land there.
     pub(crate) const DROP_LINE: &str = "drop-line";
+    /// A handle that resizes a part of the dock: shows the focus, which
+    /// libadwaita draws on no separator.
+    pub(crate) const HANDLE: &str = "resize-handle";
 }
 
 /// Sets the toolkit's mode and the stylesheet the published tokens ask for.
@@ -192,15 +195,26 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
 
 /// The rules for our own pieces, in libadwaita's colors.
 fn rules(tokens: &[TokenEntry]) -> String {
-    let (Some(gap), Some(pad), Some(row), Some(line), Some(radius), Some(control), Some(corner)) = (
+    let (
+        Some(gap),
+        Some(pad),
+        Some(row),
+        Some(line),
+        Some(ring),
+        Some(radius),
+        Some(control),
+        Some(corner),
+    ) = (
         length(tokens, "layout.gap"),
         length(tokens, "layout.padding"),
         length(tokens, "layout.row"),
         length(tokens, "layout.drop-line"),
+        length(tokens, "layout.focus-ring"),
         length(tokens, "layout.content-radius"),
         length(tokens, "layout.control-radius"),
         length(tokens, "layout.corner-icon"),
-    ) else {
+    )
+    else {
         return String::new();
     };
     let documents = class::DOCUMENTS;
@@ -223,6 +237,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let check = class::CHECK;
     let zone = class::DROP_ZONE;
     let mark = class::DROP_LINE;
+    let handle = class::HANDLE;
     // the tab row's tabs as far from its ends as from its top and foot:
     // libadwaita's tab box keeps them further, so it is pulled out by the
     // difference; as wide as it is pulled at least, so its least width
@@ -276,6 +291,7 @@ button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding
 .{zone}:drop(active) {{ box-shadow: none; }}
 .{zone} > .{mark} {{ min-width: {line}px; min-height: {line}px; border-radius: {line}px; }}
 .{zone}:drop(active) > .{mark} {{ background-color: var(--accent-bg-color); }}
+.{handle}:focus-visible {{ outline: {ring}px solid var(--accent-color); }}
 "
     )
 }
@@ -357,6 +373,7 @@ mod tests {
             token("layout.padding", TokenValue::Length(2)),
             token("layout.row", TokenValue::Length(30)),
             token("layout.drop-line", TokenValue::Length(4)),
+            token("layout.focus-ring", TokenValue::Length(6)),
             token("layout.content-radius", TokenValue::Length(7)),
             token("layout.control-radius", TokenValue::Length(3)),
             token("layout.corner-icon", TokenValue::Length(11)),
@@ -368,6 +385,7 @@ mod tests {
         let css = rules(&layout());
         assert!(css.contains("padding-left: 5px"), "{css}");
         assert!(css.contains("min-height: 4px"), "{css}");
+        assert!(css.contains("outline: 6px solid"), "{css}");
         assert!(css.contains("border-radius: 7px"), "{css}");
         assert!(css.contains("border-radius: 3px"), "{css}");
         assert!(css.contains(".control-row { padding: 2px; }"), "{css}");

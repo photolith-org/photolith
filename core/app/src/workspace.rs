@@ -117,6 +117,10 @@ pub(crate) const COLUMN_SIZES: [u32; 2] = [220, 720];
 /// device-independent pixels. Chosen: its tabs and a few rows at the least.
 pub(crate) const GROUP_SIZES: [u32; 2] = [96, 2000];
 
+/// How much a step without a drag changes a size, in device-independent
+/// pixels. Chosen: a visible change, yet fine enough to choose by.
+pub(crate) const SIZE_STEP: u32 = 16;
+
 /// How the panels stand at first, and after a reset: the reference's
 /// default without its online panels, beside the documents at their end
 /// edge. Columns from the documents outward, each folded or open, with its
