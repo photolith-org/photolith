@@ -20,6 +20,7 @@ mod literals;
 mod names;
 mod sample;
 mod setup;
+mod ui_shot;
 mod workspace;
 
 use std::process::ExitCode;
@@ -28,7 +29,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 12] = [
+const COMMANDS: [(&str, &str); 13] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -55,6 +56,10 @@ const COMMANDS: [(&str, &str); 12] = [
         "make a picture that measurements use: sample large-image",
     ),
     ("bench", "measure how quickly the core answers"),
+    (
+        "ui-shot",
+        "take a screenshot of the app without a display, in Podman",
+    ),
     ("hook", "the checks behind a git hook in .githooks"),
 ];
 
@@ -79,8 +84,19 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
     ("discard", "delete them"),
 ];
 
+/// Options of `ui-shot`, with the line shown by `cargo xtask help`.
+const UI_SHOT_OPTIONS: [(&str, &str); 4] = [
+    ("--scale <scale>", "the display's scale: 1, 1.25, 1.5 or 2"),
+    ("--open <file>", "a file to open"),
+    ("--size <WxH>", "the window's size"),
+    (
+        "--arrange <steps>",
+        "steps of the app's own screenshot option",
+    ),
+];
+
 /// Commands reserved for work that has not started.
-const PLANNED: [&str; 3] = ["fuzz", "corpus", "ui-shot"];
+const PLANNED: [&str; 2] = ["fuzz", "corpus"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -117,6 +133,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "icons" => without_options(command, options).and_then(|()| icons::run()),
         "sample" => sample::run(options),
         "bench" => without_options(command, options).and_then(|()| bench::run()),
+        "ui-shot" => ui_shot::run(options),
         "hook" => hook::run(options),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))
@@ -160,6 +177,7 @@ fn print_help() {
         let options: &[(&str, &str)] = match name {
             "check" => &CHECK_OPTIONS,
             "golden" => &GOLDEN_OPTIONS,
+            "ui-shot" => &UI_SHOT_OPTIONS,
             _ => &[],
         };
         for (option, meaning) in options {

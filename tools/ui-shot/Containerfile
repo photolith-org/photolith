@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Where `cargo xtask ui-shot` shows the app without a display. Build it where
+# it is needed and never upload it: that would distribute everything the
+# display server brings with it. The CI image does without them.
+#
+# The base is the CI image's; a test in xtask fails if the two disagree.
+
+FROM registry.fedoraproject.org/fedora:45@sha256:b174cd5906c712f59a675cc85ea2ca8ff3bcf3643f1a1f3bc4e14dc28bcf1872
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+        gtk4 libadwaita default-fonts-core-sans mutter dbus-daemon \
+    && dnf clean all
