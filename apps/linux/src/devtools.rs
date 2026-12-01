@@ -7,12 +7,15 @@
 //! the preferences, step `preferences`), waits until it has painted what
 //! the core published, writes it to a PNG and quits. The PNG has the
 //! display's own pixels, so its size follows the display's scale.
+//! `--measure-pan <image> <other image>` measures frames: see [`measure`].
 
 #![allow(
     clippy::print_stdout,
     clippy::print_stderr,
     reason = "a development tool: the terminal is its interface"
 )]
+
+mod measure;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -35,7 +38,7 @@ const LOOK: Duration = Duration::from_millis(50);
 const QUIET: Duration = Duration::from_secs(1);
 
 /// What a screenshot run was asked for.
-pub(crate) struct Screenshot {
+struct Screenshot {
     out: PathBuf,
     open: Option<PathBuf>,
     size: Option<(i32, i32)>,
@@ -48,7 +51,7 @@ impl Screenshot {
     /// # Errors
     ///
     /// When the options are malformed.
-    pub(crate) fn from_args(args: &[String]) -> Result<Option<Self>, String> {
+    fn from_args(args: &[String]) -> Result<Option<Self>, String> {
         let mut out = None;
         let mut open = None;
         let mut size = None;
@@ -92,7 +95,7 @@ impl Screenshot {
     }
 
     /// Runs `app` until the screenshot is written.
-    pub(crate) fn run(self, app: &adw::Application) -> glib::ExitCode {
+    fn run(self, app: &adw::Application) -> glib::ExitCode {
         // a separate instance, so a running Photolith is left alone
         app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
         let failed = Rc::new(Cell::new(false));
@@ -118,9 +121,25 @@ impl Screenshot {
     }
 }
 
+/// Does what `args` ask for; `None` when that is a normal run.
+pub(crate) fn run(app: &adw::Application, args: &[String]) -> Option<glib::ExitCode> {
+    if let [option, images @ ..] = args
+        && option == "--measure-pan"
+    {
+        return Some(match images {
+            [image, other] => measure::run(app, image, other),
+            _ => refuse("--measure-pan takes two images"),
+        });
+    }
+    match Screenshot::from_args(args) {
+        Ok(shot) => shot.map(|shot| shot.run(app)),
+        Err(problem) => Some(refuse(&problem)),
+    }
+}
+
 /// Says what is wrong with the options, on the terminal: the log is not
 /// there yet.
-pub(crate) fn refuse(problem: &str) -> glib::ExitCode {
+fn refuse(problem: &str) -> glib::ExitCode {
     eprintln!("error: {problem}");
     glib::ExitCode::FAILURE
 }

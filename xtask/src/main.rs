@@ -89,6 +89,10 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
     ("discard", "delete them"),
 ];
 
+/// Options of `bench`, with the line shown by `cargo xtask help`.
+const BENCH_OPTIONS: [(&str, &str); 1] =
+    [("--window", "the window's frames, on this machine's display")];
+
 /// Options of `ui-shot`, with the line shown by `cargo xtask help`.
 const UI_SHOT_OPTIONS: [(&str, &str); 5] = [
     ("--app <file>", "the app, when it is built already"),
@@ -138,7 +142,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "golden" => golden::run(&golden::action(options)?),
         "icons" => without_options(command, options).and_then(|()| icons::run()),
         "sample" => sample::run(options),
-        "bench" => without_options(command, options).and_then(|()| bench::run()),
+        "bench" => bench::run(options),
         "ui-shot" => ui_shot::run(options),
         "exact-pixels" => exact_pixels::run(options),
         "hook" => hook::run(options),
@@ -184,6 +188,7 @@ fn print_help() {
         let options: &[(&str, &str)] = match name {
             "check" => &CHECK_OPTIONS,
             "golden" => &GOLDEN_OPTIONS,
+            "bench" => &BENCH_OPTIONS,
             "ui-shot" => &UI_SHOT_OPTIONS,
             "exact-pixels" => &UI_SHOT_OPTIONS[..1],
             _ => &[],

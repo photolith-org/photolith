@@ -58,10 +58,8 @@ fn main() -> glib::ExitCode {
     #[cfg(feature = "devtools")]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        match devtools::Screenshot::from_args(&args) {
-            Ok(Some(shot)) => return shot.run(&app),
-            Ok(None) => {}
-            Err(problem) => return devtools::refuse(&problem),
+        if let Some(code) = devtools::run(&app, &args) {
+            return code;
         }
     }
     app.run()
