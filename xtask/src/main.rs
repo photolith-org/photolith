@@ -9,6 +9,7 @@
     reason = "a command-line tool: the terminal is its interface"
 )]
 
+mod bench;
 mod check;
 mod command;
 mod golden;
@@ -27,7 +28,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 11] = [
+const COMMANDS: [(&str, &str); 12] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -53,6 +54,7 @@ const COMMANDS: [(&str, &str); 11] = [
         "sample",
         "make a picture that measurements use: sample large-image",
     ),
+    ("bench", "measure how quickly the core answers"),
     ("hook", "the checks behind a git hook in .githooks"),
 ];
 
@@ -78,7 +80,7 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
 ];
 
 /// Commands reserved for work that has not started.
-const PLANNED: [&str; 4] = ["fuzz", "bench", "corpus", "ui-shot"];
+const PLANNED: [&str; 3] = ["fuzz", "corpus", "ui-shot"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -114,6 +116,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "golden" => golden::run(&golden::action(options)?),
         "icons" => without_options(command, options).and_then(|()| icons::run()),
         "sample" => sample::run(options),
+        "bench" => without_options(command, options).and_then(|()| bench::run()),
         "hook" => hook::run(options),
         planned if PLANNED.contains(&planned) => {
             Err(Failure(format!("`{planned}` is not available yet")))

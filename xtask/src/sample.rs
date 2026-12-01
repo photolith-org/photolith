@@ -15,10 +15,16 @@ pub(crate) fn run(options: &[String]) -> Result<()> {
             "`sample` takes the name of one sample, such as `large-image`".to_owned(),
         ));
     };
+    make(name).map(drop)
+}
+
+/// Makes the sample `name` and gives its path under the workspace root.
+pub(crate) fn make(name: &str) -> Result<String> {
     // an unoptimized build takes many times as long
     let args = ["run", "--release", "--locked", "--package"];
-    let program = ["photolith-sample", "--", name.as_str(), FOLDER];
-    command::run(command::cargo(), &[args, program].concat())
+    let program = ["photolith-sample", "--", name, FOLDER];
+    command::run(command::cargo(), &[args, program].concat())?;
+    Ok(format!("{FOLDER}/{name}.png"))
 }
 
 #[cfg(test)]

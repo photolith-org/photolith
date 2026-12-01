@@ -15,6 +15,7 @@ members = [
   "core/psd-map",
   "core/render",
   "core/tools",
+  "tools/bench",
   "tools/golden",
   "tools/sample",
   "tools/scenario",

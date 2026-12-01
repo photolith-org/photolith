@@ -724,6 +724,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "photolith-bench"
+version = "0.0.0"
+dependencies = [
+ "photolith",
+ "photolith-scenario",
+]
+
+[[package]]
 name = "photolith-codecs"
 version = "0.0.0"
 dependencies = [
