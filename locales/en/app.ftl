@@ -415,18 +415,19 @@ dock-one-lane = Show Tools in One Column
 dock-two-lanes = Show Tools in Two Columns
 dock-more = More Panels
 
-## Preferences: the window's title, its areas, and each preference's name
-## and a sentence saying what it does.
+## Preferences: the window's title, its categories, and each preference's
+## name and a sentence saying what it does. The sentence shows under the name
+## only where the name does not say it.
 
 preferences-title = Preferences
-preference-area-appearance = Appearance
-preference-area-memory = Memory
+preference-category-appearance = Appearance
+preference-category-memory = Memory
 preference-theme = Theme
 preference-theme-about = The gray tones of windows and panels. “System” uses your desktop’s own colors and its light or dark setting.
 preference-accent = Accent color
 preference-accent-about = The color of highlighted controls.
 preference-transparency = Transparency effects
-preference-transparency-about = The image shows through the bars and panels over it, blurred.
+preference-transparency-about = The image shows through the bars around it, blurred.
 preference-memory-limit = Memory limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 

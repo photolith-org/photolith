@@ -12,6 +12,7 @@ use toml::{Table, Value};
 
 use crate::preferences::Choice;
 use crate::text::Message;
+use crate::topics::ColorLook;
 
 /// Compiled in, so the core reads no file.
 const TOKEN_FILE: &str = include_str!("../../../design/tokens/tokens.toml");
@@ -41,6 +42,28 @@ pub(crate) static ACCENTS: [Choice; 11] = [
     Choice::new("slate", Message::AccentSlate {}),
     Choice::new("white", Message::AccentWhite {}),
 ];
+
+/// The colors a preference chooses among.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Colors {
+    /// The interface themes, each shown as its window's tone.
+    Themes,
+    /// The accents, each shown in the shade for the mode in use.
+    Accents,
+}
+
+impl Colors {
+    /// The colors, in the order to offer them.
+    pub(crate) const fn choices(self) -> &'static [Choice] {
+        match self {
+            Self::Themes => &THEMES,
+            Self::Accents => &ACCENTS,
+        }
+    }
+}
+
+/// The icon in the project's set for a color the system decides.
+const SYSTEM_ICON: &str = "monitor";
 
 /// Whether the bars and panels over the canvas let it show through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +147,16 @@ struct Accent {
     id: String,
     dark: Vec<TokenEntry>,
     light: Vec<TokenEntry>,
+}
+
+impl Accent {
+    /// Its shades for `mode`.
+    fn shades(&self, mode: Mode) -> &[TokenEntry] {
+        match mode {
+            Mode::Dark => &self.dark,
+            Mode::Light => &self.light,
+        }
+    }
 }
 
 /// The token file, checked against the schema.
@@ -242,6 +275,8 @@ fn read(file: &str) -> Result<Tokens, String> {
         "control-radius",
         "corner-icon",
         "tab-least",
+        "preferences-width",
+        "preferences-height",
         "drop-zone",
         "drop-line",
     ] {
@@ -354,6 +389,45 @@ impl Tokens {
         }
     }
 
+    fn palette(&self, theme: &str) -> Option<&Palette> {
+        self.palettes.iter().find(|palette| palette.id == theme)
+    }
+
+    fn accent(&self, id: &str) -> Option<&Accent> {
+        self.accents.iter().find(|accent| accent.id == id)
+    }
+
+    /// The mode in use under `theme`: its palette's, or under the system
+    /// theme `platform`, the system's own.
+    pub(crate) fn mode(&self, theme: &str, platform: Mode) -> Mode {
+        self.palette(theme).map_or(platform, |palette| palette.mode)
+    }
+
+    /// How the color `id` among `colors` is shown while `mode` is in use.
+    /// The system's own has no tokens here, so it is an icon.
+    pub(crate) fn look(&self, colors: Colors, id: &str, mode: Mode) -> ColorLook {
+        let (tokens, key) = match colors {
+            Colors::Themes => {
+                let palette = self.palette(id);
+                (palette.map(|palette| &*palette.surfaces), "surface.window")
+            }
+            Colors::Accents => {
+                let accent = self.accent(id);
+                (
+                    accent.map(|accent| accent.shades(mode)),
+                    "accent.background",
+                )
+            }
+        };
+        let color = tokens
+            .and_then(|tokens| tokens.iter().find(|token| token.key == key))
+            .map(|token| token.value);
+        match color {
+            Some(TokenValue::Color([red, green, blue, _])) => ColorLook::Swatch([red, green, blue]),
+            _ => ColorLook::Icon(SYSTEM_ICON.to_owned()),
+        }
+    }
+
     /// What applies under `theme`, `accent` and `transparency`. `platform`
     /// is the system's own mode, which picks the accent's shades under the
     /// system theme.
@@ -365,17 +439,13 @@ impl Tokens {
         platform: Mode,
     ) -> AppearanceState {
         let mut tokens = self.canvas.clone();
-        let palette = self.palettes.iter().find(|palette| palette.id == theme);
+        let palette = self.palette(theme);
         if let Some(palette) = palette {
             tokens.extend(palette.surfaces.iter().cloned());
         }
-        let mode = palette.map_or(platform, |palette| palette.mode);
-        if let Some(accent) = self.accents.iter().find(|candidate| candidate.id == accent) {
-            let shades = match mode {
-                Mode::Dark => &accent.dark,
-                Mode::Light => &accent.light,
-            };
-            tokens.extend(shades.iter().cloned());
+        if let Some(accent) = self.accent(accent) {
+            let mode = self.mode(theme, platform);
+            tokens.extend(accent.shades(mode).iter().cloned());
         }
         if transparency == Transparency::On {
             tokens.extend(self.transparency.iter().cloned());
@@ -390,7 +460,9 @@ impl Tokens {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, TOKEN_FILE, TokenValue, Transparency, color, read};
+    use super::{
+        ColorLook, Colors, Mode, SYSTEM_ICON, TOKEN_FILE, TokenValue, Transparency, color, read,
+    };
 
     fn value(state: &super::AppearanceState, key: &str) -> Option<TokenValue> {
         state
@@ -512,6 +584,37 @@ mod tests {
             text("system", Mode::Light),
             Some(TokenValue::Color([0x04, 0x61, 0xbe, 255]))
         );
+    }
+
+    #[test]
+    fn a_theme_is_shown_as_its_windows_tone_and_an_accent_in_the_shade_in_use() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        let theme = |id| tokens.look(Colors::Themes, id, Mode::Dark);
+        assert_eq!(theme("dark"), ColorLook::Swatch([0x2e; 3]));
+        assert_eq!(theme("light"), ColorLook::Swatch([0xeb; 3]));
+        let white = |mode| tokens.look(Colors::Accents, "white", mode);
+        assert_eq!(white(Mode::Dark), ColorLook::Swatch([0xff; 3]));
+        assert_eq!(white(Mode::Light), ColorLook::Swatch([0; 3]));
+    }
+
+    #[test]
+    fn only_the_systems_own_color_is_shown_as_an_icon() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        for colors in [Colors::Themes, Colors::Accents] {
+            let icons: Vec<&str> = colors
+                .choices()
+                .iter()
+                .map(|choice| choice.id)
+                .filter(|id| {
+                    tokens.look(colors, id, Mode::Dark) == ColorLook::Icon(SYSTEM_ICON.to_owned())
+                })
+                .collect();
+            assert_eq!(icons, ["system"], "{colors:?}");
+        }
+        let manifest: toml::Table = include_str!("../../../design/icons/manifest.toml")
+            .parse()
+            .unwrap();
+        assert!(manifest["icons"].get(SYSTEM_ICON).is_some());
     }
 
     #[test]

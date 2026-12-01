@@ -127,6 +127,17 @@ pub(crate) mod class {
     /// A button no larger than what it shows, its icon small: the swatches
     /// and their corner buttons under the tools.
     pub(crate) const TIGHT: &str = "tight";
+    /// A preference's name over the colors it offers, as far inside its row
+    /// as libadwaita keeps a row's name.
+    pub(crate) const COLORS: &str = "colors";
+    /// A color a preference offers: a round button a control's size, its
+    /// edge showing around the color while it is pressed or pointed at.
+    pub(crate) const COLOR: &str = "color";
+    /// The color itself, or its icon, round.
+    pub(crate) const DISC: &str = "disc";
+    /// The check mark on the chosen color: in the accent, so it reads on
+    /// any color.
+    pub(crate) const CHECK: &str = "check";
     /// A strip along an edge where a dragged panel can land.
     pub(crate) const DROP_ZONE: &str = "drop-zone";
     /// The line a drop zone shows while something would land there.
@@ -206,6 +217,10 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let grip = class::GRIP;
     let swatch = class::SWATCH;
     let tight = class::TIGHT;
+    let colors = class::COLORS;
+    let color = class::COLOR;
+    let disc = class::DISC;
+    let check = class::CHECK;
     let zone = class::DROP_ZONE;
     let mark = class::DROP_LINE;
     // the tab row's tabs as far from its ends as from its top and foot:
@@ -216,6 +231,10 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let pulled = 2 * pull;
     // what a row holds inside its padding
     let inside = row - 2 * pad;
+    // libadwaita keeps a row's name 12 pixels in, two gaps
+    let inset = 2 * gap;
+    // a color inside its button's edge
+    let color_size = inside - 2 * pad;
     // the window's own tone over the canvas, whole, or a share of it over
     // the canvas blurred
     let (tint, blurred) = match (
@@ -250,6 +269,10 @@ tabbar.{document_tabs} tabbox {{ padding-top: {pad}px; padding-bottom: {pad}px; 
 .{tabs} > button {{ font-weight: normal; padding-left: {gap}px; padding-right: {gap}px; }}
 .{swatch} {{ border-radius: {control}px; }}
 button.{tight} {{ min-height: 0; min-width: 0; padding: 0; -gtk-icon-size: {corner}px; }}
+.{colors} {{ padding: {inset}px; border-spacing: {gap}px; }}
+button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding: {pad}px; }}
+.{disc} {{ border-radius: 50%; }}
+.{check} {{ background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 50%; -gtk-icon-size: {corner}px; }}
 .{zone}:drop(active) {{ box-shadow: none; }}
 .{zone} > .{mark} {{ min-width: {line}px; min-height: {line}px; border-radius: {line}px; }}
 .{zone}:drop(active) > .{mark} {{ background-color: var(--accent-bg-color); }}
@@ -353,6 +376,15 @@ mod tests {
         assert!(css.contains("margin-left: -3px"), "{css}");
         assert!(css.contains("min-width: 6px"), "{css}");
         assert!(css.contains("-gtk-icon-size: 11px"), "{css}");
+        // a color and its button's edge are as large as a control: 26
+        assert!(
+            css.contains("min-width: 22px; min-height: 22px; padding: 2px;"),
+            "{css}"
+        );
+        assert!(
+            css.contains(".colors { padding: 10px; border-spacing: 5px; }"),
+            "{css}"
+        );
     }
 
     #[test]

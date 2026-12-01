@@ -1,35 +1,60 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The preferences window, made from the core's table: a group per area, a
-//! row per preference, a choice as a combo row and a number as a spin row.
-//! A change is sent as a command; the rows show what the core publishes
-//! back.
+//! The preferences window, made from the core's table: the categories in a
+//! sidebar and the chosen one's settings beside it, in groups. Colors stand
+//! side by side, a check mark on the chosen one; a number is a spin row, on
+//! or off a switch row. A change is sent as a command; the window shows
+//! what the core publishes back.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use photolith::{Command, PreferenceEntry, PreferenceRange, PreferenceValue, PreferencesState};
+use photolith::{
+    ColorEntry, ColorLook, Command, PreferenceEntry, PreferenceRange, PreferenceValue,
+    PreferencesState,
+};
 
 use crate::bridge;
+use crate::colors;
+use crate::icon;
+use crate::style::class;
 
-/// A row and what it sets.
-struct Row {
-    key: String,
-    widget: Widget,
+/// The window's sizes from the layout tokens, in pixels.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sizes {
+    pub(crate) width: i32,
+    pub(crate) height: i32,
+    /// Between the colors a preference offers.
+    pub(crate) spacing: i32,
 }
 
-enum Widget {
-    /// A choice, and the values in the order it lists them.
-    Choice(adw::ComboRow, Vec<String>),
+/// A preference's row and what it is set with.
+enum Row {
+    /// The colors offered, in order.
+    Colors(adw::PreferencesRow, Vec<Choice>),
     Number(adw::SpinRow),
     Switch(adw::SwitchRow),
 }
 
+/// One color offered: a button, pressed while its color is the chosen one.
+struct Choice {
+    button: gtk::ToggleButton,
+    /// The color or its icon, under the check mark.
+    face: gtk::Overlay,
+    /// How it was last shown.
+    look: RefCell<Option<ColorLook>>,
+}
+
 /// The window while it is shown.
 struct Shown {
-    dialog: adw::PreferencesDialog,
+    dialog: adw::Dialog,
+    sidebar: adw::NavigationPage,
+    pages: adw::ViewStack,
+    /// The page of each category, in order.
+    categories: Vec<adw::PreferencesPage>,
+    /// The row of each preference, in order.
     rows: Vec<Row>,
 }
 
@@ -37,6 +62,7 @@ struct Shown {
 pub(crate) struct Preferences {
     /// The preferences as last published; a row sends only what differs.
     state: Rc<RefCell<PreferencesState>>,
+    sizes: Cell<Sizes>,
     shown: Rc<RefCell<Option<Shown>>>,
 }
 
@@ -47,21 +73,22 @@ impl Preferences {
             shown.dialog.present(Some(parent));
             return;
         }
-        let dialog = adw::PreferencesDialog::new();
-        let rows = self.fill(&dialog);
-        let shown = Rc::downgrade(&self.shown);
-        dialog.connect_closed(move |_| {
-            if let Some(shown) = shown.upgrade() {
-                shown.replace(None);
+        let mut shown = Shown::new(self.sizes.get());
+        self.fill(&mut shown);
+        let closed = Rc::downgrade(&self.shown);
+        shown.dialog.connect_closed(move |_| {
+            if let Some(closed) = closed.upgrade() {
+                closed.replace(None);
             }
         });
-        dialog.present(Some(parent));
-        self.shown.replace(Some(Shown { dialog, rows }));
+        shown.dialog.present(Some(parent));
+        self.shown.replace(Some(shown));
     }
 
-    /// Brings the window, if shown, up to `state`: the values in place, so
-    /// focus stays, or every row anew when the words changed.
-    pub(crate) fn show(&self, state: &PreferencesState) {
+    /// Brings the window, if shown, up to `state`: the values and colors in
+    /// place, so focus stays, or every row anew when the words changed.
+    pub(crate) fn show(&self, state: &PreferencesState, sizes: Sizes) {
+        self.sizes.set(sizes);
         let words_changed = words(&self.state.borrow()) != words(state);
         self.state.replace(state.clone());
         let mut shown = self.shown.borrow_mut();
@@ -69,122 +96,281 @@ impl Preferences {
             return;
         };
         if words_changed {
-            if let Some(page) = shown.dialog.visible_page() {
-                shown.dialog.remove(&page);
-            }
-            shown.rows = self.fill(&shown.dialog);
+            self.fill(shown);
             return;
         }
-        for row in &shown.rows {
-            let value = state
-                .areas
-                .iter()
-                .flat_map(|area| &area.preferences)
-                .find(|entry| entry.key == row.key)
-                .map(|entry| &entry.value);
-            match (&row.widget, value) {
-                (Widget::Choice(combo, ids), Some(PreferenceValue::Choice(id))) => {
-                    if let Some(index) = position(ids, id) {
-                        combo.set_selected(index);
-                    }
-                }
-                (Widget::Number(spin), Some(PreferenceValue::Number(number))) => {
-                    spin.set_value(real(*number));
-                }
-                (Widget::Switch(switch), Some(PreferenceValue::Switch(on))) => {
-                    switch.set_active(*on);
-                }
-                _ => {}
-            }
+        for (row, entry) in shown.rows.iter().zip(state.entries()) {
+            row.show(entry);
         }
     }
 
-    /// Puts the preferences as last published into `dialog`.
-    fn fill(&self, dialog: &adw::PreferencesDialog) -> Vec<Row> {
+    /// Puts the preferences as last published into `shown`, the category
+    /// it showed still shown.
+    fn fill(&self, shown: &mut Shown) {
         let state = self.state.borrow();
-        dialog.set_title(state.title.as_str());
-        let page = adw::PreferencesPage::new();
-        let mut rows = Vec::new();
-        for area in &state.areas {
-            let group = adw::PreferencesGroup::builder()
-                .title(area.name.as_str())
-                .build();
-            for entry in &area.preferences {
-                let row = self.row(entry);
-                match &row.widget {
-                    Widget::Choice(combo, _) => group.add(combo),
-                    Widget::Number(spin) => group.add(spin),
-                    Widget::Switch(switch) => group.add(switch),
-                }
-                rows.push(row);
-            }
-            page.add(&group);
+        shown.dialog.set_title(state.title.as_str());
+        shown.sidebar.set_title(state.title.as_str());
+        let open = shown.pages.visible_child_name();
+        shown.rows.clear();
+        for page in shown.categories.drain(..) {
+            shown.pages.remove(&page);
         }
-        dialog.add(&page);
-        rows
+        for category in &state.categories {
+            let page = adw::PreferencesPage::new();
+            for entries in &category.groups {
+                let group = adw::PreferencesGroup::new();
+                for entry in entries {
+                    let row = self.row(entry);
+                    group.add(row.widget());
+                    shown.rows.push(row);
+                }
+                page.add(&group);
+            }
+            shown.pages.add_titled_with_icon(
+                &page,
+                Some(&category.id),
+                category.name.as_str(),
+                &icon::named(&category.icon),
+            );
+            shown.categories.push(page);
+        }
+        if let Some(open) = open {
+            shown.pages.set_visible_child_name(&open);
+        }
     }
 
     /// The row for `entry`, sending what the user sets in it.
     fn row(&self, entry: &PreferenceEntry) -> Row {
-        let key = entry.key.clone();
-        let widget = match (&entry.range, &entry.value) {
-            (PreferenceRange::Choice { choices }, value) => {
-                let names: Vec<&str> = choices.iter().map(|choice| choice.name.as_str()).collect();
-                let ids: Vec<String> = choices.iter().map(|choice| choice.id.clone()).collect();
-                let combo = adw::ComboRow::builder()
-                    .title(entry.label.as_str())
-                    .subtitle(entry.description.as_str())
-                    .model(&gtk::StringList::new(&names))
-                    .build();
-                if let PreferenceValue::Choice(id) = value
-                    && let Some(index) = position(&ids, id)
-                {
-                    combo.set_selected(index);
-                }
-                let (offered, sent, published) = (ids.clone(), key.clone(), Rc::clone(&self.state));
-                combo.connect_selected_notify(move |combo| {
-                    let chosen = usize::try_from(combo.selected())
-                        .ok()
-                        .and_then(|index| offered.get(index));
-                    if let Some(id) = chosen {
-                        set(&published, &sent, PreferenceValue::Choice(id.clone()));
-                    }
-                });
-                Widget::Choice(combo, ids)
-            }
-            (PreferenceRange::Number { min, max }, value) => {
+        let (key, published) = (entry.key.clone(), Rc::clone(&self.state));
+        let row = match &entry.range {
+            PreferenceRange::Color { colors } => self.color_row(entry, colors),
+            PreferenceRange::Number { min, max } => {
                 let spin = adw::SpinRow::with_range(real(*min), real(*max), 1.0);
-                spin.set_title(entry.label.as_str());
-                spin.set_subtitle(entry.description.as_str());
-                if let PreferenceValue::Number(number) = value {
-                    spin.set_value(real(*number));
-                }
-                let (sent, published) = (key.clone(), Rc::clone(&self.state));
+                name(spin.upcast_ref(), entry);
                 spin.connect_value_notify(move |spin| {
                     let number = PreferenceValue::Number(whole(spin.value()));
-                    set(&published, &sent, number);
+                    set(&published, &key, number);
                 });
-                Widget::Number(spin)
+                Row::Number(spin)
             }
-            (PreferenceRange::Switch, value) => {
-                let switch = adw::SwitchRow::builder()
-                    .title(entry.label.as_str())
-                    .subtitle(entry.description.as_str())
-                    .active(*value == PreferenceValue::Switch(true))
-                    .build();
-                let (sent, published) = (key.clone(), Rc::clone(&self.state));
+            PreferenceRange::Switch => {
+                let switch = adw::SwitchRow::new();
+                name(switch.upcast_ref(), entry);
                 switch.connect_active_notify(move |switch| {
-                    set(
-                        &published,
-                        &sent,
-                        PreferenceValue::Switch(switch.is_active()),
-                    );
+                    let on = PreferenceValue::Switch(switch.is_active());
+                    set(&published, &key, on);
                 });
-                Widget::Switch(switch)
+                Row::Switch(switch)
             }
         };
-        Row { key, widget }
+        row.show(entry);
+        row
     }
+
+    /// The row for `entry` with `colors` side by side under its name, on
+    /// as many lines as they need.
+    fn color_row(&self, entry: &PreferenceEntry, colors: &[ColorEntry]) -> Row {
+        let label = entry.label.as_str();
+        let spacing = self.sizes.get().spacing;
+        let offered = adw::WrapBox::builder()
+            .child_spacing(spacing)
+            .line_spacing(spacing)
+            .accessible_role(gtk::AccessibleRole::RadioGroup)
+            .build();
+        // the bindings give the wrap box no accessible methods of its own
+        offered
+            .upcast_ref::<gtk::Widget>()
+            .update_property(&[gtk::accessible::Property::Label(label)]);
+        let mut choices: Vec<Choice> = Vec::new();
+        for color in colors {
+            let choice = Choice::new(color);
+            choice
+                .button
+                .set_group(choices.first().map(|first| &first.button));
+            let (id, key, published) =
+                (color.id.clone(), entry.key.clone(), Rc::clone(&self.state));
+            choice.button.connect_active_notify(move |button| {
+                if button.is_active() {
+                    set(&published, &key, PreferenceValue::Choice(id.clone()));
+                }
+            });
+            offered.append(&choice.button);
+            choices.push(choice);
+        }
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .css_classes([class::COLORS])
+            .build();
+        content.append(&line(label));
+        if let Some(description) = &entry.description {
+            let description = line(description.as_str());
+            description.add_css_class("caption");
+            description.add_css_class("dimmed");
+            content.append(&description);
+        }
+        content.append(&offered);
+        // only the colors in it take focus
+        let row = adw::PreferencesRow::builder()
+            .title(label)
+            .activatable(false)
+            .focusable(false)
+            .child(&content)
+            .build();
+        Row::Colors(row, choices)
+    }
+}
+
+impl Shown {
+    /// An empty window: the sidebar of categories beside the settings of
+    /// the one shown, which name their header.
+    fn new(sizes: Sizes) -> Self {
+        let pages = adw::ViewStack::new();
+        let sidebar = pane(&adw::ViewSwitcherSidebar::builder().stack(&pages).build());
+        let settings = pane(&pages);
+        let header = settings.downgrade();
+        pages.connect_visible_child_notify(move |pages| {
+            let title = pages
+                .visible_child()
+                .and_then(|page| pages.page(&page).title());
+            if let (Some(header), Some(title)) = (header.upgrade(), title) {
+                header.set_title(&title);
+            }
+        });
+        let split = adw::NavigationSplitView::builder()
+            .sidebar(&sidebar)
+            .content(&settings)
+            .build();
+        let dialog = adw::Dialog::builder()
+            .content_width(sizes.width)
+            .content_height(sizes.height)
+            .child(&split)
+            .build();
+        Self {
+            dialog,
+            sidebar,
+            pages,
+            categories: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+}
+
+impl Row {
+    fn widget(&self) -> &adw::PreferencesRow {
+        match self {
+            Self::Colors(row, _) => row,
+            Self::Number(spin) => spin.upcast_ref(),
+            Self::Switch(switch) => switch.upcast_ref(),
+        }
+    }
+
+    /// Brings the row to `entry`'s value and colors.
+    fn show(&self, entry: &PreferenceEntry) {
+        match (self, &entry.range, &entry.value) {
+            (
+                Self::Colors(_, choices),
+                PreferenceRange::Color { colors },
+                PreferenceValue::Choice(chosen),
+            ) => {
+                for (choice, color) in choices.iter().zip(colors) {
+                    choice.show(&color.look);
+                    if color.id == *chosen {
+                        choice.button.set_active(true);
+                    }
+                }
+            }
+            (Self::Number(spin), _, PreferenceValue::Number(number)) => {
+                spin.set_value(real(*number));
+            }
+            (Self::Switch(switch), _, PreferenceValue::Switch(on)) => switch.set_active(*on),
+            _ => {}
+        }
+    }
+}
+
+impl Choice {
+    fn new(color: &ColorEntry) -> Self {
+        let check = gtk::Image::builder()
+            .icon_name(icon::named("check"))
+            .css_classes([class::CHECK])
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::End)
+            .can_target(false)
+            .visible(false)
+            .build();
+        let face = gtk::Overlay::new();
+        face.add_overlay(&check);
+        let name = color.name.as_str();
+        let button = gtk::ToggleButton::builder()
+            .child(&face)
+            .tooltip_text(name)
+            .accessible_role(gtk::AccessibleRole::Radio)
+            .build();
+        for style in ["flat", "circular", class::COLOR] {
+            button.add_css_class(style);
+        }
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        let mark = move |button: &gtk::ToggleButton| {
+            let chosen = button.is_active();
+            check.set_visible(chosen);
+            let state = if chosen {
+                gtk::AccessibleTristate::True
+            } else {
+                gtk::AccessibleTristate::False
+            };
+            button.update_state(&[gtk::accessible::State::Checked(state)]);
+        };
+        mark(&button);
+        button.connect_active_notify(mark);
+        Self {
+            button,
+            face,
+            look: RefCell::default(),
+        }
+    }
+
+    /// Shows the color as `look` has it.
+    fn show(&self, look: &ColorLook) {
+        if self.look.borrow().as_ref() == Some(look) {
+            return;
+        }
+        let shown: gtk::Widget = match look {
+            ColorLook::Swatch(srgb) => colors::block(*srgb, class::DISC).upcast(),
+            ColorLook::Icon(name) => gtk::Image::builder()
+                .icon_name(icon::named(name))
+                .css_classes(["frame", class::DISC])
+                .build()
+                .upcast(),
+        };
+        self.face.set_child(Some(&shown));
+        self.look.replace(Some(look.clone()));
+    }
+}
+
+/// One side of the window: `content` under a header bar, which shows the
+/// title the page is given.
+fn pane(content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
+    let view = adw::ToolbarView::builder().content(content).build();
+    view.add_top_bar(&adw::HeaderBar::new());
+    adw::NavigationPage::builder().child(&view).build()
+}
+
+/// Names `row` as `entry` has it, its description under its name.
+fn name(row: &adw::ActionRow, entry: &PreferenceEntry) {
+    row.set_title(entry.label.as_str());
+    if let Some(description) = &entry.description {
+        row.set_subtitle(description.as_str());
+    }
+}
+
+/// A text of a row, on as many lines as it needs.
+fn line(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .build()
 }
 
 /// Sends `value` for `key` unless it is what the core last published, as
@@ -192,9 +378,7 @@ impl Preferences {
 fn set(published: &RefCell<PreferencesState>, key: &str, value: PreferenceValue) {
     let unchanged = published
         .borrow()
-        .areas
-        .iter()
-        .flat_map(|area| &area.preferences)
+        .entries()
         .any(|entry| entry.key == key && entry.value == value);
     if !unchanged {
         bridge::send(Command::PreferenceSet {
@@ -204,24 +388,24 @@ fn set(published: &RefCell<PreferencesState>, key: &str, value: PreferenceValue)
     }
 }
 
-/// `state` without its values: what a row's words and choices come from.
+/// `state` without its values and how its colors look, which change in
+/// place: what the rows are made from.
 fn words(state: &PreferencesState) -> PreferencesState {
     let mut words = state.clone();
-    for entry in words
-        .areas
+    let entries = words
+        .categories
         .iter_mut()
-        .flat_map(|area| &mut area.preferences)
-    {
+        .flat_map(|category| &mut category.groups)
+        .flatten();
+    for entry in entries {
         entry.value = PreferenceValue::Number(0);
+        if let PreferenceRange::Color { colors } = &mut entry.range {
+            for color in colors {
+                color.look = ColorLook::Swatch([0; 3]);
+            }
+        }
     }
     words
-}
-
-/// Where `id` is among `ids`, as a combo row counts.
-fn position(ids: &[String], id: &str) -> Option<u32> {
-    ids.iter()
-        .position(|known| known == id)
-        .and_then(|index| u32::try_from(index).ok())
 }
 
 /// A preference's whole number as a spin row holds it.

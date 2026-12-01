@@ -110,9 +110,9 @@ messages! {
     /// The title of the preferences window.
     PreferencesTitle = "preferences-title" {}
     /// The preferences for how the app looks.
-    PreferenceAreaAppearance = "preference-area-appearance" {}
+    PreferenceCategoryAppearance = "preference-category-appearance" {}
     /// The preferences for how much memory the app uses.
-    PreferenceAreaMemory = "preference-area-memory" {}
+    PreferenceCategoryMemory = "preference-category-memory" {}
     /// The name of the preference for the look of the app.
     PreferenceTheme = "preference-theme" {}
     /// What the preference for the look of the app does.

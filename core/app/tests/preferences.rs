@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
-    App, Command, Environment, Place, PreferenceValue, Setup, Step, Stepper, Store,
+    App, ColorLook, Command, Environment, Place, PreferenceRange, PreferenceValue, Setup, Step,
+    Stepper, Store,
 };
 
 fn start(store: &Arc<MemoryStore>) -> (App, Stepper) {
@@ -47,14 +48,21 @@ fn stored(store: &MemoryStore) -> Option<String> {
 
 fn value(app: &App, key: &str) -> PreferenceValue {
     let state = app.board().preferences().state;
-    state
-        .areas
-        .iter()
-        .flat_map(|area| &area.preferences)
-        .find(|entry| entry.key == key)
-        .unwrap()
-        .value
-        .clone()
+    let entry = state.entries().find(|entry| entry.key == key);
+    entry.unwrap().value.clone()
+}
+
+/// How the accent `id` is offered.
+fn accent(app: &App, id: &str) -> ColorLook {
+    let state = app.board().preferences().state;
+    let entry = state
+        .entries()
+        .find(|entry| entry.key == "appearance.accent");
+    let PreferenceRange::Color { colors } = &entry.unwrap().range else {
+        panic!("the accent is one of several colors");
+    };
+    let color = colors.iter().find(|color| color.id == id);
+    color.unwrap().look.clone()
 }
 
 #[test]
@@ -74,14 +82,35 @@ fn a_changed_preference_is_published_and_written() {
     );
 
     let state = app.board().preferences().state;
-    let entry = state
-        .areas
-        .iter()
-        .flat_map(|area| &area.preferences)
-        .find(|entry| entry.key == "memory.limit")
-        .unwrap()
-        .clone();
-    assert_eq!(entry.label.as_str(), "Memory limit");
+    let entry = state.entries().find(|entry| entry.key == "memory.limit");
+    assert_eq!(entry.unwrap().label.as_str(), "Memory limit");
+}
+
+#[test]
+fn the_accents_offered_are_in_the_shades_for_the_mode_in_use() {
+    let (white, black) = (ColorLook::Swatch([255; 3]), ColorLook::Swatch([0; 3]));
+    let store = Arc::new(MemoryStore::default());
+    let (app, mut stepper) = start(&store);
+    let theme = |id: &str| PreferenceValue::Choice(id.to_owned());
+    settle(&mut stepper);
+    assert_eq!(accent(&app, "white"), white);
+    set(&app, "appearance.theme", theme("light"));
+    settle(&mut stepper);
+    assert_eq!(accent(&app, "white"), black);
+
+    // under the system theme the desktop's own mode decides
+    set(&app, "appearance.theme", theme("system"));
+    for (dark, look) in [(true, white), (false, black)] {
+        app.send(Command::EnvironmentChange {
+            environment: Environment {
+                dark,
+                ..Environment::default()
+            },
+        })
+        .unwrap();
+        settle(&mut stepper);
+        assert_eq!(accent(&app, "white"), look, "dark: {dark}");
+    }
 }
 
 #[test]

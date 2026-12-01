@@ -7,11 +7,11 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::appearance::{ACCENTS, THEMES, Transparency};
+use crate::appearance::{Colors, Mode, Tokens, Transparency};
 use crate::catalog::Catalog;
 use crate::text::Message;
 use crate::topics::{
-    ChoiceEntry, PreferenceArea, PreferenceEntry, PreferenceRange, PreferencesState,
+    ColorEntry, PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesState,
 };
 
 /// A value of a preference, as a command carries it.
@@ -26,7 +26,7 @@ pub enum PreferenceValue {
     Switch(bool),
 }
 
-/// One value of a choice preference, with its name for the user.
+/// One value to choose from, with its name for the user.
 pub(crate) struct Choice {
     pub(crate) id: &'static str,
     name: Message,
@@ -39,10 +39,10 @@ impl Choice {
 }
 
 /// What values a preference takes, and its default.
-pub(crate) enum Kind {
-    /// One of `choices`.
-    Choice {
-        choices: &'static [Choice],
+enum Kind {
+    /// One of `among`.
+    Color {
+        among: Colors,
         default: &'static str,
     },
     /// A whole number from `min` to `max`.
@@ -51,60 +51,102 @@ pub(crate) enum Kind {
     Switch { default: bool },
 }
 
-/// One preference.
-pub(crate) struct Preference {
-    /// Its key in the file: the area, a dot, then the name in the area.
-    pub(crate) key: &'static str,
-    pub(crate) kind: Kind,
-    pub(crate) label: Message,
-    pub(crate) description: Message,
+/// What explains a preference to the user.
+#[derive(Clone, Copy)]
+enum Explained {
+    /// Its name says it all.
+    ByName,
+    /// Its description, shown under its name.
+    ByDescription,
 }
 
-/// Every preference. Adding one means adding its entry; the preferences
-/// window and the export are made from this table.
-pub(crate) static PREFERENCES: [Preference; 4] = [
-    Preference {
-        key: "appearance.theme",
-        kind: Kind::Choice {
-            choices: &THEMES,
-            default: "dark",
-        },
-        label: Message::PreferenceTheme {},
-        description: Message::PreferenceThemeAbout {},
+/// One preference.
+struct Preference {
+    /// Its key in the file: the area, a dot, then the name in the area.
+    key: &'static str,
+    kind: Kind,
+    label: Message,
+    /// One short sentence.
+    description: Message,
+    explained: Explained,
+}
+
+/// A category of preferences, one entry of a preferences window's sidebar.
+struct Category {
+    id: &'static str,
+    name: Message,
+    /// Its icon in the project's set.
+    icon: &'static str,
+    /// Its preferences, in groups of those that belong together.
+    groups: &'static [&'static [Preference]],
+}
+
+/// Every preference, where a preferences window shows it. Adding one means
+/// adding its entry in its place; the window and the export are made from
+/// this table.
+static CATEGORIES: [Category; 2] = [
+    Category {
+        id: "appearance",
+        name: Message::PreferenceCategoryAppearance {},
+        icon: "palette",
+        groups: &[
+            &[
+                Preference {
+                    key: "appearance.theme",
+                    kind: Kind::Color {
+                        among: Colors::Themes,
+                        default: "dark",
+                    },
+                    label: Message::PreferenceTheme {},
+                    description: Message::PreferenceThemeAbout {},
+                    explained: Explained::ByName,
+                },
+                Preference {
+                    key: "appearance.accent",
+                    kind: Kind::Color {
+                        among: Colors::Accents,
+                        default: "system",
+                    },
+                    label: Message::PreferenceAccent {},
+                    description: Message::PreferenceAccentAbout {},
+                    explained: Explained::ByName,
+                },
+            ],
+            &[Preference {
+                key: "appearance.transparency",
+                kind: Kind::Switch { default: false },
+                label: Message::PreferenceTransparency {},
+                description: Message::PreferenceTransparencyAbout {},
+                explained: Explained::ByDescription,
+            }],
+        ],
     },
-    Preference {
-        key: "appearance.accent",
-        kind: Kind::Choice {
-            choices: &ACCENTS,
-            default: "system",
-        },
-        label: Message::PreferenceAccent {},
-        description: Message::PreferenceAccentAbout {},
-    },
-    Preference {
-        key: "appearance.transparency",
-        kind: Kind::Switch { default: false },
-        label: Message::PreferenceTransparency {},
-        description: Message::PreferenceTransparencyAbout {},
-    },
-    Preference {
-        key: "memory.limit",
-        kind: Kind::Number {
-            min: 10,
-            max: 90,
-            default: 75,
-        },
-        label: Message::PreferenceMemoryLimit {},
-        description: Message::PreferenceMemoryLimitAbout {},
+    Category {
+        id: "memory",
+        name: Message::PreferenceCategoryMemory {},
+        icon: "memory-stick",
+        groups: &[&[Preference {
+            key: "memory.limit",
+            kind: Kind::Number {
+                min: 10,
+                max: 90,
+                default: 75,
+            },
+            label: Message::PreferenceMemoryLimit {},
+            description: Message::PreferenceMemoryLimitAbout {},
+            explained: Explained::ByDescription,
+        }]],
     },
 ];
 
-/// The areas, in the order a preferences window shows them: the part of a
-/// key before its dot, and the area's name.
-static AREAS: [(&str, Message); 2] = [
-    ("appearance", Message::PreferenceAreaAppearance {}),
-    ("memory", Message::PreferenceAreaMemory {}),
-];
+/// Every preference, in the table's order.
+fn every() -> impl Iterator<Item = &'static Preference> {
+    CATEGORIES
+        .iter()
+        .flat_map(|category| category.groups)
+        .copied()
+        .flatten()
+}
 
 /// Why a preference could not be set.
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +156,7 @@ pub(crate) enum Refusal {
 }
 
 fn find(key: &str) -> Option<&'static Preference> {
-    PREFERENCES.iter().find(|preference| preference.key == key)
+    every().find(|preference| preference.key == key)
 }
 
 /// The area and the name of `key`.
@@ -125,7 +167,7 @@ fn split(key: &str) -> (&str, &str) {
 impl Preference {
     fn default(&self) -> PreferenceValue {
         match self.kind {
-            Kind::Choice { default, .. } => PreferenceValue::Choice(default.to_owned()),
+            Kind::Color { default, .. } => PreferenceValue::Choice(default.to_owned()),
             Kind::Number { default, .. } => PreferenceValue::Number(default),
             Kind::Switch { default } => PreferenceValue::Switch(default),
         }
@@ -133,8 +175,8 @@ impl Preference {
 
     fn accepts(&self, value: &PreferenceValue) -> bool {
         match (&self.kind, value) {
-            (Kind::Choice { choices, .. }, PreferenceValue::Choice(choice)) => {
-                choices.iter().any(|offered| offered.id == choice)
+            (Kind::Color { among, .. }, PreferenceValue::Choice(id)) => {
+                among.choices().iter().any(|offered| offered.id == id)
             }
             (Kind::Number { min, max, .. }, PreferenceValue::Number(number)) => {
                 (min..=max).contains(&number)
@@ -195,38 +237,63 @@ impl Preferences {
         Some(valid.unwrap_or_else(|| preference.default()))
     }
 
-    /// Every preference with its value, by area, in the words of
-    /// `catalog`.
-    pub(crate) fn state(&self, catalog: &Catalog) -> PreferencesState {
-        let areas = AREAS
+    /// Every preference with its value, by category, in the words of
+    /// `catalog`. The colors offered look as `tokens` have them, accents in
+    /// the shade for the mode in use; `platform` is the system's own mode.
+    pub(crate) fn state(
+        &self,
+        catalog: &Catalog,
+        tokens: &Tokens,
+        platform: Mode,
+    ) -> PreferencesState {
+        let mode = tokens.mode(&self.theme(), platform);
+        let categories = CATEGORIES
             .iter()
-            .map(|(area, name)| PreferenceArea {
-                name: catalog.text(name),
-                preferences: PREFERENCES
+            .map(|category| PreferenceCategory {
+                id: category.id.to_owned(),
+                name: catalog.text(&category.name),
+                icon: category.icon.to_owned(),
+                groups: category
+                    .groups
                     .iter()
-                    .filter(|preference| split(preference.key).0 == *area)
-                    .map(|preference| self.entry(preference, catalog))
+                    .map(|group| {
+                        group
+                            .iter()
+                            .map(|preference| self.entry(preference, catalog, tokens, mode))
+                            .collect()
+                    })
                     .collect(),
             })
             .collect();
         PreferencesState {
             title: catalog.text(&Message::PreferencesTitle {}),
-            areas,
+            categories,
         }
     }
 
-    fn entry(&self, preference: &Preference, catalog: &Catalog) -> PreferenceEntry {
+    fn entry(
+        &self,
+        preference: &Preference,
+        catalog: &Catalog,
+        tokens: &Tokens,
+        mode: Mode,
+    ) -> PreferenceEntry {
         PreferenceEntry {
             key: preference.key.to_owned(),
             label: catalog.text(&preference.label),
-            description: catalog.text(&preference.description),
+            description: match preference.explained {
+                Explained::ByName => None,
+                Explained::ByDescription => Some(catalog.text(&preference.description)),
+            },
             range: match preference.kind {
-                Kind::Choice { choices, .. } => PreferenceRange::Choice {
-                    choices: choices
+                Kind::Color { among, .. } => PreferenceRange::Color {
+                    colors: among
+                        .choices()
                         .iter()
-                        .map(|choice| ChoiceEntry {
+                        .map(|choice| ColorEntry {
                             id: choice.id.to_owned(),
                             name: catalog.text(&choice.name),
+                            look: tokens.look(among, choice.id, mode),
                         })
                         .collect(),
                 },
@@ -307,25 +374,34 @@ impl Preferences {
 
 #[cfg(test)]
 mod tests {
-    use super::{AREAS, PREFERENCES, PreferenceValue, Preferences, Refusal, Transparency};
+    use std::collections::HashSet;
+
+    use super::{
+        CATEGORIES, Mode, PreferenceValue, Preferences, Refusal, Tokens, Transparency, every,
+    };
     use crate::catalog::Catalog;
     use crate::settings::{PREFERENCES_FILE, render};
+    use crate::topics::PreferencesState;
 
     fn number(value: i64) -> PreferenceValue {
         PreferenceValue::Number(value)
     }
 
+    fn state() -> PreferencesState {
+        Preferences::default().state(&Catalog::new(&[]), &Tokens::compiled(), Mode::Dark)
+    }
+
     #[test]
-    fn every_key_is_a_known_area_and_a_name_and_every_default_is_accepted() {
-        for preference in &PREFERENCES {
+    fn every_key_is_an_area_and_a_name_once_and_every_default_is_accepted() {
+        let mut keys = HashSet::new();
+        for preference in every() {
             let (area, name) = preference.key.split_once('.').unwrap();
             assert!(
-                AREAS.iter().any(|(known, _)| *known == area)
-                    && !name.is_empty()
-                    && !name.contains('.'),
+                !area.is_empty() && !name.is_empty() && !name.contains('.'),
                 "{}",
                 preference.key
             );
+            assert!(keys.insert(preference.key), "{} twice", preference.key);
             assert!(
                 preference.accepts(&preference.default()),
                 "{}",
@@ -335,22 +411,59 @@ mod tests {
     }
 
     #[test]
-    fn the_window_shows_every_preference_once_in_its_area() {
-        let state = Preferences::default().state(&Catalog::new(&[]));
-        let names: Vec<&str> = state.areas.iter().map(|area| area.name.as_str()).collect();
-        assert_eq!(names, ["Appearance", "Memory"]);
-        let keys: Vec<&str> = state
-            .areas
+    fn the_window_lists_the_categories_with_their_preferences_in_groups() {
+        let state = state();
+        assert_eq!(state.title.as_str(), "Preferences");
+        let shown: Vec<(&str, Vec<Vec<&str>>)> = state
+            .categories
             .iter()
-            .flat_map(|area| &area.preferences)
+            .map(|category| {
+                let groups = category
+                    .groups
+                    .iter()
+                    .map(|group| group.iter().map(|entry| entry.key.as_str()).collect())
+                    .collect();
+                (category.name.as_str(), groups)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "Appearance",
+                    vec![
+                        vec!["appearance.theme", "appearance.accent"],
+                        vec!["appearance.transparency"]
+                    ]
+                ),
+                ("Memory", vec![vec!["memory.limit"]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_preference_its_name_does_not_explain_shows_its_description() {
+        let state = state();
+        let described: Vec<&str> = state
+            .entries()
+            .filter(|entry| entry.description.is_some())
             .map(|entry| entry.key.as_str())
             .collect();
-        let table: Vec<&str> = PREFERENCES
-            .iter()
-            .map(|preference| preference.key)
-            .collect();
-        assert_eq!(keys, table);
-        assert_eq!(state.title.as_str(), "Preferences");
+        assert_eq!(described, ["appearance.transparency", "memory.limit"]);
+    }
+
+    #[test]
+    fn every_category_icon_is_in_the_projects_set() {
+        let manifest: toml::Table = include_str!("../../../design/icons/manifest.toml")
+            .parse()
+            .unwrap();
+        for category in &CATEGORIES {
+            assert!(
+                manifest["icons"].get(category.icon).is_some(),
+                "{}",
+                category.icon
+            );
+        }
     }
 
     #[test]

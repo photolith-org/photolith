@@ -26,7 +26,7 @@ use crate::header::Header;
 use crate::icon;
 use crate::menu::Menu;
 use crate::options::OptionsBar;
-use crate::preferences::Preferences;
+use crate::preferences::{self, Preferences};
 use crate::stage::{Bars, Covers, Gaps, Pieces, Stage};
 use crate::status::StatusBar;
 use crate::style::{self, class, length};
@@ -231,8 +231,14 @@ impl Window {
         if touched(Topic::Status) {
             self.status.show(&board.status().state);
         }
-        if touched(Topic::Preferences) {
-            self.preferences.show(&board.preferences().state);
+        if touched(Topic::Preferences) || touched(Topic::Appearance) {
+            let tokens = &board.appearance().state.tokens;
+            let sizes = preferences::Sizes {
+                width: length(tokens, "layout.preferences-width").unwrap_or_default(),
+                height: length(tokens, "layout.preferences-height").unwrap_or_default(),
+                spacing: length(tokens, "layout.padding").unwrap_or_default(),
+            };
+            self.preferences.show(&board.preferences().state, sizes);
         }
         if touched(Topic::View) || touched(Topic::Documents) {
             self.show_views(&board.view().state);

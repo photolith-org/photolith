@@ -252,33 +252,47 @@ pub struct CommandEntry {
     pub enabled: bool,
 }
 
-/// Every preference with its value now, by area, in the order a
+/// Every preference with its value now, by category, in the order a
 /// preferences window shows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreferencesState {
     /// The title of a window showing them.
     pub title: Text,
-    /// The areas, each with its preferences.
-    pub areas: Vec<PreferenceArea>,
+    /// The categories, which a window lists in its sidebar.
+    pub categories: Vec<PreferenceCategory>,
 }
 
-/// The preferences of one area, which a window shows as a group.
+impl PreferencesState {
+    /// Every preference, in order.
+    pub fn entries(&self) -> impl Iterator<Item = &PreferenceEntry> {
+        self.categories
+            .iter()
+            .flat_map(|category| &category.groups)
+            .flatten()
+    }
+}
+
+/// One category of preferences.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PreferenceArea {
+pub struct PreferenceCategory {
+    /// Stable, for the UI's own names.
+    pub id: String,
     /// Its name.
     pub name: Text,
-    /// Its preferences, in order.
-    pub preferences: Vec<PreferenceEntry>,
+    /// Its icon in the project's set.
+    pub icon: String,
+    /// Its preferences, in groups of those that belong together.
+    pub groups: Vec<Vec<PreferenceEntry>>,
 }
 
 /// What values a preference takes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "takes", rename_all = "kebab-case")]
 pub enum PreferenceRange {
-    /// One of these words.
-    Choice {
-        /// The words with their names, in the order to offer them.
-        choices: Vec<ChoiceEntry>,
+    /// One of these colors, shown side by side.
+    Color {
+        /// The colors, in the order to offer them.
+        colors: Vec<ColorEntry>,
     },
     /// A whole number from `min` to `max`.
     Number {
@@ -291,13 +305,26 @@ pub enum PreferenceRange {
     Switch,
 }
 
-/// One value a choice preference offers.
+/// One color a preference offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChoiceEntry {
+pub struct ColorEntry {
     /// The value, as `preference.set` takes it.
     pub id: String,
     /// Its name.
     pub name: Text,
+    /// How it is shown.
+    pub look: ColorLook,
+}
+
+/// How a color a preference offers is shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorLook {
+    /// As itself: red, green and blue, encoded sRGB.
+    Swatch([u8; 3]),
+    /// As an icon in the project's set: the system's own color, which the
+    /// core does not know.
+    Icon(String),
 }
 
 /// One preference.
@@ -307,8 +334,8 @@ pub struct PreferenceEntry {
     pub key: String,
     /// Its name.
     pub label: Text,
-    /// What it does.
-    pub description: Text,
+    /// What it does, to show under its name; none where the name says it.
+    pub description: Option<Text>,
     /// What values it takes.
     pub range: PreferenceRange,
     /// Its value now.

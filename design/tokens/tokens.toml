@@ -47,6 +47,11 @@ corner-icon = 12
 # group's row for the drop-down; chosen, about five letters at the default
 # text size, enough to tell panels apart
 tab-least = 64
+# width of the preferences window: libadwaita's, 640, beside its sidebars'
+# least width, 180
+preferences-width = 820
+# height of the preferences window: libadwaita's
+preferences-height = 576
 # depth of the strip along an edge where a dragged panel lands; chosen, an
 # easy target that still leaves the middle of a group for joining it
 drop-zone = 16

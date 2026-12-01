@@ -100,26 +100,29 @@ pub(crate) fn colors(foot: &Foot) -> gtk::Widget {
     colors.upcast()
 }
 
-/// A swatch: a button filled with its color, framed so white and black
-/// both read on any palette.
-fn swatch(entry: &SwatchEntry) -> gtk::Button {
+/// A block of the color `srgb`, framed so white and black both read on any
+/// palette, and clipped to the corners the style class `shape` rounds.
+pub(crate) fn block(srgb: [u8; 3], shape: &str) -> gtk::Picture {
     let texture = gdk::MemoryTexture::new(
         1,
         1,
         gdk::MemoryFormat::R8g8b8,
-        &glib::Bytes::from(&entry.srgb),
-        entry.srgb.len(),
+        &glib::Bytes::from(&srgb),
+        srgb.len(),
     );
-    // rounded, the color clipped to the corners
-    let fill = gtk::Picture::builder()
+    gtk::Picture::builder()
         .paintable(&texture)
         .content_fit(gtk::ContentFit::Fill)
         .can_shrink(true)
-        .css_classes(["frame", class::SWATCH])
+        .css_classes(["frame", shape])
         .overflow(gtk::Overflow::Hidden)
-        .build();
+        .build()
+}
+
+/// A swatch: a button filled with its color.
+fn swatch(entry: &SwatchEntry) -> gtk::Button {
     let button = gtk::Button::builder()
-        .child(&fill)
+        .child(&block(entry.srgb, class::SWATCH))
         .css_classes(["flat", class::TIGHT])
         .tooltip_text(entry.tooltip.as_str())
         .sensitive(entry.available)

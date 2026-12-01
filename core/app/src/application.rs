@@ -277,8 +277,11 @@ impl Application {
     }
 
     fn publish_preferences(&self) {
-        self.board
-            .publish_preferences(self.preferences.state(&self.catalog));
+        self.board.publish_preferences(self.preferences.state(
+            &self.catalog,
+            &self.tokens,
+            self.platform(),
+        ));
     }
 
     /// Writes the preferences on a worker. Saves end in the order they were
@@ -896,6 +899,8 @@ impl Application {
         if environment.dark != self.platform_dark {
             self.platform_dark = environment.dark;
             self.publish_appearance();
+            // the accents offered are in the shades for the mode in use
+            self.publish_preferences();
         }
         if environment.languages == self.languages {
             return;
@@ -926,17 +931,21 @@ impl Application {
         self.publish_tools();
     }
 
-    fn publish_appearance(&self) {
-        let platform = if self.platform_dark {
+    /// The system's own mode.
+    const fn platform(&self) -> Mode {
+        if self.platform_dark {
             Mode::Dark
         } else {
             Mode::Light
-        };
+        }
+    }
+
+    fn publish_appearance(&self) {
         let state = self.tokens.state(
             &self.preferences.theme(),
             &self.preferences.accent(),
             self.preferences.transparency(),
-            platform,
+            self.platform(),
         );
         self.board.publish_appearance(state);
     }
