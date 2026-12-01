@@ -15,6 +15,7 @@ mod golden;
 mod hook;
 mod icons;
 mod layering;
+mod literals;
 mod names;
 mod sample;
 mod setup;
@@ -26,7 +27,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 10] = [
+const COMMANDS: [(&str, &str); 11] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -39,6 +40,10 @@ const COMMANDS: [(&str, &str); 10] = [
     ),
     ("names", "fail if a file names a product on the banned list"),
     ("layering", "fail if a crate depends on one it must not"),
+    (
+        "literals",
+        "fail if UI code writes out a color, a font or a size",
+    ),
     (
         "golden",
         "show, store or discard the pictures that tests left to look at",
@@ -105,6 +110,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "portability" => without_options(command, options).and_then(|()| check::portability()),
         "names" => without_options(command, options).and_then(|()| names::check()),
         "layering" => without_options(command, options).and_then(|()| layering::check()),
+        "literals" => without_options(command, options).and_then(|()| literals::check()),
         "golden" => golden::run(&golden::action(options)?),
         "icons" => without_options(command, options).and_then(|()| icons::run()),
         "sample" => sample::run(options),
