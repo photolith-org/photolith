@@ -38,6 +38,13 @@ const MAX_EXTENT: u32 = 1 << 30;
 /// enlarged until it is sharp. Chosen.
 pub const BASE_EXTENT: u32 = 2048;
 
+/// The longest side of the glass, the copy of the whole canvas that shows
+/// blurred through the chrome with transparency effects on, in its own
+/// pixels: 128. Chosen: on a large image at 100% one of its pixels spans
+/// tens of device pixels, so stretched it is a soft wash of the image's
+/// colors, and it is small enough to blur once for each document.
+pub const GLASS_EXTENT: u32 = 128;
+
 /// How much of the canvas stays inside the viewport when the view is panned
 /// away, in device pixels.
 const KEPT_IN_VIEW: u32 = 32;
@@ -236,8 +243,20 @@ impl ScreenGrid {
     /// [`BASE_EXTENT`] each way, and never enlarged.
     #[must_use]
     pub fn base(canvas: CanvasSize) -> Self {
+        Self::fitted(canvas, BASE_EXTENT)
+    }
+
+    /// The grid of the glass of `canvas`: the whole canvas no longer than
+    /// [`GLASS_EXTENT`] each way, and never enlarged, so one tile.
+    #[must_use]
+    pub fn glass(canvas: CanvasSize) -> Self {
+        Self::fitted(canvas, GLASS_EXTENT)
+    }
+
+    /// The whole canvas no longer than `extent` each way, never enlarged.
+    fn fitted(canvas: CanvasSize, extent: u32) -> Self {
         let longest = canvas.width().max(canvas.height());
-        let factor = (f64::from(BASE_EXTENT) / f64::from(longest)).min(1.0);
+        let factor = (f64::from(extent) / f64::from(longest)).min(1.0);
         Self::new(canvas, Zoom::clamped(factor).unwrap_or(Zoom::MIN))
     }
 

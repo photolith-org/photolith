@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use photolith_render::{GridId, Pyramid, ScreenGrid, View, produce};
+use photolith_render::{GridId, Pyramid, ScreenGrid, ScreenTileCoord, View, produce};
 
 use super::{Application, Hold, Input, Job, Open, Screen};
 use crate::command::{DocumentId, FileToken, JobId};
@@ -174,6 +174,13 @@ impl Application {
             asked: Vec::new(),
         };
         self.make_base(id, &base, &loaded.pyramid);
+        let glass = Screen {
+            id: GridId(self.new_id()),
+            shape: ScreenGrid::glass(loaded.document.canvas()),
+            made: BTreeMap::new(),
+            asked: Vec::new(),
+        };
+        self.make_glass(id, &glass, &loaded.pyramid);
         self.documents.push(Open {
             shown: Arc::new(AtomicU64::new(screen.id.0)),
             id,
@@ -185,6 +192,7 @@ impl Application {
             view,
             screen,
             base,
+            glass,
             stale: Vec::new(),
             hold: Hold::Fit,
             dragged: None,
@@ -213,6 +221,22 @@ impl Application {
                 });
             });
         }
+    }
+
+    /// Asks for the glass, which no zoom makes useless, after whatever is
+    /// on screen.
+    fn make_glass(&self, document: DocumentId, glass: &Screen, pyramid: &Arc<Pyramid>) {
+        let checker = self.tokens.checker();
+        let (pyramid, mailbox, grid) = (Arc::clone(pyramid), self.mailbox.clone(), glass.id);
+        self.pool.submit(Urgency::Background, move || {
+            let tile = photolith_render::glass(&*pyramid, checker);
+            mailbox.deliver(Input::TileMade {
+                document,
+                grid,
+                coord: ScreenTileCoord { x: 0, y: 0 },
+                tile,
+            });
+        });
     }
 
     pub(super) fn activate(&mut self, document: DocumentId) {

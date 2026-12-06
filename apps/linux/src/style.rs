@@ -9,6 +9,8 @@ use std::fmt::Write as _;
 
 use photolith::{AppearanceState, Mode, TokenEntry, TokenValue};
 
+use crate::backdrop::Glass;
+
 use crate::metrics::{
     CARD_RADIUS, CONTROL, CORNER_ICON, FOCUS_RING, GAP, PADDING, SWATCH_RADIUS, TAB_BOX_SPACING,
 };
@@ -156,6 +158,12 @@ pub(crate) mod class {
     /// A handle that resizes a part of the dock: shows the focus, which
     /// libadwaita draws on no separator.
     pub(crate) const HANDLE: &str = "resize-handle";
+    /// Never drawn: hold the ground's, the header's and the panels' colors
+    /// as their `color`, for the backdrop to draw them with transparency
+    /// effects on.
+    pub(crate) const GLASS_GROUND: &str = "glass-ground";
+    pub(crate) const GLASS_HEADER: &str = "glass-header";
+    pub(crate) const GLASS_PANEL: &str = "glass-panel";
 }
 
 /// Sets the toolkit's mode and the stylesheet the published tokens ask for.
@@ -250,30 +258,22 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let color_size = CONTROL - 2 * pad;
     let around = color_token(tokens, "surface.surround")
         .unwrap_or_else(|| "var(--view-bg-color)".to_owned());
-    // around the clear part the window's own tone, whole, or with
-    // transparency effects its base share over the image blurred: the
-    // ground, which the options and status bars stand on with no material
-    // of their own; the header and the panels add their own tone's share
-    // over that
-    let share = |variable: &str, percent: u8| {
-        format!("color-mix(in srgb, var({variable}) {percent}%, transparent)")
-    };
-    let (tint, translucent) = match (
-        percent(tokens, "transparency.base"),
-        percent(tokens, "transparency.surface"),
-    ) {
-        (Some(base), Some(over)) => (
-            share("--window-bg-color", base),
+    let (glass_ground, glass_header, glass_panel) =
+        (class::GLASS_GROUND, class::GLASS_HEADER, class::GLASS_PANEL);
+    // around the clear part the window's own tone: the ground, which the
+    // options and status bars stand on with no material of their own. With
+    // transparency effects on, the backdrop draws it and the header's and
+    // panels' surfaces, the image blurred through them, so their own
+    // widgets are clear
+    let (tint, clear) = if percent(tokens, "transparency.base").is_some() {
+        (
+            "transparent",
             format!(
-                "toolbarview.{chrome} > .top-bar.raised {{ background-color: {}; }}
-toolbarview.{chrome} > .top-bar.raised:backdrop {{ background-color: {}; }}
-.{panel} {{ background-color: {}; }}",
-                share("--headerbar-bg-color", over),
-                share("--headerbar-backdrop-color", over),
-                share("--sidebar-bg-color", over),
+                "toolbarview.{chrome} > .top-bar.raised, toolbarview.{chrome} > .top-bar.raised:backdrop, .{panel} {{ background-color: transparent; }}"
             ),
-        ),
-        _ => ("var(--window-bg-color)".to_owned(), String::new()),
+        )
+    } else {
+        ("var(--window-bg-color)", String::new())
     };
     format!(
         "
@@ -282,7 +282,12 @@ toolbarview.{chrome} > .top-bar.raised:backdrop {{ background-color: {}; }}
 .{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
 .{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
 .{panel} {{ background-color: var(--sidebar-bg-color); color: var(--sidebar-fg-color); --shade-color: var(--sidebar-shade-color); border-radius: {radius}px; }}
-{translucent}
+{clear}
+.{glass_ground} {{ color: var(--window-bg-color); }}
+.{glass_header} {{ color: var(--headerbar-bg-color); }}
+.{glass_header}:backdrop {{ color: var(--headerbar-backdrop-color); }}
+.{glass_panel} {{ color: var(--sidebar-bg-color); }}
+.{glass_panel}:backdrop {{ color: var(--sidebar-backdrop-color); }}
 .{controls} {{ padding: {pad}px; }}
 .{status} {{ min-height: {CONTROL}px; }}
 .{grip} {{ min-width: {CONTROL}px; min-height: {CONTROL}px; }}
@@ -307,6 +312,16 @@ button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding
 /// of any window, so it covers all of the canvas outside that part in one
 /// shape, whose inner corners are the clear part's rounded ones.
 const PAST_ANY_EDGE: i32 = 32_768;
+
+/// How the image shows through the chrome, when the transparency tokens
+/// are published: transparency effects are on.
+pub(crate) fn glass(tokens: &[TokenEntry]) -> Option<Glass> {
+    let share = |key| percent(tokens, key).map(|share| f32::from(share) / 100.0);
+    Some(Glass {
+        ground: share("transparency.base")?,
+        surface: share("transparency.surface")?,
+    })
+}
 
 /// A color as CSS writes it.
 fn css_color([red, green, blue, alpha]: [u8; 4]) -> String {
@@ -333,17 +348,6 @@ fn percent(tokens: &[TokenEntry], key: &str) -> Option<u8> {
         .and_then(|token| match token.value {
             TokenValue::Percent(share) => Some(share),
             _ => None,
-        })
-}
-
-/// A length token in pixels, if published and in range.
-pub(crate) fn length(tokens: &[TokenEntry], key: &str) -> Option<i32> {
-    tokens
-        .iter()
-        .find(|token| token.key == key)
-        .and_then(|token| match token.value {
-            TokenValue::Length(length) => i32::try_from(length).ok(),
-            TokenValue::Color(_) | TokenValue::Percent(_) => None,
         })
 }
 
@@ -436,29 +440,28 @@ mod tests {
     }
 
     #[test]
-    fn the_background_is_opaque_unless_the_transparency_tokens_say_how_translucent() {
+    fn with_transparency_effects_the_backdrop_draws_the_surfaces() {
         let opaque = rules(&[]);
-        assert!(!opaque.contains("color-mix"), "{opaque}");
         assert!(opaque.contains("px var(--window-bg-color);"), "{opaque}");
-        let translucent = rules(&[
-            token("transparency.base", TokenValue::Percent(70)),
-            token("transparency.surface", TokenValue::Percent(75)),
-            token("transparency.blur", TokenValue::Length(20)),
+        assert!(
+            !opaque.contains("background-color: transparent"),
+            "{opaque}"
+        );
+        let glass = rules(&[
+            token("transparency.base", TokenValue::Percent(88)),
+            token("transparency.surface", TokenValue::Percent(38)),
         ]);
-        // the ground at its base share, the header and panels at theirs
-        // over it; the bars on the ground add nothing translucent
+        // the ground's tint gone, the header's and the panels' clear
+        assert!(glass.contains("px transparent;"), "{glass}");
         assert!(
-            translucent.contains("px color-mix(in srgb, var(--window-bg-color) 70%, transparent);"),
-            "{translucent}"
+            glass.contains(".top-bar.raised:backdrop, .panel { background-color: transparent; }"),
+            "{glass}"
         );
+        // the colors the backdrop draws them in, from libadwaita
         assert!(
-            translucent.contains(".panel { background-color: color-mix(in srgb, var(--sidebar-bg-color) 75%, transparent); }"),
-            "{translucent}"
+            glass.contains(".glass-panel { color: var(--sidebar-bg-color); }"),
+            "{glass}"
         );
-        assert!(
-            translucent.contains("toolbarview.chrome > .top-bar.raised { background-color: color-mix(in srgb, var(--headerbar-bg-color) 75%"),
-            "{translucent}"
-        );
-        assert!(!translucent.contains("backdrop-filter"), "{translucent}");
+        assert!(!glass.contains("backdrop-filter"), "{glass}");
     }
 }

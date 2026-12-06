@@ -210,7 +210,8 @@ pub(crate) struct Tokens {
     accents: Vec<Moded>,
     statuses: Vec<Moded>,
     tags: Moded,
-    /// What transparency effects take: how opaque, how much blur behind.
+    /// What transparency effects take: how much of the image each surface
+    /// covers.
     transparency: Vec<TokenEntry>,
 }
 
@@ -394,7 +395,6 @@ fn read(file: &str) -> Result<Tokens, String> {
     let transparency = vec![
         effects.percent("base", "transparency.base".to_owned())?,
         effects.percent("surface", "transparency.surface".to_owned())?,
-        effects.length("blur", "transparency.blur".to_owned())?,
     ];
     effects.finish()?;
 
@@ -729,10 +729,6 @@ mod tests {
                 Some(TokenValue::Percent(share)) if share <= 100
             ));
         }
-        assert!(matches!(
-            value(&translucent, "transparency.blur"),
-            Some(TokenValue::Length(_))
-        ));
     }
 
     #[test]
@@ -886,16 +882,23 @@ mod tests {
                     share(&state, "transparency.base"),
                     share(&state, "transparency.surface"),
                 );
-                let window = color_of(&state, "surface.window");
+                // the ground covers the image by its share, the header and
+                // the panels further by theirs of what it leaves, each in its
+                // own color
+                let ground_cover = f64::from(base) / 100.0;
+                let surface_cover =
+                    ground_cover + f64::from(surface) / 100.0 * (1.0 - ground_cover);
+                let covering = |key: &str, cover: f64, image: [f64; 3]| {
+                    let color = opaque(color_of(&state, key));
+                    std::array::from_fn(|channel| {
+                        cover * color[channel] + (1.0 - cover) * image[channel]
+                    })
+                };
                 for image in [[0.0; 3], [1.0; 3], [0.5; 3]] {
-                    // the options and status bars stand on the ground itself
-                    let ground = over(faded(window, base), image);
-                    let header = color_of(&state, "surface.header");
-                    let sidebar = color_of(&state, "surface.sidebar");
                     let chrome = [
-                        ("ground", ground),
-                        ("header", over(faded(header, surface), ground)),
-                        ("sidebar", over(faded(sidebar, surface), ground)),
+                        ("ground", covering("surface.window", ground_cover, image)),
+                        ("header", covering("surface.header", surface_cover, image)),
+                        ("sidebar", covering("surface.sidebar", surface_cover, image)),
                     ];
                     for (role, under) in chrome {
                         for (what, text) in texts(&state) {

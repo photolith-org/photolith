@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use photolith_render::{
-    Frame, FrameTile, GridId, Margins, RenderError, ScreenTile, ScreenTileCoord, Spot, StaleTile,
-    View, ViewportSize, Zoom, produce,
+    Area, Frame, FrameTile, GLASS_MARGIN, GridId, Margins, RenderError, ScreenGrid, ScreenTile,
+    ScreenTileCoord, Spot, StaleTile, View, ViewportSize, Zoom, produce,
 };
 
 use super::{Application, Hold, Input, Open, Screen, bad};
@@ -270,6 +270,8 @@ impl Application {
             &mut open.screen
         } else if open.base.id == grid {
             &mut open.base
+        } else if open.glass.id == grid {
+            &mut open.glass
         } else {
             return;
         };
@@ -388,12 +390,36 @@ fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
     let complete = visible
         .iter()
         .all(|coord| open.screen.made.contains_key(coord));
+    let glass = open.glass.made.values().next().map(|tile| StaleTile {
+        grid: open.glass.id,
+        coord: ScreenTileCoord { x: 0, y: 0 },
+        version: 0,
+        area: glass_area(&open.view, &open.glass.shape),
+        tile: tile.clone(),
+    });
     Frame {
         grid: open.screen.id,
         tiles,
         base: stretched(&open.base),
         stale: open.stale.iter().flat_map(stretched).collect(),
         canvas: open.view.canvas_area(),
+        glass,
         complete,
+    }
+}
+
+/// Where the glass of `shape` is stretched in `view`: over the canvas and
+/// the margin the blur spreads into.
+fn glass_area(view: &View, shape: &ScreenGrid) -> Area {
+    let canvas = view.canvas_area();
+    let inner = shape.extent();
+    let margin = f64::from(GLASS_MARGIN);
+    let across = canvas.width / f64::from(inner.width()) * margin;
+    let down = canvas.height / f64::from(inner.height()) * margin;
+    Area {
+        x: canvas.x - across,
+        y: canvas.y - down,
+        width: canvas.width + 2.0 * across,
+        height: canvas.height + 2.0 * down,
     }
 }

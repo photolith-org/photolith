@@ -267,6 +267,47 @@ fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
     assert!(scenario.zoom() > 5.0 / 7.0);
 }
 
+#[test]
+fn the_glass_lies_over_the_canvas_and_its_margin_and_moves_with_the_view() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 500,
+        height: 400,
+    });
+    scenario.settle();
+    let frame = scenario.app.board().frame(document).unwrap();
+    let glass = frame.glass.clone().expect("a glass once the image is open");
+    let canvas = frame.canvas;
+    // beyond the canvas on every side, as far on one side as on the other
+    let (left, right) = (
+        canvas.x - glass.area.x,
+        glass.area.x + glass.area.width - canvas.x - canvas.width,
+    );
+    let (top, bottom) = (
+        canvas.y - glass.area.y,
+        glass.area.y + glass.area.height - canvas.y - canvas.height,
+    );
+    assert!(left > 0.0 && top > 0.0, "{glass:?} {canvas:?}");
+    assert!((left - right).abs() < 1e-9 && (top - bottom).abs() < 1e-9);
+    // as far across as down, up to the rounding of the glass's size
+    assert!((left - top).abs() / left < 0.02, "{left} {top}");
+
+    // panned, it moves with the canvas
+    scenario.send(Command::ViewPan {
+        document,
+        right: 40.0,
+        down: 10.0,
+    });
+    scenario.settle();
+    let panned = scenario.app.board().frame(document).unwrap();
+    let moved = panned.glass.clone().unwrap();
+    assert!((moved.area.x - glass.area.x - (panned.canvas.x - canvas.x)).abs() < 1e-9);
+    assert!((moved.area.y - glass.area.y - (panned.canvas.y - canvas.y)).abs() < 1e-9);
+}
+
 /// Whether every device pixel of the canvas that the viewport shows is
 /// drawn by some tile of `frame`: the base, an earlier grid's or the
 /// current one's.

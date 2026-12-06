@@ -30,7 +30,7 @@ use crate::options::OptionsBar;
 use crate::preferences::Preferences;
 use crate::stage::{Bars, Covers, Pieces, Stage};
 use crate::status::StatusBar;
-use crate::style::{self, class, length};
+use crate::style::{self, class};
 use crate::toolstrip::ToolStrip;
 
 pub(crate) struct Window {
@@ -223,6 +223,8 @@ impl Window {
             if let Some(document) = this.document_of(&page).filter(|id| Some(*id) != active) {
                 bridge::send(Command::DocumentActivate { document });
             }
+            this.stage
+                .set_canvas(Canvas::inside(&page.child()).as_ref());
         });
 
         let this: Weak<Self> = Rc::downgrade(self);
@@ -308,10 +310,7 @@ impl Window {
         if touched(Topic::Appearance) {
             let appearance = board.appearance().state;
             style::apply(&self.style, &appearance);
-            // a blur only with transparency effects on
-            let blur = length(&appearance.tokens, "transparency.blur")
-                .and_then(|blur| u32::try_from(blur).ok());
-            self.stage.set_blur(blur);
+            self.stage.set_glass(style::glass(&appearance.tokens));
         }
         if touched(Topic::Layout) {
             self.arrange(&board.layout().state);

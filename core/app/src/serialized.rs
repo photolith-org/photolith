@@ -88,6 +88,9 @@ pub struct FrameData {
     pub stale: Vec<StaleData>,
     /// Where the canvas is; the base and stale tiles are drawn within it.
     pub canvas: AreaData,
+    /// The whole canvas very small and blurred, for transparency effects
+    /// to show through the chrome; never drawn on the canvas.
+    pub glass: Option<StaleData>,
     /// Whether every tile the view shows is in `tiles`.
     pub complete: bool,
 }
@@ -194,20 +197,17 @@ impl Board {
                 height: tile.tile.height,
             })
             .collect();
-        let stretched = |tiles: &[StaleTile]| -> Vec<StaleData> {
-            tiles
-                .iter()
-                .map(|tile| StaleData {
-                    tile: handle(document, tile.grid.0, tile.coord, tile.version),
-                    width: tile.tile.width,
-                    height: tile.tile.height,
-                    left: tile.area.x,
-                    top: tile.area.y,
-                    across: tile.area.width,
-                    down: tile.area.height,
-                })
-                .collect()
+        let stretched_one = |tile: &StaleTile| StaleData {
+            tile: handle(document, tile.grid.0, tile.coord, tile.version),
+            width: tile.tile.width,
+            height: tile.tile.height,
+            left: tile.area.x,
+            top: tile.area.y,
+            across: tile.area.width,
+            down: tile.area.height,
         };
+        let stretched =
+            |tiles: &[StaleTile]| -> Vec<StaleData> { tiles.iter().map(stretched_one).collect() };
         Some(FrameData {
             grid: frame.grid.0,
             tiles,
@@ -219,6 +219,7 @@ impl Board {
                 across: frame.canvas.width,
                 down: frame.canvas.height,
             },
+            glass: frame.glass.as_ref().map(stretched_one),
             complete: frame.complete,
         })
     }
@@ -240,6 +241,7 @@ impl Board {
                 .stale
                 .iter()
                 .chain(&frame.base)
+                .chain(&frame.glass)
                 .find(|candidate| named(candidate.grid.0, candidate.coord, candidate.version))
                 .map(|found| &found.tile)
         };

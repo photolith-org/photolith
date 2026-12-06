@@ -34,20 +34,20 @@ handle-stroke = "gray-0"
 selection-light = "gray-100"
 selection-dark = "gray-0"
 
-# Transparency effects, a preference that is off by default: the image
-# shows through the chrome around it, blurred. One blur lies under all of
-# the chrome; over it the window's tone at `base` share, the ground, which
-# the options and status bars stand on: the least share at which text on
-# it keeps WCAG AA contrast (4.5:1, dimmed, accent and status text too)
+# Transparency effects, a preference that is off by default: where the
+# image lies behind the chrome it shows through, blurred; elsewhere every
+# surface keeps its own color. The ground, which the options and status
+# bars stand on, covers the image by `base`: the least share at which text
+# on it keeps WCAG AA contrast (4.5:1, dimmed, accent and status text too)
 # over any image under every theme, white and black ones included, as a
-# test works out (87 is just at 4.5). The header and the panels add their
-# own tone at `surface` share, chosen so that with the ground they are
-# about 92.5% opaque: solid enough to read as panels, the image still
-# showing. Popovers and dialogs stay opaque.
+# test works out (87 is just at 4.5). The header and the panels cover it
+# further by `surface` of what the ground leaves, about 92.5% in all: solid
+# enough to read as panels, the image still showing. The image shows as
+# the core's glass, the whole canvas very small and blurred. Popovers and
+# dialogs stay opaque.
 [transparency]
 base = 88
 surface = 38
-blur = 24
 
 # Interface themes: neutral gray palettes, darkest first (D75). A theme
 # sets the toolkit's dark or light mode and these roles, which every

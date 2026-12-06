@@ -123,6 +123,9 @@ struct Open {
     screen: Screen,
     /// The whole canvas at a low resolution, made once, under every view.
     base: Screen,
+    /// The whole canvas very small and blurred, made once, which shows
+    /// through the chrome with transparency effects on.
+    glass: Screen,
     /// Grids of earlier zooms that showed something, the oldest first,
     /// shown stretched until the current one covers the view.
     stale: Vec<Screen>,

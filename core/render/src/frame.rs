@@ -61,6 +61,10 @@ pub struct Frame {
     /// tiles are drawn within it, so that none of them, stretched, shows
     /// past the canvas's edge.
     pub canvas: Area,
+    /// The whole canvas very small and blurred, stretched over it and the
+    /// margin it fades into: what shows through the chrome with
+    /// transparency effects on, never drawn on the canvas. None until made.
+    pub glass: Option<StaleTile>,
     /// Whether every tile the view shows is in `tiles`; nothing more is
     /// coming until the view or the document changes.
     pub complete: bool,

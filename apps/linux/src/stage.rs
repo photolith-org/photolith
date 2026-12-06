@@ -4,8 +4,9 @@
 //! The stage: the documents across the whole window, under its header, and
 //! the panels over them: the dock's columns and the document tabs. The
 //! middle left clear shows the canvas, the tabs heading it as a bar heads a
-//! panel. Around it lies the window's tone, or with transparency effects
-//! a share of it over the blurred image (`backdrop.rs`).
+//! panel. Around it lies the window's tone; with transparency effects the
+//! backdrop draws the ground and the panels' surfaces, the image blurred
+//! through them (`backdrop.rs`).
 //!
 //! The header is the toolbar view's; the stage keeps clear of it by its
 //! height. The options and status bars lie on the ground, across the
@@ -21,7 +22,8 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
 
-use crate::backdrop::Backdrop;
+use crate::backdrop::{Backdrop, Glass};
+use crate::canvas::Canvas;
 use crate::style::class;
 
 /// What the chrome covers of the documents, in logical pixels from the
@@ -92,7 +94,7 @@ struct Ground {
 
 mod imp {
     use super::{Bars, Cell, Column, Covers, Docks, Ground, Pieces, Rc, RefCell};
-    use crate::backdrop::Clear;
+    use crate::backdrop::{Area, Chrome};
     use crate::metrics::{CARD_RADIUS, GAP};
     use adw::prelude::*;
     use adw::subclass::prelude::*;
@@ -151,45 +153,12 @@ mod imp {
                 foot -= high;
                 place(bar, 0, foot, width, high);
             }
-            // the sides run between the bars, a gap from a bare edge;
-            // across, a column takes its least size, which is what it was
-            // given or what its content cannot do without
             let (start, end) = (top + beside(&bars.top), foot - beside(&bars.bottom));
-            let (y, tall) = (start, (end - start).max(0));
-            let mut left = GAP;
-            for column in columns(&docks.left) {
-                let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
-                place(&column.widget, left, y, wide, tall);
-                left += wide;
-                column.place_handle(left, y, GAP, tall);
-                left += GAP;
-            }
-            let mut right = width - GAP;
-            for column in columns(&docks.right).rev() {
-                let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
-                right -= wide;
-                place(&column.widget, right, y, wide, tall);
-                right -= GAP;
-                column.place_handle(right, y, GAP, tall);
-            }
-            // between the sides: the sides above and below the documents,
-            // the tabs, the clear part
+            // where each panel stands, for the backdrop to draw its surface
+            let mut panels = Vec::new();
+            let [left, right, mut upper, lower] =
+                place_docks(&docks, width, (start, end), &mut panels);
             let wide = (right - left).max(0);
-            let (mut upper, mut lower) = (start, end);
-            for column in columns(&docks.top) {
-                let high = least(&column.widget, gtk::Orientation::Vertical, wide);
-                place(&column.widget, left, upper, wide, high);
-                upper += high;
-                column.place_handle(left, upper, wide, GAP);
-                upper += GAP;
-            }
-            for column in columns(&docks.bottom).rev() {
-                let high = least(&column.widget, gtk::Orientation::Vertical, wide);
-                lower -= high;
-                place(&column.widget, left, lower, wide, high);
-                lower -= GAP;
-                column.place_handle(left, lower, wide, GAP);
-            }
             // the clear part rounds as a panel does, and with the tabs as its
             // head only its foot
             let corner = CARD_RADIUS;
@@ -197,12 +166,24 @@ mod imp {
             if pieces.tabs.should_layout() {
                 let high = natural(&pieces.tabs, gtk::Orientation::Vertical, wide);
                 place(&pieces.tabs, left, upper, wide, high);
+                panels.push(Area {
+                    x: left,
+                    y: upper,
+                    width: wide,
+                    height: high,
+                    top: corner,
+                    bottom: 0,
+                });
                 upper += high;
                 top = 0;
             }
             let clear = (lower - upper).max(0);
             place(&ground.surround, left, upper, wide, clear);
-            ground.backdrop.set_clear(Clear {
+            ground.backdrop.set_chrome(Chrome {
+                header: self.header.get(),
+                panels,
+            });
+            ground.backdrop.set_clear(Area {
                 x: left,
                 y: upper,
                 width: wide,
@@ -265,6 +246,65 @@ mod imp {
                 glib::idle_add_local_once(move || listener(covers));
             }
         }
+    }
+
+    /// Stands the dock's columns from `start` to `end` down a stage `width`
+    /// wide, adding each to `panels`. The sides run between the bars, a gap
+    /// from a bare edge; across, a column takes its least size, which is
+    /// what it was given or what its content cannot do without. The columns
+    /// above and below the documents run between the sides. What they leave:
+    /// its left, right, top and foot.
+    fn place_docks(
+        docks: &Docks,
+        width: i32,
+        (start, end): (i32, i32),
+        panels: &mut Vec<Area>,
+    ) -> [i32; 4] {
+        let tall = (end - start).max(0);
+        let mut panel = |widget: &gtk::Widget, x, y, width, height| {
+            place(widget, x, y, width, height);
+            panels.push(Area {
+                x,
+                y,
+                width,
+                height,
+                top: CARD_RADIUS,
+                bottom: CARD_RADIUS,
+            });
+        };
+        let mut left = GAP;
+        for column in columns(&docks.left) {
+            let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
+            panel(&column.widget, left, start, wide, tall);
+            left += wide;
+            column.place_handle(left, start, GAP, tall);
+            left += GAP;
+        }
+        let mut right = width - GAP;
+        for column in columns(&docks.right).rev() {
+            let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
+            right -= wide;
+            panel(&column.widget, right, start, wide, tall);
+            right -= GAP;
+            column.place_handle(right, start, GAP, tall);
+        }
+        let wide = (right - left).max(0);
+        let (mut upper, mut lower) = (start, end);
+        for column in columns(&docks.top) {
+            let high = least(&column.widget, gtk::Orientation::Vertical, wide);
+            panel(&column.widget, left, upper, wide, high);
+            upper += high;
+            column.place_handle(left, upper, wide, GAP);
+            upper += GAP;
+        }
+        for column in columns(&docks.bottom).rev() {
+            let high = least(&column.widget, gtk::Orientation::Vertical, wide);
+            lower -= high;
+            panel(&column.widget, left, lower, wide, high);
+            lower -= GAP;
+            column.place_handle(left, lower, wide, GAP);
+        }
+        [left, right, upper, lower]
     }
 
     fn shown(pieces: &[gtk::Widget]) -> impl DoubleEndedIterator<Item = &gtk::Widget> {
@@ -401,11 +441,18 @@ impl Stage {
         self.layout.imp().covers.get()
     }
 
-    /// Blurs the image under the chrome by `blur`, as
-    /// [`Backdrop::set_blur`] takes it; or not at all.
-    pub(crate) fn set_blur(&self, blur: Option<u32>) {
+    /// Shows the image through the chrome as `glass` says, or keeps the
+    /// chrome opaque.
+    pub(crate) fn set_glass(&self, glass: Option<Glass>) {
         if let Some((_, ground)) = self.layout.imp().pieces.borrow().as_ref() {
-            ground.backdrop.set_blur(blur);
+            ground.backdrop.set_glass(glass);
+        }
+    }
+
+    /// Shows the image of `canvas` through the chrome.
+    pub(crate) fn set_canvas(&self, canvas: Option<&Canvas>) {
+        if let Some((_, ground)) = self.layout.imp().pieces.borrow().as_ref() {
+            ground.backdrop.set_canvas(canvas);
         }
     }
 

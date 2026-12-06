@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::{gdk, glib, graphene};
+use gtk::{gdk, glib, graphene, gsk};
 use photolith::{
     Command, Covered, DocumentId, GridId, InputEvent, Modifiers, Phase, Position, ScreenTile,
-    ScreenTileCoord, Scroll, ScrollSpan, ScrollUnit,
+    ScreenTileCoord, Scroll, ScrollSpan, ScrollUnit, StaleTile,
 };
 
 use crate::bridge;
@@ -35,7 +35,7 @@ mod imp {
     use std::sync::OnceLock;
 
     use super::{Cell, Covered, Covers, HashMap, RefCell, ScrollSpan, TileKey};
-    use super::{DocumentId, gdk, glib};
+    use super::{DocumentId, gdk, glib, gsk};
     use adw::prelude::*;
     use adw::subclass::prelude::*;
 
@@ -57,6 +57,9 @@ mod imp {
         /// Set while the adjustments follow the core, so that is not sent
         /// back as a scroll.
         pub(super) following: Cell<bool>,
+        /// The glass as last drawn: the image very small and blurred,
+        /// stretched over it, in the canvas's pixels.
+        pub(super) glass: RefCell<Option<gsk::RenderNode>>,
     }
 
     #[glib::object_subclass]
@@ -338,6 +341,13 @@ impl Canvas {
             .ok()
     }
 
+    /// The glass as last drawn: the image very small and blurred, stretched
+    /// over it and the margin it fades into, in the canvas's pixels; none
+    /// until the core has made it.
+    pub(crate) fn glass(&self) -> Option<gsk::RenderNode> {
+        self.imp().glass.borrow().clone()
+    }
+
     /// Shows where the view stands, `across` and `down`, on the scroll
     /// bars.
     pub(crate) fn show_spans(&self, across: ScrollSpan, down: ScrollSpan) {
@@ -490,21 +500,28 @@ impl Canvas {
                 Some((texture, area))
             })
             .collect();
+        let mut stretched = |stale: &StaleTile| {
+            let texture = texture_for((stale.grid, stale.coord, stale.version), &stale.tile)?;
+            let area = &stale.area;
+            Some((texture, rect(area.x, area.y, area.width, area.height)))
+        };
         let standing_in: Vec<_> = frame
             .base
             .iter()
             .chain(&frame.stale)
-            .filter_map(|stale| {
-                let texture = texture_for((stale.grid, stale.coord, stale.version), &stale.tile)?;
-                let area = rect(
-                    stale.area.x,
-                    stale.area.y,
-                    stale.area.width,
-                    stale.area.height,
-                );
-                Some((texture, area))
-            })
+            .filter_map(&mut stretched)
             .collect();
+        // never drawn here: what shows through the chrome
+        let glass = frame
+            .glass
+            .as_ref()
+            .and_then(&mut stretched)
+            .and_then(|(texture, area)| {
+                let drawn = gtk::Snapshot::new();
+                drawn.scale(1.0 / scale, 1.0 / scale);
+                drawn.append_texture(&texture, &area);
+                drawn.to_node()
+            });
         // stretched, and kept to the canvas: the base, earlier grids, then
         // the current tiles over them
         let canvas = &frame.canvas;
@@ -517,6 +534,7 @@ impl Canvas {
             snapshot.append_texture(texture, area);
         }
         snapshot.restore();
+        self.imp().glass.replace(glass);
         textures.retain(|key, _| listed.contains(key));
         if waiting {
             // the rest next refresh
