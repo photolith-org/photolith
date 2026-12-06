@@ -290,8 +290,10 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let around = color_token(tokens, "surface.surround")
         .unwrap_or_else(|| "var(--view-bg-color)".to_owned());
     // around the clear part the window's own tone, whole, or with
-    // transparency effects its base share over the image blurred; the bars
-    // and panels then add their own tone's share over that
+    // transparency effects its base share over the image blurred: the
+    // ground, which the options and status bars stand on with no material
+    // of their own; the header and the panels add their own tone's share
+    // over that
     let share = |variable: &str, percent: u8| {
         format!("color-mix(in srgb, var({variable}) {percent}%, transparent)")
     };
@@ -302,8 +304,8 @@ fn rules(tokens: &[TokenEntry]) -> String {
         (Some(base), Some(over)) => (
             share("--window-bg-color", base),
             format!(
-                "toolbarview.{chrome} > .top-bar.raised, toolbarview.{chrome} > .bottom-bar.raised {{ background-color: {}; }}
-toolbarview.{chrome} > .top-bar.raised:backdrop, toolbarview.{chrome} > .bottom-bar.raised:backdrop {{ background-color: {}; }}
+                "toolbarview.{chrome} > .top-bar.raised {{ background-color: {}; }}
+toolbarview.{chrome} > .top-bar.raised:backdrop {{ background-color: {}; }}
 .{panel} {{ background-color: {}; }}",
                 share("--headerbar-bg-color", over),
                 share("--headerbar-backdrop-color", over),
@@ -525,8 +527,9 @@ mod tests {
         tokens.push(token("transparency.surface", TokenValue::Percent(75)));
         tokens.push(token("transparency.blur", TokenValue::Length(20)));
         let translucent = rules(&tokens);
-        // the ground at its base share, the bars and panels at theirs over
-        // it; the chip a drag shows stays opaque
+        // the ground at its base share, the header and panels at theirs
+        // over it; the bars on the ground and the chip a drag shows add
+        // nothing translucent
         assert!(
             translucent.contains("px color-mix(in srgb, var(--window-bg-color) 70%, transparent);"),
             "{translucent}"
@@ -536,7 +539,7 @@ mod tests {
             "{translucent}"
         );
         assert!(
-            translucent.contains("toolbarview.chrome > .top-bar.raised, toolbarview.chrome > .bottom-bar.raised { background-color: color-mix(in srgb, var(--headerbar-bg-color) 75%"),
+            translucent.contains("toolbarview.chrome > .top-bar.raised { background-color: color-mix(in srgb, var(--headerbar-bg-color) 75%"),
             "{translucent}"
         );
         assert!(

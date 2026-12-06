@@ -793,7 +793,7 @@ mod tests {
             .contains("theme-dark.glow")
         );
         assert!(broken("[canvas]", "[later]\nkey = 1\n\n[canvas]").contains("`later`"));
-        assert!(broken("base = 70", "base = 170").contains("transparency.base"));
+        assert!(broken("base = 88", "base = 188").contains("transparency.base"));
         assert!(broken("13 = \"#222222\"", "13 = \"#222\"").contains("tones.gray.13"));
     }
 
@@ -917,12 +917,18 @@ mod tests {
                 );
                 let window = color_of(&state, "surface.window");
                 for image in [[0.0; 3], [1.0; 3], [0.5; 3]] {
+                    // the options and status bars stand on the ground itself
                     let ground = over(faded(window, base), image);
-                    for role in ["header", "sidebar"] {
-                        let tone = color_of(&state, &format!("surface.{role}"));
-                        let chrome = over(faded(tone, surface), ground);
+                    let header = color_of(&state, "surface.header");
+                    let sidebar = color_of(&state, "surface.sidebar");
+                    let chrome = [
+                        ("ground", ground),
+                        ("header", over(faded(header, surface), ground)),
+                        ("sidebar", over(faded(sidebar, surface), ground)),
+                    ];
+                    for (role, under) in chrome {
                         for (what, text) in texts(&state) {
-                            let ratio = contrast(over(text, chrome), chrome);
+                            let ratio = contrast(over(text, under), under);
                             assert!(
                                 ratio >= 4.5,
                                 "{theme}: {what} on {role} over {image:?}: {ratio:.2}"

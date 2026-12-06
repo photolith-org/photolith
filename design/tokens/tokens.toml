@@ -85,14 +85,17 @@ border = 1
 
 # Transparency effects, a preference that is off by default: the image
 # shows through the chrome around it, blurred. One blur lies under all of
-# the chrome; over it the window's tone at `base` share, so the gaps show
-# the most; the bars and panels add their own tone at `surface` share, so
-# text on them keeps WCAG AA contrast (4.5:1, dimmed and accent text too)
-# over any image under every theme, white and black ones included: a test
-# works it out. Popovers and dialogs stay opaque.
+# the chrome; over it the window's tone at `base` share, the ground, which
+# the options and status bars stand on: the least share at which text on
+# it keeps WCAG AA contrast (4.5:1, dimmed, accent and status text too)
+# over any image under every theme, white and black ones included, as a
+# test works out (87 is just at 4.5). The header and the panels add their
+# own tone at `surface` share, chosen so that with the ground they are
+# about 92.5% opaque: solid enough to read as panels, the image still
+# showing. Popovers and dialogs stay opaque.
 [transparency]
-base = 70
-surface = 75
+base = 88
+surface = 38
 blur = 24
 
 # Interface themes: neutral gray palettes, darkest first (D75). A theme
@@ -100,8 +103,9 @@ blur = 24
 # interface maps onto its own (GTK: libadwaita's color variables):
 #   surround   around the canvas while a document is open: one in keeping
 #              with the theme, never a fixed gray
-#   window     the window's ground, between the panels
-#   header     the bars across the window: the header, options and status
+#   window     the window's ground: around the panels, under the options
+#              and status bars
+#   header     the header bar
 #   sidebar    the panels: dock columns, the document tabs
 #   view       lists, fields, the empty page
 #   card       a card on any of those; translucent in dark themes

@@ -106,13 +106,11 @@ impl Window {
         }));
         let strip = Rc::new(ToolStrip::new());
         let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip), mark);
-        // raised, as libadwaita's bars are over content of another color;
-        // the stage runs under them, so the image can show through
+        // the native header, raised over content of another color; the
+        // stage runs under it, so the image can show through
         let bars = adw::ToolbarView::builder()
             .top_bar_style(adw::ToolbarStyle::Raised)
-            .bottom_bar_style(adw::ToolbarStyle::Raised)
             .extend_content_to_top_edge(true)
-            .extend_content_to_bottom_edge(true)
             .content(stage.widget())
             .css_classes([class::CHROME])
             .build();
@@ -124,6 +122,7 @@ impl Window {
             .build();
         let menu = Menu::new(app, &window);
         let header = Header::new(&menu);
+        bars.add_top_bar(header.widget());
         window.maximize();
 
         // above a user stylesheet: the palette is the app's choice; what we
@@ -190,23 +189,15 @@ impl Window {
                 });
             }
         });
-        // the bars know their heights only as they are laid out; the stage
+        // the header knows its height only as it is laid out; the stage
         // follows after that
         let stage = Rc::downgrade(&self.stage);
-        let keep_clear = move |bars: &adw::ToolbarView| {
-            let (Some(stage), height) = (
-                stage.upgrade(),
-                Bars {
-                    top: bars.top_bar_height(),
-                    bottom: bars.bottom_bar_height(),
-                },
-            ) else {
+        self.bars.connect_top_bar_height_notify(move |bars| {
+            let (Some(stage), height) = (stage.upgrade(), bars.top_bar_height()) else {
                 return;
             };
-            glib::idle_add_local_once(move || stage.set_bars(height));
-        };
-        self.bars.connect_top_bar_height_notify(keep_clear.clone());
-        self.bars.connect_bottom_bar_height_notify(keep_clear);
+            glib::idle_add_local_once(move || stage.set_header(height));
+        });
         let this = Rc::downgrade(self);
         self.stage.connect_covers(move |covers| {
             if let Some(this) = this.upgrade() {
@@ -492,27 +483,24 @@ impl Window {
         }
     }
 
-    /// Stands the header, the options bar and the status bar across the
-    /// window, each at its side, in that order from the top down.
+    /// Stands the options bar and the status bar across the window on the
+    /// ground, each at its side, in that order from the top down.
     fn place_bars(&self, options: Side, status: Side) {
         if self.sides.replace(Some((options, status))) == Some((options, status)) {
             return;
         }
-        let header: gtk::Widget = self.header.widget().clone().upcast();
-        let placed: [(gtk::Widget, Side); 3] = [
-            (header, Side::Top),
+        let mut bars = Bars::default();
+        let placed: [(gtk::Widget, Side); 2] = [
             (self.options.widget().clone().upcast(), options),
             (self.status.widget().clone().upcast(), status),
         ];
         for (bar, side) in placed {
-            if bar.parent().is_some() {
-                self.bars.remove(&bar);
-            }
             match side {
-                Side::Top => self.bars.add_top_bar(&bar),
-                Side::Bottom => self.bars.add_bottom_bar(&bar),
+                Side::Top => bars.top.push(bar),
+                Side::Bottom => bars.bottom.push(bar),
             }
         }
+        self.stage.set_bars(bars);
     }
 }
 

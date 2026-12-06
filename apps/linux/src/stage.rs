@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The stage: the documents across the whole window, under its bars, and
+//! The stage: the documents across the whole window, under its header, and
 //! the panels over them: the dock's columns and the document tabs. The
 //! middle left clear shows the canvas, the tabs heading it as a bar heads a
 //! panel. Around it lies the window's tone, or with transparency effects
 //! a share of it over the blurred image (`backdrop.rs`).
 //!
-//! The bars are the toolbar view's; the stage keeps clear of them by their
-//! heights. One gap parts every panel from its neighbors, the bars and the
-//! window's edges; an open column's resize handle lies in it. The core
-//! gives every side in screen order, so nothing here mirrors.
+//! The header is the toolbar view's; the stage keeps clear of it by its
+//! height. The options and status bars lie on the ground, across the
+//! window under the header and along its foot. One gap parts every panel
+//! from its neighbors and the window's edges; beside a bar its own padding
+//! makes that gap. An open column's resize handle lies in the gap. The
+//! core gives every side in screen order, so nothing here mirrors.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -42,11 +44,12 @@ pub(crate) struct Pieces {
     pub(crate) mark: gtk::Widget,
 }
 
-/// How far the bars across the window reach in from its top and its foot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The bars on the ground across the whole window: at the top from the
+/// header down, at the foot from the work area down to the window's edge.
+#[derive(Default)]
 pub(crate) struct Bars {
-    pub(crate) top: i32,
-    pub(crate) bottom: i32,
+    pub(crate) top: Vec<gtk::Widget>,
+    pub(crate) bottom: Vec<gtk::Widget>,
 }
 
 /// A dock column, and the handle that resizes it if it is open, which the
@@ -100,10 +103,11 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct StageLayout {
         pub(super) pieces: RefCell<Option<(Pieces, Ground)>>,
-        pub(super) bars: Cell<Bars>,
+        /// How far the header reaches down over the stage.
+        pub(super) header: Cell<i32>,
+        pub(super) bars: RefCell<Bars>,
         pub(super) docks: RefCell<Docks>,
-        /// Between panels, and between a panel and a bar or the window's
-        /// edge.
+        /// Between panels, and between a panel and the window's bare edge.
         pub(super) gap: Cell<i32>,
         /// The radius of the clear part's corners.
         pub(super) corner: Cell<i32>,
@@ -136,13 +140,28 @@ mod imp {
             let Some((pieces, ground)) = pieces.as_ref() else {
                 return;
             };
-            let (bars, docks) = (self.bars.get(), self.docks.borrow());
+            let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
             let gap = self.gap.get();
             place(ground.backdrop.upcast_ref(), 0, 0, width, height);
-            // the sides run between the bars; across, a column takes its
-            // least size, which is what it was given or what its content
-            // cannot do without
-            let (start, end) = (bars.top + gap, height - bars.bottom - gap);
+            let mut top = self.header.get();
+            for bar in shown(&bars.top) {
+                let high = natural(bar, gtk::Orientation::Vertical, width);
+                place(bar, 0, top, width, high);
+                top += high;
+            }
+            let mut foot = height;
+            for bar in shown(&bars.bottom).rev() {
+                let high = natural(bar, gtk::Orientation::Vertical, width);
+                foot -= high;
+                place(bar, 0, foot, width, high);
+            }
+            // the sides run between the bars, a gap from a bare edge;
+            // across, a column takes its least size, which is what it was
+            // given or what its content cannot do without
+            let (start, end) = (
+                top + beside(&bars.top, gap),
+                foot - beside(&bars.bottom, gap),
+            );
             let (y, tall) = (start, (end - start).max(0));
             let mut left = gap;
             for column in columns(&docks.left) {
@@ -215,8 +234,10 @@ mod imp {
             let Some((pieces, _)) = pieces.as_ref() else {
                 return 0;
             };
-            let (bars, docks) = (self.bars.get(), self.docks.borrow());
+            let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
             let gap = self.gap.get();
+            let ends = beside(&bars.top, gap) + beside(&bars.bottom, gap);
+            let shown_bars = shown(&bars.top).chain(shown(&bars.bottom));
             let sides = columns(&docks.left)
                 .chain(columns(&docks.right))
                 .map(|column| &column.widget);
@@ -229,12 +250,14 @@ mod imp {
             if orientation == gtk::Orientation::Horizontal {
                 let sides: i32 = sides.map(|side| least(side) + gap).sum();
                 let between = gapped.chain(tabs).map(least).max().unwrap_or(0);
-                2 * gap + sides + between
+                let bars = shown_bars.map(least).max().unwrap_or(0);
+                (2 * gap + sides + between).max(bars)
             } else {
+                let bars: i32 = shown_bars.map(|bar| natural(bar, orientation, -1)).sum();
                 let sides = sides.map(least).max().unwrap_or(0);
                 let between =
                     gapped.map(|piece| least(piece) + gap).sum::<i32>() + tabs.map_or(0, least);
-                bars.top + bars.bottom + 2 * gap + sides.max(between)
+                self.header.get() + bars + ends + sides.max(between)
             }
         }
 
@@ -249,6 +272,16 @@ mod imp {
                 glib::idle_add_local_once(move || listener(covers));
             }
         }
+    }
+
+    fn shown(pieces: &[gtk::Widget]) -> impl DoubleEndedIterator<Item = &gtk::Widget> {
+        pieces.iter().filter(|piece| piece.should_layout())
+    }
+
+    /// The space the stage leaves between the panels and `bars`: none, as
+    /// a bar's own padding makes the gap, or the gap at a bare edge.
+    fn beside(bars: &[gtk::Widget], gap: i32) -> i32 {
+        if shown(bars).next().is_some() { 0 } else { gap }
     }
 
     fn columns(columns: &[Column]) -> impl DoubleEndedIterator<Item = &Column> {
@@ -387,11 +420,26 @@ impl Stage {
         }
     }
 
-    /// Keeps clear of the bars across the window.
-    pub(crate) fn set_bars(&self, bars: Bars) {
-        if self.layout.imp().bars.replace(bars) != bars {
+    /// Keeps clear of the header, `height` pixels high over the stage.
+    pub(crate) fn set_header(&self, height: i32) {
+        if self.layout.imp().header.replace(height) != height {
             self.layout.layout_changed();
         }
+    }
+
+    /// Stands `bars` across the window on the ground.
+    pub(crate) fn set_bars(&self, bars: Bars) {
+        let imp = self.layout.imp();
+        let old = imp.bars.take();
+        for widget in old.top.iter().chain(&old.bottom) {
+            self.take_out(widget);
+        }
+        for widget in bars.top.iter().chain(&bars.bottom) {
+            self.widget.append(widget);
+        }
+        imp.bars.replace(bars);
+        self.restack();
+        self.layout.layout_changed();
     }
 
     /// Stands the dock's columns around the documents.
@@ -404,13 +452,32 @@ impl Stage {
         for widget in docks.widgets() {
             self.widget.append(widget);
         }
-        // the mark stays over everything
-        if let Some((pieces, _)) = imp.pieces.borrow().as_ref() {
-            self.take_out(&pieces.mark);
-            self.widget.append(&pieces.mark);
-        }
         imp.docks.replace(docks);
+        self.restack();
         self.layout.layout_changed();
+    }
+
+    /// Orders the children as they are read and drawn: the documents and
+    /// their ground, then from the top down the bars, the tabs and the
+    /// panels, and the mark over everything.
+    fn restack(&self) {
+        let imp = self.layout.imp();
+        let (pieces, bars, docks) = (imp.pieces.borrow(), imp.bars.borrow(), imp.docks.borrow());
+        let Some((pieces, ground)) = pieces.as_ref() else {
+            return;
+        };
+        let order = [ground.backdrop.upcast_ref(), &ground.surround]
+            .into_iter()
+            .chain(&bars.top)
+            .chain([&pieces.tabs])
+            .chain(docks.widgets())
+            .chain(&bars.bottom)
+            .chain([&pieces.mark]);
+        let mut previous: Option<&gtk::Widget> = None;
+        for widget in order {
+            self.widget.reorder_child_after(widget, previous);
+            previous = Some(widget);
+        }
     }
 
     fn take_out(&self, widget: &gtk::Widget) {
