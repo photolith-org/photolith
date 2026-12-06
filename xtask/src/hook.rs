@@ -9,7 +9,6 @@ use crate::names;
 
 /// Commit message limits from AGENTS.md.
 const SUBJECT_LIMIT: usize = 69;
-const SIGN_OFF: &str = "Signed-off-by";
 /// Git verbose-commit scissors marker.
 const SCISSORS: &str = "# ------------------------ >8 ------------------------";
 
@@ -54,7 +53,7 @@ fn pre_commit() -> Result<()> {
         let text = command::output("git", &["show", &format!(":{path}")])?;
         places.extend(names::places_in(&rules, path, &text));
     }
-    names::report(&places)
+    names::report(&rules, &places)
 }
 
 fn commit_msg(file: &str) -> Result<()> {
@@ -67,11 +66,14 @@ fn commit_msg(file: &str) -> Result<()> {
             println!("    {problem}");
         }
         return Err(Failure(
-            "the commit message does not follow AGENTS.md, \"Contributing changes\"".to_owned(),
+            "the commit message does not follow AGENTS.md, \"Changes\"".to_owned(),
         ));
     }
     match names::rules_if_set() {
-        Some(rules) => names::report(&names::places_in(&rules, "the message", &lines.join("\n"))),
+        Some(rules) => names::report(
+            &rules,
+            &names::places_in(&rules, "the message", &lines.join("\n")),
+        ),
         None => Ok(()),
     }
 }
@@ -100,11 +102,7 @@ fn message_problems(lines: &[&str]) -> Vec<String> {
         problems.push("leave a blank line after the subject".to_owned());
     }
     for token in trailers(lines) {
-        if !token.eq_ignore_ascii_case(SIGN_OFF) {
-            problems.push(format!(
-                "only a sign-off may close the message, not `{token}:`"
-            ));
-        }
+        problems.push(format!("no trailer may close the message, not `{token}:`"));
     }
     problems
 }
@@ -152,9 +150,8 @@ mod tests {
     }
 
     #[test]
-    fn a_short_subject_a_body_and_a_sign_off_pass() {
-        let message = "Run the status bar across the window\n\nWhy, briefly.\n\n\
-                       Signed-off-by: A Person <a@example.org>\n";
+    fn a_short_subject_and_a_body_pass() {
+        let message = "Run the status bar across the window\n\nWhy, briefly.\n";
         assert!(problems(message).is_empty(), "{:?}", problems(message));
     }
 
@@ -167,9 +164,11 @@ mod tests {
     }
 
     #[test]
-    fn a_trailer_other_than_a_sign_off_is_refused() {
+    fn a_trailer_is_refused() {
         let message = "Subject\n\nBody.\n\nCo-authored-by: Someone <s@example.org>\n";
         assert_eq!(problems(message).len(), 1, "{:?}", problems(message));
+        let signed = "Subject\n\nBody.\n\nSigned-off-by: A Person <a@example.org>\n";
+        assert_eq!(problems(signed).len(), 1, "{:?}", problems(signed));
         assert!(problems("Subject\n\nBody.\n\nSee the format specification.\n").is_empty());
     }
 

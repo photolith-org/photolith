@@ -38,6 +38,34 @@ impl Rules {
         })
     }
 
+    /// `text` with every banned name replaced by asterisks, so a report never repeats one;
+    /// fully redacted if a name would still show.
+    pub(crate) fn masked(&self, text: &str) -> String {
+        // ASCII lowering keeps byte offsets aligned with `text`.
+        let lower = text.to_ascii_lowercase();
+        let mut hidden = vec![false; text.len()];
+        for name in &self.banned {
+            let mut from = 0;
+            while let Some(at) = lower[from..].find(name.as_str()) {
+                let start = from + at;
+                hidden[start..start + name.len()].fill(true);
+                from = start + 1;
+                while !lower.is_char_boundary(from) {
+                    from += 1;
+                }
+            }
+        }
+        let masked: String = text
+            .char_indices()
+            .map(|(at, character)| if hidden[at] { '*' } else { character })
+            .collect();
+        if self.names_a_product(&masked) {
+            "(a place whose own name is on the list)".to_owned()
+        } else {
+            masked
+        }
+    }
+
     pub(crate) fn names_a_product(&self, text: &str) -> bool {
         let mut rest = text.to_owned();
         for identifier in &self.allowed {
@@ -80,7 +108,7 @@ pub(crate) fn check() -> Result<()> {
     if places.is_empty() {
         println!("    {files} files, none names a banned product");
     }
-    report(&places)
+    report(&rules, &places)
 }
 
 pub(crate) fn places_in(rules: &Rules, label: &str, text: &str) -> Vec<String> {
@@ -91,13 +119,13 @@ pub(crate) fn places_in(rules: &Rules, label: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Reports locations without echoing matched banned terms.
-pub(crate) fn report(places: &[String]) -> Result<()> {
+/// Reports locations, masked so no banned name is ever echoed.
+pub(crate) fn report(rules: &Rules, places: &[String]) -> Result<()> {
     if places.is_empty() {
         return Ok(());
     }
     for place in places {
-        println!("    {place}");
+        println!("    {}", rules.masked(place));
     }
     Err(Failure(format!(
         "{} place(s) name a product on the banned list; describe the feature instead",
@@ -143,6 +171,18 @@ mod tests {
     fn an_approved_identifier_is_allowed_but_the_name_beside_it_is_not() {
         assert!(!rules().names_a_product("MimeType=image/vnd.zorblat.doc;"));
         assert!(rules().names_a_product("MimeType=image/vnd.zorblat.doc; by Zorblat"));
+    }
+
+    #[test]
+    fn a_report_never_repeats_a_banned_name() {
+        let rules = rules();
+        assert_eq!(
+            rules.masked("art/ZorBlat-logo.svg:3"),
+            "art/*******-logo.svg:3"
+        );
+        assert_eq!(rules.masked("quux suite.psd"), "**********.psd");
+        assert!(!rules.names_a_product(&rules.masked("zorblatzorblat")));
+        assert_eq!(rules.masked("notes.md:4"), "notes.md:4");
     }
 
     #[test]
