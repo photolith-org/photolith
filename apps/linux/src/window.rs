@@ -122,7 +122,6 @@ impl Window {
             .build();
         let menu = Menu::new(app, &window);
         let header = Header::new(&menu);
-        // window size is machine state, kept from the next task on
         window.maximize();
 
         // above a user stylesheet: the palette is the app's choice; what we

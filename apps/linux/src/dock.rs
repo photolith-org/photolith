@@ -1,20 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The dock, built from libadwaita's own widgets as the core arranges it,
-//! over the canvas around its clear part: at each side its columns,
-//! standing side by side at the left and right, lying across one above the
-//! other at the top and bottom. A column is one panel the whole length of
-//! its side, its parts parted by separators: at its head the bar that folds
-//! and drags it, then the tools and their foot; its groups, each its tabs
-//! over the panel in front; or, folded, each group's icons. Rows of
-//! controls and strips of icon buttons share one padding, so the buttons
-//! are one size everywhere and a folded column is as wide as a row is high.
-//! A strip of buttons too long for its column scrolls with no scroll bar,
-//! which would lie over its buttons; libadwaita's undershoot shades an end
-//! while more lies past it. Every change is a command: a click, a drag let
-//! go over a place the core named, a resize let go. The core sends the
-//! result.
+//! The dock: the core's columns of panels, built from libadwaita's widgets.
+//! Columns stand at the left and right of the documents and lie across
+//! above and below them. Each is one panel along its side: the bar that
+//! folds and drags it, then the tools, its groups of panels, or when folded
+//! their icons, parted by separators. Every button is one size, so a folded
+//! column is as wide as a row is high. A strip too long for its column
+//! scrolls without a scroll bar, which would cover its buttons;
+//! libadwaita's undershoot shades the end. Every change goes to the core as
+//! a command, and the core sends the result.
 
 mod drag;
 mod resize;

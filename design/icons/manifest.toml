@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The project's one icon set (ARCHITECTURE: icons): where each icon comes from
+# The project's one icon set: where each icon comes from
 # and under which license. The drawings beside this file are the sources;
 # `cargo xtask icons` turns them into each platform's form.
 #

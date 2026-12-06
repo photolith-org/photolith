@@ -133,8 +133,9 @@ struct Open {
     /// Grids of earlier zooms that showed something, the oldest first,
     /// shown stretched until the current one covers the view.
     stale: Vec<Screen>,
-    /// Where the current drag was last, and the pinch's scale so far.
+    /// What the view does when its viewport changes size.
     hold: Hold,
+    /// Where the current drag was last, and the pinch's scale so far.
     dragged: Option<Position>,
     pinched: Option<f64>,
     /// Wheel notches not yet a whole step; fine wheels send fractions.

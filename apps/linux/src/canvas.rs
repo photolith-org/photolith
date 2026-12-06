@@ -25,7 +25,7 @@ use crate::stage::Covers;
 use crate::style::class;
 
 /// How many new textures one refresh may make; the rest wait a refresh.
-/// Chosen; K1-23 measures it.
+/// Chosen.
 const TEXTURES_PER_REFRESH: usize = 24;
 
 /// One tile's pixels: its grid, place and version.
@@ -452,7 +452,7 @@ impl Canvas {
         };
 
         // device space: undo the widget's scale, place tiles at whole device
-        // pixels; exact at any scale (spike S7)
+        // pixels; exact at any scale
         let scale = narrow(self.scale());
         snapshot.save();
         snapshot.scale(1.0 / scale, 1.0 / scale);

@@ -1,22 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The stage: the documents across the whole window, under the window's
-//! bars too, and over them the panels: the dock's columns and the
-//! documents' tab row. What is left in the middle is the clear part of the
-//! canvas, joined to the tab row above it as a panel's body is to its head.
-//! The surround tints everything around the clear part in the window's
-//! tone and rounds its free corners; with transparency effects on, a share
-//! of it over the image blurred (`backdrop.rs`).
+//! The stage: the documents across the whole window, under its bars, and
+//! the panels over them: the dock's columns and the document tabs. The
+//! middle left clear shows the canvas, the tabs heading it as a bar heads a
+//! panel. Around it lies the window's tone, or with transparency effects
+//! a share of it over the blurred image (`backdrop.rs`).
 //!
-//! The bars across the window are the toolbar view's; the stage keeps
-//! clear of them by their heights. The sides at the window's left and
-//! right run between the bars; the sides above and below the documents and
-//! the tabs run between them. One gap parts every panel from its neighbors,
-//! the bars and the window's edges, the stage's alone. An open column's
-//! handle lies in the gap on its documents side. The tabs and the clear
-//! part are one panel, so no gap parts them. The core gives every side in
-//! screen order, so nothing here mirrors.
+//! The bars are the toolbar view's; the stage keeps clear of them by their
+//! heights. One gap parts every panel from its neighbors, the bars and the
+//! window's edges; an open column's resize handle lies in it. The core
+//! gives every side in screen order, so nothing here mirrors.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

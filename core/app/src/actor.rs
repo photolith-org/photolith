@@ -134,8 +134,7 @@ pub(crate) struct Actor<M: Machine> {
 }
 
 /// How long handling one input may take: well under the time of one display
-/// refresh, so that one slow handler cannot hold up the inputs behind it
-/// (`ARCHITECTURE.md`, section 13).
+/// refresh, so that one slow handler cannot hold up the inputs behind it.
 const HANDLER_BUDGET: Duration = Duration::from_millis(1);
 
 impl<M: Machine> Actor<M> {

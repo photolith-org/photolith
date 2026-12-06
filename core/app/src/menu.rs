@@ -116,26 +116,21 @@ impl Does {
 
     /// The command for the document shown, if it needs one and there is one.
     fn command(self, active: Option<DocumentId>) -> Option<Command> {
-        match self {
-            Self::ResetWorkspace => return Some(Command::DockReset),
-            Self::Open | Self::Preferences | Self::Later => return None,
-            _ => {}
-        }
-        let document = active?;
         // keyboard zoom keeps the view's center where it is
-        let zoom = |change| Command::ViewZoom {
+        let zoom = |document, change| Command::ViewZoom {
             document,
             change,
             anchor: None,
         };
-        Some(match self {
-            Self::Open | Self::Preferences | Self::Later | Self::ResetWorkspace => return None,
-            Self::Close => Command::DocumentClose { document },
-            Self::ZoomIn => zoom(ZoomChange::StepIn),
-            Self::ZoomOut => zoom(ZoomChange::StepOut),
-            Self::Fit => Command::ViewFit { document },
-            Self::ActualSize => Command::ViewActualSize { document },
-        })
+        match self {
+            Self::ResetWorkspace => Some(Command::DockReset),
+            Self::Open | Self::Preferences | Self::Later => None,
+            Self::Close => active.map(|document| Command::DocumentClose { document }),
+            Self::ZoomIn => active.map(|document| zoom(document, ZoomChange::StepIn)),
+            Self::ZoomOut => active.map(|document| zoom(document, ZoomChange::StepOut)),
+            Self::Fit => active.map(|document| Command::ViewFit { document }),
+            Self::ActualSize => active.map(|document| Command::ViewActualSize { document }),
+        }
     }
 }
 

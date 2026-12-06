@@ -317,8 +317,10 @@ pub(crate) enum Needs {
 }
 
 /// Every command: its identifier, its name for the user, and when it can be
-/// carried out. Adding a command means adding its entry here and its variant
-/// to [`Command`]; a test fails while the two disagree.
+/// carried out. Adding a command means adding its variant to [`Command`],
+/// its entry here and its example to the tests' `every()`; a test fails
+/// while this table and the examples disagree, but a variant left out of
+/// both is caught by nothing.
 pub(crate) const COMMANDS: [(&str, Message, Needs); 25] = [
     (
         "document.open",

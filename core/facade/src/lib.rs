@@ -4,11 +4,11 @@
 //! The only crate a user interface depends on.
 //!
 //! Six entry points: start the core with its services ([`App::start`],
-//! [`Setup`]), [`App::send`] a command, hear of changes through
-//! [`Setup::signal`], read a topic ([`Board::snapshot`]), and read a view's
-//! [`Board::frame`]. Everything that crosses is plain data; in serialized
-//! form a tile is a [`TileHandle`] and its pixels come from
-//! [`Board::pixels`]. Input forwarding comes with the canvas.
+//! [`Setup`]), [`App::send`] a command, forward a view's raw input
+//! ([`App::input`]), hear of changes through [`Setup::signal`], read a
+//! topic ([`Board::snapshot`]), and read a view's [`Board::frame`].
+//! Everything that crosses is plain data; in serialized form a tile is a
+//! [`TileHandle`] and its pixels come from [`Board::pixels`].
 
 pub use photolith_app::*;
 
