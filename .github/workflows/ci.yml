@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 name: CI
-run-name: CI for ${{ github.event.pull_request.number && format('pull request #{0}', github.event.pull_request.number) || github.sha }}
+run-name: "CI for ${{ github.event.pull_request.number && format('pull request #{0}', github.event.pull_request.number) || github.sha }}"
 
 on:
   pull_request:
