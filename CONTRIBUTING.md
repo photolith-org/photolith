@@ -1,6 +1,6 @@
 # Contributing to Photolith
 
-Photolith is in early development. This file says how to set up a machine, how to check a change, and what a contribution has to respect. The coding standards themselves are in [AGENTS.md](AGENTS.md); they apply to everyone, with or without a coding agent.
+Photolith is in early development. This file says how to set up a machine, check a change and propose one. The rules every change follows are in [AGENTS.md](AGENTS.md); the design is in [docs/](docs/).
 
 ## Security problems
 
@@ -19,7 +19,7 @@ Report a security problem in private, as [SECURITY.md](SECURITY.md) describes, n
 
    Release builds use the GNOME 51 Flatpak runtime, which has GTK 4.24 and libadwaita 1.10.
 3. Install [REUSE](https://reuse.software/) at the version `cargo xtask setup` names, for example with `pipx`.
-4. Run `cargo xtask setup`. It checks the toolchain, the targets, the system libraries and the tools, installs the cargo-based tools at their pinned versions, and prints the exact command for anything it cannot install itself. It also turns on the git hooks in `.githooks/`, which check every commit and push, and runs your own `.agents/local/setup.sh` when you keep one (`AGENTS.md`, "Local notes").
+4. Run `cargo xtask setup`. It checks the toolchain, the targets, the system libraries and the tools, installs the cargo-based tools at their pinned versions, and prints the exact command for anything it cannot install itself. It also turns on the git hooks in `.githooks/`, which check every commit and push.
 
 ## Check a change
 
@@ -31,38 +31,36 @@ This runs everything CI runs, in order, and stops at the first failure: format, 
 
 Two things to know:
 
-- **The names step needs a list that is not public.** Without it, run `cargo xtask check --without-names`. CI does the same for pull requests from forks and runs the step when the change is merged.
+- **The names step needs a list that is not public.** Without it, run `cargo xtask check --without-names`. On GitHub, the Text workflow runs the names check on every pull request's title and changes, and on what the project's own people write in issues and comments; its reports never repeat a name.
 - **CI is the reference.** It runs the check in the image defined in `tools/ci/Containerfile`. A check that passes on your machine and fails there is a problem with your machine. You can build and use that image locally (`podman build -f tools/ci/Containerfile -t photolith-ci .`), but you do not have to.
 
-## Workflow
+## Working with a coding agent
 
-The project follows [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow):
+Agents read [AGENTS.md](AGENTS.md) on their own; its "Coding agents" section covers them. Once per clone:
 
-1. An issue describes the work.
-2. One short-lived branch per issue.
-3. A pull request that is small, has one purpose, links its issue, and says what changed, why, and how it was tested. Screenshots for interface changes.
-4. Checks green before merging.
-5. A line in [CHANGELOG.md](CHANGELOG.md) under "Unreleased" when users will notice the change.
+- **Approve the documentation server** when the agent first asks. The project declares Context7, for current library and toolkit documentation, in `.mcp.json` and `.codex/config.toml`. An agent that takes MCP servers only from its own global settings needs it added there, for example with `agy mcp add context7 https://mcp.context7.com/mcp`. To use your own account's limits, sign in from the agent; most have a `/mcp` command for it.
+- **Point the agent's memory** at `.agents/local/memory/`, if it keeps memory and lets you choose where. In `.claude/settings.local.json` that is `autoMemoryDirectory`, with an absolute path.
+- **Install the language server plugin** if the agent reports it enabled but not installed. For `.claude/settings.json` that is `claude plugin install rust-analyzer-lsp@claude-plugins-official --scope project`.
 
-Ask in the issue before adding a dependency. Say what it is for, its license, whether it is pure Rust, and how well it is maintained.
+On Windows, `.claude/skills` is a link to `.agents/skills/` only with Developer Mode on and a clone made with `git clone -c core.symlinks=true`. In another clone it is a small text file: delete it, run `git config core.symlinks true`, then `git checkout -- .claude/skills`.
 
-Some features are registered as unavailable placeholders and marked gated. Do not implement a gated feature; ask the maintainer.
+Keep personal instructions in `.agents/local/AGENTS.md`: a `CLAUDE.md` or `CLAUDE.local.md` in the checkout makes the agent that reads it skip `AGENTS.md`. The agent asks before every commit, push, issue and pull request: the project's settings make those commands prompt.
 
-## Sign-off
+## Propose a change
 
-Sign off every commit with `git commit -s`. The line it adds certifies the [Developer Certificate of Origin](https://developercertificate.org/): that you wrote the change, or otherwise have the right to submit it under the project's license. You keep the copyright to your contribution; it is licensed GPL-3.0-or-later like the rest of the project.
+Issues are planned tasks and reports. The [milestones](https://github.com/photolith-org/photolith/milestones) hold the current plan, a phase each, with its goal and exit criteria. Reports from users come in through the Bug, File compatibility and Feature forms; they carry the `triage` label until someone has looked at them. Labels name the areas (`core`, `format`, `tools`, `ui-linux`, ...). The core and each native interface have a team that reviews changes to their folders, as `.github/CODEOWNERS` lists; a team does not own its area's issues.
 
-## Clean implementation
+1. **Pick an issue** with no open blocker and nobody assigned, in a milestone or not, and assign yourself. For new work, open an issue first with the Task or Decision form; a small fix, such as a typo, can go straight to a pull request.
+2. **Branch** from `main`, one branch per issue: in this repository if you have write access, in your fork if not.
+3. **Open a pull request** with the template. Its title becomes the commit message on `main`: an imperative sentence of at most 60 characters, such as "Open files dropped on the window"; a check enforces it. Attach screenshots for interface changes.
+4. **Merge** happens by squash once the checks pass and every changed file has an approval from one of its owners in `.github/CODEOWNERS` other than the author.
+5. **Note it** under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) when users will notice the change.
 
-Photolith is an independent implementation, and it has to stay one.
+Ask in the issue before adding a dependency. Features with the `gated` label are not to be implemented; ask the maintainer.
 
-- Implement from published specifications, published papers, and your own observation of files and behavior.
-- Code from a project whose license is compatible with GPL-3.0-or-later may be reused, with its notice kept and its origin recorded. Anything else may be read at most, never copied.
-- Never use leaked, decompiled or proprietary source code, development kits under restrictive terms, or assets taken out of another product: icons, brushes, patterns, fonts, presets.
-- Record the license and origin of every asset and dependency you add.
-- Do not name other commercial products, their vendors or their trademarks anywhere: code, comments, documentation, interface text, commit messages, issues, pull requests. Describe the feature, or say "the format specification". Open-source projects whose work is used are named and credited as their licenses require.
+## Licenses of files
 
-Every file states its license. Source files start with an SPDX header:
+You keep the copyright to your contribution; it is licensed GPL-3.0-or-later like the rest of the project. Photolith is an independent implementation; [AGENTS.md](AGENTS.md), "Licensing and names", says what may be used and what may be named. Every file states its license. Source files start with an SPDX header:
 
 ```
 // SPDX-FileCopyrightText: 2026 Photolith contributors

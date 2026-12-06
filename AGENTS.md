@@ -1,157 +1,188 @@
 # Photolith
 
-Native, offline image editor. PSD is the document format. Application ID `org.photolith.editor`. License GPL-3.0-or-later.
+A native, offline image editor with PSD as its document format. Application id `org.photolith.editor`; license GPL-3.0-or-later.
 
-## Start of a session
+This file holds the project's rules and engineering standards; they apply to every change, whoever or whatever writes it. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up a machine and proposing a change; [docs/](docs/) explains the design.
 
-1. If `git config core.hooksPath` is not `.githooks`, this checkout is not set up yet: run `cargo xtask setup` first.
-2. If `.agents/local/AGENTS.md` exists, read it before anything else (see "Local notes").
-3. See where the project stands: `git status`, the branch and its last commits, the latest CI runs, open issues and pull requests, and the changelog's Unreleased section.
-4. Before a task, look in `.agents/skills/` for a skill that fits; each `SKILL.md` says when to use it.
+## Before starting
 
-## Local notes
+1. If `.agents/local/AGENTS.md` exists, read it first: a contributor's own notes, which add to this file and never relax it.
+2. Run `cargo xtask setup` once per clone: it installs the pinned tools and turns on the git hooks. A clone whose `git config core.hooksPath` is not `.githooks` is not set up.
+3. Find the work: the current milestone's issues, open reports, open pull requests. Any open issue with a clear scope, no open blocker or open decision, and nobody assigned can be taken, in a milestone or not; assign yourself first. An issue is a starting point written before the work, not a finding: reproduce a report before fixing it, check the issue's code, likely files and approach against the current code, and note in the issue what turns out wrong.
+4. Read what the change touches: `docs/architecture.md` for the design (section 1 maps the crates and folders), `docs/behavior.md` for anything a user sees, `docs/format.md` for the file format, `docs/decisions/` for what is settled.
+5. Follow the task's guide in `.agents/skills/` where one exists: adding a command or text the user sees, changing the GTK interface, recording a decision, reviewing a pull request or a phase.
 
-Each contributor may keep personal agent notes in `.agents/local/`: memory, task tracking, rules of their own. Git ignores the folder. Those notes add to this file and never relax it. When `.agents/local/setup.sh` exists, `cargo xtask setup` runs it, and so does every new worktree: it writes that contributor's agent settings into the checkout. In a linked worktree the notes are in the main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`.
+## Licensing and names
 
-## Product ground rules
+- **Clean implementation.** Implement from published specifications and observed files and behavior; never from leaked, decompiled or proprietary code, development kits under restrictive terms, or another product's assets. Code under a license compatible with GPL-3.0-or-later may be reused with its notice kept; record the license and origin of every asset and dependency.
+- **Names.** Never name other commercial products, their vendors or their trademarks, in code, comments, docs, interface text, commit messages, issues or pull requests, nor point at one indirectly ("the reference editor", "<name>-style", "as in <name>"). Describe the feature, or say "the format specification". A user's report may name products; replies, titles and summaries describe the behavior instead. The one exception: a machine identifier a format or platform requires verbatim, in code only, approved by the maintainer. Open-source projects whose work is used are credited as their licenses require.
+- **Dependencies.** Ask the maintainer in the issue before adding one: its purpose, license, maintenance, and whether it is pure Rust. Prefer pure Rust; no git dependencies; licenses from the allow-list in `deny.toml` ([0022](docs/decisions/0022-dependency-licenses.md)); the minimum Rust version never above the Flatpak SDK's.
+- **Gated features** are registered as unavailable placeholders (`Gate::Gated` in `core/app/src/toolbox.rs`), with the `gated` label on their issues. Do not implement one, not even in part; the maintainer decides each. Why a feature is gated is never written anywhere.
 
-- **Industry-standard workflow.** Tools, panels, shortcuts and behavior follow what professional image editors have made standard, so existing habits carry over. The implementation is our own.
-- **Two interface designs, chosen by window size, not by platform.** The desktop design: tools on the left, options bar on top, layers and other panels on the right, status bar at the bottom. The mobile design comes later and is designed separately. Within one design, what is where is identical on every platform; it is defined once in the core as data and no UI rearranges it. A large window on a phone-class system gets the desktop design.
-- **The platform changes the materials, not the layout.** Each platform's own toolkit supplies the controls, typography and spacing conventions, so the app looks and feels native. On every platform the app starts dark, surfaces stay neutral gray, and the accent is the system's unless the user picks one. Each UI uses the newest design language its platform offers in a stable release: current libadwaita on Linux, current WinUI on Windows, Material 3 Expressive on Android. Do not build a custom control where a stock one exists.
-- **One icon set everywhere.** Every icon we choose (tools, commands, panel actions) comes from the project's single icon set on all platforms. Icons a stock control draws for itself stay the platform's.
-- **Appearance is data.** UI code never hard-codes a color, font or metric beyond the toolkit's defaults; anything we draw ourselves reads named design tokens. A theme is one token set, applied the same way on every platform. Themes never change placement.
-- **Preferences are the user's.** Stored as readable, versioned files; exportable, importable and resettable; machine-specific state kept separate.
+## Product principles
+
+- **Industry-standard workflow.** Tools, panels, shortcuts and behavior follow what professional image editors have made standard, so habits carry over. The implementation is the project's own.
+- **Two designs, chosen by window size.** Desktop: tools at the left, options bar on top, panels at the right, status bar at the bottom; mobile comes later. Within a design the layout is identical on every platform: the core defines it once as data, and no interface rearranges it.
+- **Native materials.** Each platform's toolkit supplies controls, typography, spacing, lines, shadows and corners, in the newest design language of its stable releases: libadwaita, WinUI, Material 3 Expressive. Use a stock control wherever one exists, follow the toolkit's own practices unprompted, and never imitate one toolkit on another.
+- **Appearance is data.** Themes and accents are token sets, the same on every platform; interface code hard-codes no color, font or size. The app starts dark on neutral gray surfaces with the system's accent.
+- **One icon set** on every platform, for every icon the project chooses. Icons a stock control draws stay the platform's.
+- **Every user action is a command:** plain data with a stable id, shared by menus, shortcuts, undo labels, tests and later automation.
 - **Never lose data.** Anything in a file that is not understood is preserved and written back.
-- **Every user action is a command**: plain data with a stable ID. Undo labels, menus, shortcuts, macros, tests and later automation all use the same commands.
-- **Fully local.** No account, no network, no telemetry.
-- **Accessibility and translation are part of every UI change**: accessible name on every control, reachable by keyboard, all text from message IDs, layouts that survive longer text and right-to-left.
+- **Preferences are the user's:** readable, versioned files that can be exported, imported and reset; machine state kept apart.
+- **Fully local.** No account, no telemetry, no network code, and no network permission on any platform.
+- **Accessible and translatable** in every interface change, from the start.
 
 ## Architecture
 
-- One Rust core does all the work: pixels, file format, document, history, tools, commands, view state.
-- Thin native UIs: Rust with GTK4 and libadwaita (Linux), C# with WinUI 3 (Windows), Kotlin with Jetpack Compose (Android).
-- A UI holds no document state and makes no decisions. It sends commands and renders the view state the core publishes. Logic found in a UI is a defect.
-- The core produces the canvas as display-ready tiles plus overlay shapes and ruler ticks; the UI only places and strokes them. All viewport math, scaling and color conversion happen in the core.
-- Nothing slow runs on a UI thread or inside a command handler. A handler changes state and starts a job; the work runs on the worker pool from an immutable snapshot, reports its state, and can be cancelled. Cost follows what is on screen, not the size of the document.
-- Dependencies point one way. Lower crates never import higher ones. UIs import the facade crate only.
-- Everything crossing the facade is plain serializable data. No callbacks carrying logic, no shared mutable objects.
-- The core never calls a UI toolkit, never assumes a main thread, and takes byte streams, not file paths. It must keep compiling for every target the project checks, including ones with no UI yet.
+- One Rust core does all the work: pixels, the file format, the document, history, tools, commands and view state.
+- Thin native interfaces: Rust with GTK 4 and libadwaita on Linux, C# with WinUI 3 on Windows, Kotlin with Jetpack Compose on Android. An interface holds no document state and decides nothing: it sends commands, shows what the core publishes, and measures what only its toolkit can. Logic found in an interface is a defect.
+- The core delivers the canvas as display-ready tiles, overlay shapes and ruler ticks; all viewport math, scaling and color conversion happen in the core.
+- Everything that crosses the facade is plain serializable data: no callbacks that carry logic, no shared mutable objects.
+- Nothing that can take longer than about 100 ms runs on an interface thread or in a command handler: the handler changes state and starts a job, which runs on the worker pool from an immutable snapshot, reports its progress and can be cancelled. Cost follows what is on screen, not the document's size.
+- Dependencies point one way: a crate never imports one above it, and an interface imports only the facade (`cargo xtask layering`).
+- The core never calls a toolkit, never assumes a main thread, takes byte streams instead of paths, and compiles for every target the check covers.
 
-## Working in this repository
+## Code
 
-| Command | Does |
-|---|---|
-| `cargo xtask setup` | Checks the machine, installs the pinned cargo tools and turns on the git hooks. Run it once after cloning |
-| `cargo xtask check` | The project check: everything CI runs, in order, stopping at the first failure |
-| `cargo xtask check --fast` | The check without the full build, the license audit and the portability check, for the inner loop |
-| `cargo xtask test` | The tests alone |
+### Writing it
 
-`cargo xtask help` lists the other commands. The names step of the check reads a list that is not public; where it is not available, add `--without-names`.
+- **Reuse first.** Search the workspace before adding a function, type or constant; a pull request that adds a helper says what was searched for. Each concept has one home: blend modes, tools, operations, formats, commands and preferences each live in one table, and adding one means adding an entry.
+- **Unify with judgment.** Extract shared code after the third real use, when the meaning is shared and not only the shape; stop when the shared version needs a mode flag or its callers must know its insides.
+- **Stay in scope.** Change only what the task needs: no drive-by reformatting or renaming. A small error met along the way is fixed in a pull request of its own.
+- **Fix consistently.** A fix applies everywhere the same pattern occurs, at the level that owns the concern.
+- **Facts, not guesses.** Look an API up before using it, never from memory: `cargo doc` for the pinned version, the documentation server ("Coding agents") for current library and toolkit docs, the guidelines in `docs/standards.md` for platform behavior; where they disagree, the pinned version wins. Every file-format field cites its specification section, or is marked as observed with the test file that shows it; never interpret unknown data by analogy. Constants carry their source. Performance claims come from a benchmark in this repository. When unsure, write the test first or ask.
+- **Functions** take what they use: no context object that carries the whole application. Dependencies are supplied at construction. More than about five parameters means a missing type; a boolean that selects behavior is an enum or two functions; no parameter is kept for later.
+- **Types carry meaning.** Units get types of their own, as does each distinction in "Domain invariants"; make invalid states unrepresentable instead of checking for them.
 
-- The toolchain is pinned in the repository: `rustup` reads the Rust version and targets from `rust-toolchain.toml`, and the lockfile fixes every dependency. CI runs the same check in a pinned image and is the reference; a check that passes locally and fails there is a local problem.
-- Ask the maintainer before adding a dependency. Say what it is for, its license, whether it is pure Rust, and how well it is maintained. Prefer pure Rust; no git dependencies; the minimum Rust version never exceeds the one in the Flatpak SDK.
-- Some features are registered as unavailable placeholders and marked gated. Do not implement a gated feature; ask the maintainer.
-- Do not edit generated files, license texts, or the lockfile by hand.
+Do not write:
 
-Before calling a change finished:
+- wrappers that only forward, interfaces with one implementation, or a catch-all `utils` module;
+- checks for what the types already rule out, error handling that hides a failure and continues, or fallbacks nobody specified;
+- stubs that return success, placeholder bodies in finished work, or shims for code that never shipped;
+- several words for one action (`get`, `fetch`, `load`), or stacked noun names;
+- documents nobody needs: notes, summaries, extra READMEs.
 
-1. The project check passes: `cargo xtask check`.
-2. New behavior has a test: a golden image where pixels are produced, a fuzz target where input is parsed, a scenario where a command is added.
-3. For a UI change, take a screenshot and look at it.
-4. No user-visible literal text, no hard-coded appearance values, nothing left for later without an issue.
-5. Say what was verified and what was not.
+### Rust
 
-## Git hooks
+- Follow the Rust API Guidelines and default `rustfmt` (`docs/standards.md`). Clippy's `all` and `pedantic` groups are denied by the check ([0021](docs/decisions/0021-lints.md)).
+- **Errors** are typed, one enum per crate or failure domain. Anything that can fail on input returns a `Result`. Outside tests there is no `unwrap`, `expect` or `todo!` (the lints deny them), and no `panic!` that input can reach. A failure is handled, returned, or shown to the user as a message with its arguments, never dropped.
+- **Visibility** is the narrowest that works: `pub(crate)`, `pub(super)`.
+- **Concurrency.** The actor owns all mutable state and workers read snapshots. No lock is held while calling a platform service or an interface callback, and nothing blocks an interface thread.
+- **`unsafe`** only in crates designated for it, each block with a `SAFETY:` comment. None is designated yet.
+- **Logging** goes through the `log` macros and never records image content or personal data.
 
-`cargo xtask setup` turns on the hooks in `.githooks/`. They run for everyone who commits or pushes, by hand or through an agent, in every worktree:
+### Interfaces
 
-- before a commit: formatting, and the names check on what is staged;
-- on the message: a subject under 70 characters, a blank line after it, no trailer but a sign-off, the names check;
-- before a push: `cargo xtask check --fast`;
-- when a new worktree is made: the contributor's local setup, if any (see "Local notes").
+- Follow the platform's guidelines (`docs/standards.md`) and use its stock widgets and style classes.
+- **Measure, then ask.** What would compile without the toolkit belongs in the core, as a rule the interface calls with what it measured ([0002](docs/decisions/0002-interfaces-measure-core-decides.md)).
+- Colors come from the design tokens and sizes from the toolkit; `cargo xtask literals` rejects literal colors, fonts and sizes in interface code.
+- Change widgets in place; rebuild only when what they are built from changed, so focus and open menus survive.
+- Look at every visual change in a screenshot (`cargo xtask ui-shot`), in a narrow window, and right-to-left where it matters.
 
-Fix what they report rather than getting round them. What may reach the server's branches is decided by the repository's rules on the server.
+### Tests
 
-## Agent tools
+- New behavior has a test that fails without the change: a golden image where pixels are produced, a fuzz target for every parser, a scenario through the serialized facade where a command is added, unit and property tests against a simple reference implementation for kernels and parsers.
+- Tests are deterministic: no network, no sleeping, no dependence on the clock, locale, time zone or thread count; random inputs use fixed seeds.
+- A test's name states the behavior it checks: `a_banned_name_is_found_in_any_letter_case`.
+- A changed expected value or golden image states its reason (`cargo xtask golden accept --reason <why>`).
+- No test that restates the implementation or cannot fail.
 
-- The project's MCP servers are declared for each agent in its own project settings: `.mcp.json`, `.agents/mcp_config.json`, and the settings folder of the agent that reads neither. A server added for one is added for all. Today there is one: Context7, current library documentation. For the version this project pins, `cargo doc` stays the authority. No key is committed; if you need higher limits, add your own key in your local settings.
-- The Rust language server comes with the toolchain; an agent that can use one has it turned on in its project settings.
-- Personal tools stay in your own local settings.
+### Performance
 
-## Contributing changes
+- Measure before optimizing, with `cargo xtask bench` on documents from `cargo xtask sample`, against the targets in `docs/architecture.md` section 13.
+- A number states the machine it ran on (processor, memory, graphics, display size and scale) and the build profile.
+- Kernels do not allocate per pixel or per dab, and do not branch on depth or color model in the inner loop.
 
-- Follow [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow): an issue describes the work; one short-lived branch per issue; a pull request that is small, single-purpose, linked to its issue, and says what changed, why and how it was tested; checks green before merging. The default branch is never force-pushed. Update the changelog when users will notice the change.
-- Commit messages: imperative subject under 70 characters; a short body saying why when it is not obvious; plain wording; no trailers other than a sign-off (the commit hook checks the form).
+### Robustness and security
 
-## Hard rules
+- Every file, profile and clipboard payload is untrusted: checked arithmetic, upper bounds on every length, count and offset, output limits on decompression, fallible allocation for sizes that come from input, and no panic on any input.
+- No secrets in the repository.
 
-- **Names.** Do not name other commercial products, their vendors or their trademarks anywhere in the repository: code, comments, docs, UI text, commit messages, issues, pull requests. Describe the feature, or say "the format specification". The only exception is a machine identifier that a file format or platform requires verbatim, in code only, with the maintainer's approval. Open-source projects whose work is used are named and credited as their licenses require.
-- **Licensing.** Never copy code or assets whose license is unknown or incompatible with GPL-3.0-or-later. Implement from published specifications and our own observation of files. Record the license and origin of every asset and dependency.
-- **No network.** The app contains no network code and requests no network permission, on any platform.
+### Accessibility and translation
 
-## Reference standards
+- WCAG 2.2 level AA for everything but the canvas image: every control has an accessible name and is reachable by keyboard, focus is always visible, every drag has a way without dragging, and no state is shown by color alone.
+- All user-visible text is a Fluent message id with named arguments: no literal text, no concatenation. The core formats numbers and units. Layouts survive longer text and right-to-left.
 
-Follow these for anything this file does not decide. Where this file and a reference disagree, this file wins. Where existing code and a reference disagree, follow the reference and fix the code.
+## Domain invariants
 
-| Area | Follow | Checked by |
-|---|---|---|
-| Rust | [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/); the [Rust Style Guide](https://doc.rust-lang.org/style-guide/) with default `rustfmt` | `rustfmt`, Clippy with the workspace lints |
-| GTK UI | [GNOME Human Interface Guidelines](https://developer.gnome.org/hig/); patterns from the [gtk-rs book](https://gtk-rs.org/gtk4-rs/stable/latest/book/) (composite templates, subclassing only when needed); GNOME core apps written in Rust, such as Loupe, as the model for structure | Review |
-| C# and WinUI | [.NET C# coding conventions](https://learn.microsoft.com/dotnet/csharp/fundamentals/coding-style/coding-conventions); [Windows app design guidance](https://learn.microsoft.com/windows/apps/design/); compiled bindings and source generators only, so the app stays compatible with ahead-of-time compilation | `dotnet format`, analyzers as errors |
-| Kotlin and Compose | [Kotlin coding conventions](https://kotlinlang.org/docs/coding-conventions.html); the [Android Kotlin style guide](https://developer.android.com/kotlin/style-guide); Compose API guidelines (state hoisting, `modifier` first optional parameter, no side effects in composition); [Material 3 Expressive](https://m3.material.io/); the [adaptive app guidance](https://developer.android.com/develop/adaptive-apps) for window sizes and desktop use | ktlint, detekt |
-| Shell scripts | [Google Shell Style Guide](https://google.github.io/styleguide/shellguide.html) | `shellcheck` clean |
-| Translations | [Fluent](https://projectfluent.org/) syntax and its guidance for developers: one message per meaning, named placeholders, selectors for plurals | Catalog check |
-| Accessibility | [WCAG 2.2](https://www.w3.org/TR/WCAG22/) level AA for everything except the canvas image itself | Review |
-| Versions and changes | [Semantic Versioning](https://semver.org/); [Keep a Changelog](https://keepachangelog.com/) | Review |
-| License notices | [REUSE](https://reuse.software/): an SPDX header on every source file | `reuse lint` |
+- Straight-alpha and premultiplied colors are different types; so are encoded and linear values, and document, layer and view coordinates. Conversions are explicit calls.
+- A pixel buffer always travels with its format: channels, depth, color profile.
+- No code assumes 8 bits per channel, three color channels, sRGB, or a 64-bit address space.
+- Every operation that reads neighboring pixels declares how far.
 
-## Writing code
-
-Reuse before writing:
-
-- Search the workspace before adding a function, type or constant. Say what you searched for when you add a new helper.
-- Each concept has one home. Blend modes, tools, operations, formats, commands and preferences each live in one table or registry; adding one means adding one entry.
-- Simplify and unify to increase reuse, until unifying itself becomes complex. Extract shared code after the third real use, when the meaning is shared and not only the shape. Stop when the shared version needs a mode flag or callers must know its internals.
-- Change only what the task needs. No drive-by reformatting or renaming.
-
-Facts, not guesses:
-
-- Confirm a symbol exists in the pinned version of a dependency before using it.
-- Every file-format field read or written cites the specification section, or is marked as observed with the test file that shows it. Never interpret unknown data by analogy.
-- Constants carry a source. Performance claims come from a benchmark run in this repository.
-- When unsure, write the test first or ask.
-
-Function design:
-
-- A function takes what it uses. No context or manager object that carries the whole application.
-- Supply dependencies at construction, not through every call.
-- More than about five parameters means a missing type. No boolean parameters that select behavior; use an enum or two functions. No parameters kept for later.
-
-Comments and prose:
+## Comments and prose
 
 - A comment is a note from the code's author to the next maintainer: the reason, or a fact the code cannot show (a unit, a source, a limit). Never the action, never history: nothing about what changed, what was asked for, or what the old version did. Git keeps the history.
 - No conversation in code, comments or docs: they address no one and answer no one. No "we", "you", "let's", "note that", "here we"; no questions and answers; no hedging ("probably", "seems", "hopefully"); no thanks or apologies. No "as requested", "per the user", "(updated)", "(new)", "now does", "improved", here or in commit messages. For example `// freed outside the lock, so readers never wait on it`, not `// Now we drop the old state after unlocking, as discussed.`
 - One line by default, a fragment is fine; a second line only when the reason needs it. No filler words ("robust", "seamless", "comprehensive", "leverage", "simply"), no abbreviations the reader must decode, and no sentence that restates what the code plainly does. Spelling follows the locale in `typos.toml`.
 - Item documentation uses `///`, private items included; `//` is for notes inside a body. Public items get one or two sentences stating the contract: units, coordinate space, alpha convention, errors.
-- Plain ASCII in comments (no emoji or special symbols); no banners, no commented-out code, no `TODO` without an issue reference.
-- Do not create README, summary or notes files that were not asked for.
+- Plain ASCII in comments: no emoji or special symbols, no banners, no commented-out code, no `TODO` without an issue reference.
+- Docs, issues and pull requests follow the same rules: the current state, plainly, without the story of how it came about.
 
-Do not write:
+## Working in the repository
 
-- Wrappers that only forward; interfaces with one implementation; a catch-all "utils" module.
-- Checks for conditions the types already rule out; error handling that hides a failure and continues; fallbacks nobody specified.
-- Stubs that return success; placeholder bodies in finished work; shims for code that never shipped.
-- Several words for one action (`get`, `fetch`, `load`); stacked noun names.
-- Tests that restate the implementation or cannot fail. A changed expected value or golden image needs a stated reason.
+| Command | Does |
+|---|---|
+| `cargo xtask setup` | Checks the machine, installs the pinned cargo tools, turns on the git hooks |
+| `cargo xtask check` | Everything CI runs but the window's pixels, in order, stopping at the first failure |
+| `cargo xtask check --fast` | The check without the full build, the license audit and the portability check |
+| `cargo xtask test` | The tests alone |
+| `cargo xtask exact-pixels` | The window's pixels at four display scales, in a Podman container: CI's Window check |
 
-## Domain invariants
+`cargo xtask help` lists the rest. The names step reads a list that is not public, which maintainers keep in `private/names.toml`; without it, add `--without-names`, and GitHub runs the step.
 
-- Straight-alpha and premultiplied colors are different types. So are encoded and linear values, and document, layer and view coordinates. Conversions are explicit calls.
-- A pixel buffer always travels with its format: channels, depth, color profile.
-- No code assumes 8 bits per channel, three color channels, the sRGB color space, or a 64-bit address space.
-- Kernels do not allocate per pixel or per brush dab and do not branch on depth in the inner loop.
-- Every operation that reads neighboring pixels declares how far.
-- Parsers never trust a length, count or offset from a file: checked arithmetic, upper bounds, no panics. Every parser has a fuzz target.
-- All user-visible text is a message ID with named arguments. No literals, no concatenation.
-- Anything that can take longer than about 100 ms is a cancellable job with progress.
-- `unsafe` only in crates designated for it, each block with a `SAFETY:` comment.
+- `rust-toolchain.toml` pins the toolchain and `Cargo.lock` every dependency. CI runs the same checks in pinned images and is the reference: a check that passes locally and fails there is a local problem.
+- Never edit generated files, license texts or the lockfile by hand.
+- File and settings formats stay at version 1 until the first release.
+- `private/` holds material maintainers share by hand; git ignores it, and nothing from it goes into tracked files, issues or pull requests.
+- Temporary files go in `target/`. Downloaded files are untrusted: each in a directory of its own, and nothing is run from inside it.
+- Never run a command that needs administrator rights; give the person the exact command. Ask before installing or downloading anything, starting a container, measuring, or showing windows on someone's machine. Never change their desktop or system settings, nor run `dbus-run-session` in their desktop session: its second set of desktop services can unmount folders other apps use.
+
+### Git hooks
+
+The hooks in `.githooks/` run for every commit and push in every worktree:
+
+- before a commit: formatting, and the names check on what is staged;
+- on the message: a subject under 70 characters, a blank line after it, no trailer, the names check;
+- before a push: `cargo xtask check --fast`.
+
+On GitHub, the Text workflow holds pull request titles to the same message rules, and runs the names check on everything that lands in the repository and everything the project's own people write there ([0028](docs/decisions/0028-names-list.md)). Fix what a check reports instead of getting round it.
+
+## Changes
+
+Work lives on GitHub ([0027](docs/decisions/0027-github-workflow.md)): issues are planned tasks and users' reports, milestones group planned work into phases, pull requests are the record.
+
+- **Roles.** The maintainer, named in `.github/CODEOWNERS`, decides dependencies, gated features and decisions, and owns every file outside the teams' folders, the project's rules included. The core and each native interface have a team named after its label (`core`, `ui-linux`) that reviews its folders; the maintainer is in every team. Teams do not own issues. Collaborators with write access branch in this repository, review and merge; everyone else works from a fork (`gh repo view --json viewerPermission` tells which).
+- **Reports** (bugs, file compatibility, feature requests) arrive with the `triage` label. Triage confirms one, labels its area, and either gives it a milestone or leaves it open for anyone to take.
+- **Tasks** are written so someone can start cold: the goal, what done means and which tests show it, what is out of scope, the files likely touched, the decisions and docs that apply. Dependencies are "blocked by" links; a large feature splits into sub-issues. When core and interface work depend on each other, the parent issue first fixes the data that crosses the facade, so both can start.
+- **Decisions** are settled in an issue labeled `decision` and recorded in `docs/decisions/` by the pull request that adopts them. Changing a record or `docs/behavior.md` is a decision first. Where a decision's wording does not fit a case, follow its intent and say so.
+- **Branches and commits.** One branch per issue; a small fix, such as a typo or a broken link, can go straight to a pull request. Commit subjects are imperative and under 70 characters, with a short body saying why when it is not obvious; no trailers, and no attribution to tools anywhere.
+- **Pull requests** are small, have one purpose, close their issue, and say what changed, why, how it was tested and what was not verified. The title becomes the commit subject on `main`: imperative, plain, at most 60 characters. The docs, a decision record and the changelog's Unreleased section change in the same pull request as the code they describe.
+- **Merging** is a squash merge, once the checks pass and every changed file has an approval from one of its owners in `.github/CODEOWNERS` other than the author. The maintainer may merge their own pull request once its checks pass. Nobody pushes to `main` directly, and it is never force-pushed.
+
+Before a change is finished:
+
+1. `cargo xtask check` passes, and `cargo xtask exact-pixels` too for a change to the window or the canvas.
+2. New behavior has its test.
+3. A visual change has been looked at in a screenshot.
+4. No literal user-visible text, no hard-coded appearance, nothing left for later without an issue.
+5. The pull request says what was verified and what was not.
+
+### Review
+
+Every pull request is reviewed against its issue and this file: correctness, tests, scope, reuse, simplicity, cost, the depth of a fix, and the records kept in step (`.agents/skills/pull-request-review/` walks through each). Comments are specific and give their reason. A change is held back only for a defect, a broken rule or a missing test; preferences are offered as suggestions.
+
+## Coding agents
+
+Working with an agent is optional; everything in this file applies to it as to anyone.
+
+- **An agent asks before every commit, push, issue, pull request and other change on GitHub:** one question per commit, each `git commit` and `git push` a command of its own, so its person reviews everything that enters history or goes public. Before asking, it says what good practice calls for and whether the action follows it. The committed settings (`.claude/settings.json`, `.codex/rules/approvals.rules`) make those commands prompt and turn off attribution to tools; personal settings may add to them, never loosen them.
+- **An agent works within its person's role** ("Changes"): from a fork without write access, and never taking its person's agreement for the maintainer's approval unless they are the maintainer; what needs the maintainer is asked in the issue.
+- **An agent says what it verified and what it did not** at the end of every task.
+- **Memory** is each contributor's own, in `.agents/local/memory/` of their checkout, which git ignores: one file per fact, indexed by `MEMORY.md`, read at the start of a session and kept current. Where the location is a setting, the contributor's own settings point it there (`autoMemoryDirectory` in `.claude/settings.local.json`, an absolute path).
+- **Personal notes** go in `.agents/local/AGENTS.md`, never in an instruction file of an agent's own in the checkout, which some agents read in place of this one. In a linked worktree the folder is in the main checkout: the parent of `git rev-parse --path-format=absolute --git-common-dir`.
+- **Tools.** Context7, the project's one MCP server, serves current library and toolkit documentation: query it before using an API that is new to the task or may have changed; for pinned versions `cargo doc` stays the authority. `.mcp.json` and `.codex/config.toml` declare it, and `CONTRIBUTING.md` says how to add it to an agent that reads neither; a server added to one is added to all three. No key is committed: a contributor signs in from the agent (most have `/mcp`) to use their own limits. Each agent's project settings turn on the Rust language server where supported.
+
+## Reference standards
+
+For anything this file does not decide, follow the reference for the area in [docs/standards.md](docs/standards.md): Rust, the GTK, WinUI and Compose interfaces, shell scripts, translations, accessibility, versions and changes, license notices. Where this file and a reference disagree, this file wins; where code and a reference disagree, follow the reference and fix the code.
