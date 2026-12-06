@@ -26,16 +26,14 @@ impl Files for GioFiles {
     }
 
     fn name(&self, file: &FileToken) -> String {
-        let file = gio::File::for_uri(&file.0);
-        let info = file.query_info(
-            gio::FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME,
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        );
-        match info {
-            Ok(info) => info.display_name().to_string(),
-            Err(_) => file.parse_name().to_string(),
-        }
+        // the last part of the name GIO shows for it, which asks no file
+        // system: a remote one could take seconds
+        let shown = gio::File::for_uri(&file.0).parse_name();
+        shown
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(&shown)
+            .to_owned()
     }
 }
 
@@ -110,6 +108,31 @@ impl LogSink for LogFile {
     }
 }
 
+/// Writes the toolkit's own warnings to the app's log as well, so a fault
+/// in GTK leaves a trace beside the app's; each still goes where the
+/// toolkit writes it. Set once, as the toolkit allows.
+pub(crate) fn follow_toolkit_log() {
+    glib::log_set_writer_func(|level, fields| {
+        let level_said = match level {
+            glib::LogLevel::Error | glib::LogLevel::Critical => Some(log::Level::Error),
+            glib::LogLevel::Warning => Some(log::Level::Warn),
+            _ => None,
+        };
+        if let Some(said) = level_said {
+            let field = |key: &str| {
+                fields
+                    .iter()
+                    .find(|field| field.key() == key)
+                    .and_then(glib::LogField::value_str)
+            };
+            let domain = field("GLIB_DOMAIN").unwrap_or("GLib");
+            let message = field("MESSAGE").unwrap_or_default();
+            log::log!(target: "toolkit", said, "{domain}: {message}");
+        }
+        glib::log_writer_default(level, fields)
+    });
+}
+
 /// The machine's memory in bytes, from the kernel. `None` when unknown.
 pub(crate) fn memory() -> Option<u64> {
     let info = fs::read_to_string("/proc/meminfo").ok()?;
@@ -161,7 +184,55 @@ pub(crate) fn environment() -> Environment {
 
 #[cfg(test)]
 mod tests {
-    use super::tag;
+    use photolith::{FileToken, Files};
+
+    use std::sync::{Mutex, PoisonError};
+
+    use gtk::glib;
+
+    use super::{GioFiles, follow_toolkit_log, tag};
+
+    #[test]
+    fn a_files_name_is_the_last_part_of_its_shown_name_asking_no_file_system() {
+        let name = |uri: &str| GioFiles.name(&FileToken(uri.to_owned()));
+        assert_eq!(
+            name("file:///nowhere/at/all/sea%20view.png"),
+            "sea view.png"
+        );
+        assert_eq!(
+            name("sftp://example.invalid/pictures/cliff.psd"),
+            "cliff.psd"
+        );
+    }
+
+    #[test]
+    fn the_toolkits_warnings_reach_the_log() {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        struct Seen;
+        impl log::Log for Seen {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                let line = format!("{} {}", record.target(), record.args());
+                SEEN.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(line);
+            }
+            fn flush(&self) {}
+        }
+        // the only logger and writer this test binary sets
+        log::set_boxed_logger(Box::new(Seen)).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+        follow_toolkit_log();
+        glib::g_warning!("Gtk", "a widget went missing");
+        let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            seen.iter()
+                .any(|line| line == "toolkit Gtk: a widget went missing"),
+            "{seen:?}"
+        );
+    }
 
     #[test]
     fn locale_names_become_language_tags() {

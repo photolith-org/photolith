@@ -18,7 +18,8 @@ pub trait Files: Send + Sync {
     /// Fails with a description for the log when the file cannot be read.
     fn read(&self, file: &FileToken) -> Result<Vec<u8>, String>;
 
-    /// The name to show for `file`.
+    /// The name to show for `file`, at once: the core asks on the thread
+    /// that handles every command, so this must not wait on a file system.
     fn name(&self, file: &FileToken) -> String;
 }
 

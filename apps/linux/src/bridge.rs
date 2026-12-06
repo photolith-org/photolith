@@ -49,6 +49,7 @@ pub(crate) fn start(_: &adw::Application) {
                 log::warn!("{error}");
             }
             photolith::log_panics();
+            services::follow_toolkit_log();
             location
         }
         Err(error) => format!("(no log: {error})"),

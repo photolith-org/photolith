@@ -125,8 +125,12 @@ impl Screenshot {
     }
 }
 
-/// Does what `args` ask for; `None` when that is a normal run.
+/// Does what `args` ask for; `None` when that is a normal run, as one
+/// with files to open and no option is.
 pub(crate) fn run(app: &adw::Application, args: &[String]) -> Option<glib::ExitCode> {
+    if !args.iter().any(|arg| arg.starts_with("--")) {
+        return None;
+    }
     if let [option, images @ ..] = args
         && option == "--measure-pan"
     {
