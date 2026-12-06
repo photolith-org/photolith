@@ -3,3 +3,13 @@
 Changes that users will notice are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- A native Linux window built with GTK 4 and libadwaita: a menu bar, the options bar, the tool strip, document tabs, a status bar, and panel columns laid out as in professional image editors. Tools and panels not built yet are shown as unavailable.
+- Opening PNG images from the File menu, by dropping them on the window, or from the file manager; a file already open switches to its tab, and a second launch uses the running app.
+- Panning by dragging and scrolling, zooming with the wheel, pinch and keys, fit and 100%, a zoom field that takes a typed percentage, and scroll bars. At 100% the image is shown pixel for pixel at every display scale.
+- Panels and tools that can be docked on any side of the documents by dragging, from menus, or with the keyboard, columns and groups that fold and resize, and Window > Reset Workspace. The arrangement is kept between sessions.
+- Tools chosen by their letter keys on any keyboard layout.
+- A preferences window with interface themes (Black, Dark, Gray, Light, or the system's), accent colors, and transparency effects that let the image show through the bars and panels.
+- Clear messages for damaged files and for images too large for the memory available, which are refused before decoding.
