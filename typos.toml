@@ -13,3 +13,8 @@ extend-exclude = [
 
 [default]
 locale = "en-us"
+
+# Four-character block keys of the document format.
+[default.extend-words]
+Alph = "Alph"
+levl = "levl"
