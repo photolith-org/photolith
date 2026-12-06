@@ -23,8 +23,8 @@ pub use frame::{Frame, FrameTile, GridId, StaleTile};
 pub use mip::{Mip, Pyramid, level_size, pyramid_bytes};
 pub use screen::{Checker, ScreenTile, produce};
 pub use view::{
-    Area, Margins, SCREEN_TILE, ScreenGrid, ScreenTileCoord, Span, Spot, View, Viewport,
-    ViewportSize, Zoom, Zoomed,
+    Area, BASE_EXTENT, Margins, SCREEN_TILE, ScreenGrid, ScreenTileCoord, Span, Spot, View,
+    Viewport, ViewportSize, Zoom, Zoomed,
 };
 
 /// Why pixels could not be produced.

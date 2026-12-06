@@ -79,6 +79,8 @@ drop-zone = 16
 drop-line = 3
 # thickness of the focus ring around a handle: libadwaita's
 focus-ring = 2
+# thickness of the line around a panel: libadwaita's between panes
+border = 1
 
 
 # Transparency effects, a preference that is off by default: the image

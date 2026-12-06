@@ -4,6 +4,7 @@
 //! The Linux interface: GTK 4 and libadwaita over the Photolith core. It
 //! sends commands and shows what the core publishes; it decides nothing.
 
+mod backdrop;
 mod bridge;
 mod canvas;
 mod colors;

@@ -29,8 +29,8 @@ pub struct FrameTile {
     pub tile: ScreenTile,
 }
 
-/// A tile of an earlier grid, drawn stretched beneath the current grid until
-/// the tiles that replace it are ready.
+/// A tile of another grid, drawn stretched beneath the current grid until
+/// the tiles that replace it are ready: an earlier grid's, or the base's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaleTile {
     /// The grid the tile belongs to.
@@ -52,8 +52,15 @@ pub struct Frame {
     pub grid: GridId,
     /// The tiles of the current grid that are ready.
     pub tiles: Vec<FrameTile>,
-    /// Tiles of the grid before, to draw first.
+    /// The whole canvas at a low resolution, as far as it is ready: drawn
+    /// first, so no part of the canvas waits empty for its tiles.
+    pub base: Vec<StaleTile>,
+    /// Tiles of earlier grids, the oldest first, drawn over the base.
     pub stale: Vec<StaleTile>,
+    /// The part of the viewport the canvas covers. The base and stale
+    /// tiles are drawn within it, so that none of them, stretched, shows
+    /// past the canvas's edge.
+    pub canvas: Area,
     /// Whether every tile the view shows is in `tiles`; nothing more is
     /// coming until the view or the document changes.
     pub complete: bool,

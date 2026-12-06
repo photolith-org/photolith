@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The main window in two layers: the canvas across the whole window, and
-//! over it the chrome. Across the window run the header with the menu bar,
-//! the options bar and, along the foot, the status bar; between them, at
-//! the sides, stand the dock's columns, panels on the window's background;
-//! between those, the document tabs head the canvas's clear part as a
-//! panel's head does. The background is opaque, or translucent over the
-//! blurred image with transparency effects on; the panels stay opaque.
+//! over it the chrome. Across the window run libadwaita's bars: the header
+//! with the menu bar and the options bar at the top, the status bar along
+//! the foot; between them, at the sides, stand the dock's columns, panels
+//! on the window's ground; between those, the document tabs head the
+//! canvas's clear part as a panel's head does.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -28,13 +27,15 @@ use crate::icon;
 use crate::menu::Menu;
 use crate::options::OptionsBar;
 use crate::preferences::{self, Preferences};
-use crate::stage::{Bars, Covers, Gaps, Pieces, Stage};
+use crate::stage::{Bars, Covers, Pieces, Stage};
 use crate::status::StatusBar;
 use crate::style::{self, class, length};
 use crate::toolstrip::{Spacing, ToolStrip};
 
 pub(crate) struct Window {
     shell: adw::ApplicationWindow,
+    /// The bars across the window, over the stage.
+    bars: adw::ToolbarView,
     header: Header,
     /// The canvas under the chrome, and the chrome.
     stage: Rc<Stage>,
@@ -72,7 +73,7 @@ impl Window {
             .autohide(false)
             .overflow(gtk::Overflow::Hidden)
             .build();
-        for style in ["inline", class::SOLID, class::DOCUMENT_TABS] {
+        for style in ["inline", class::PANEL, class::DOCUMENT_TABS] {
             tab_bar.add_css_class(style);
         }
 
@@ -103,8 +104,18 @@ impl Window {
         }));
         let strip = Rc::new(ToolStrip::new());
         let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip));
+        // raised, as libadwaita's bars are over content of another color;
+        // the stage runs under them, so the image can show through
+        let bars = adw::ToolbarView::builder()
+            .top_bar_style(adw::ToolbarStyle::Raised)
+            .bottom_bar_style(adw::ToolbarStyle::Raised)
+            .extend_content_to_top_edge(true)
+            .extend_content_to_bottom_edge(true)
+            .content(stage.widget())
+            .css_classes([class::CHROME])
+            .build();
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(stage.widget()));
+        toasts.set_child(Some(&bars));
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .content(&toasts)
@@ -138,6 +149,7 @@ impl Window {
 
         let this = Rc::new(Self {
             shell: window,
+            bars,
             header,
             stage,
             tab_bar,
@@ -168,6 +180,23 @@ impl Window {
     }
 
     fn connect(self: &Rc<Self>) {
+        // the bars know their heights only as they are laid out; the stage
+        // follows after that
+        let stage = Rc::downgrade(&self.stage);
+        let keep_clear = move |bars: &adw::ToolbarView| {
+            let (Some(stage), height) = (
+                stage.upgrade(),
+                Bars {
+                    top: bars.top_bar_height(),
+                    bottom: bars.bottom_bar_height(),
+                },
+            ) else {
+                return;
+            };
+            glib::idle_add_local_once(move || stage.set_bars(height));
+        };
+        self.bars.connect_top_bar_height_notify(keep_clear.clone());
+        self.bars.connect_bottom_bar_height_notify(keep_clear);
         let this = Rc::downgrade(self);
         self.stage.connect_covers(move |covers| {
             if let Some(this) = this.upgrade() {
@@ -409,12 +438,12 @@ impl Window {
         ) else {
             return;
         };
-        // a bar's padding stands its controls the rest of a gap from the
-        // panels
-        self.stage.set_gaps(Gaps {
-            panels: gap,
-            bars: gap - padding,
-        });
+        self.stage.set_gap(gap);
+        self.stage
+            .set_corner(length(tokens, "layout.content-radius").unwrap_or_default());
+        // a blur only with transparency effects on
+        let blur = length(tokens, "transparency.blur").and_then(|blur| u32::try_from(blur).ok());
+        self.stage.set_blur(blur);
         self.status.set_spacing(gap);
         let sizes = dock::Sizes {
             column,
@@ -448,21 +477,21 @@ impl Window {
         if self.sides.replace(Some((options, status))) == Some((options, status)) {
             return;
         }
-        let mut bars = Bars {
-            top: vec![self.header.widget().clone().upcast()],
-            bottom: Vec::new(),
-        };
-        let placed = [
+        let header: gtk::Widget = self.header.widget().clone().upcast();
+        let placed: [(gtk::Widget, Side); 3] = [
+            (header, Side::Top),
             (self.options.widget().clone().upcast(), options),
             (self.status.widget().clone().upcast(), status),
         ];
         for (bar, side) in placed {
+            if bar.parent().is_some() {
+                self.bars.remove(&bar);
+            }
             match side {
-                Side::Top => bars.top.push(bar),
-                Side::Bottom => bars.bottom.push(bar),
+                Side::Top => self.bars.add_top_bar(&bar),
+                Side::Bottom => self.bars.add_bottom_bar(&bar),
             }
         }
-        self.stage.set_bars(bars);
     }
 }
 

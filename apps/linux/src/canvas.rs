@@ -8,7 +8,7 @@
 //! sends a scroll bar's move back as a command.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -457,46 +457,64 @@ impl Canvas {
         snapshot.save();
         snapshot.scale(1.0 / scale, 1.0 / scale);
         let mut textures = self.imp().textures.borrow_mut();
-        let mut made = 0;
+        let mut left = TEXTURES_PER_REFRESH;
         let mut waiting = false;
-        let mut listed = Vec::with_capacity(frame.tiles.len() + frame.stale.len());
+        let mut listed = HashSet::new();
         let mut texture_for = |key: TileKey, tile: &ScreenTile| {
-            listed.push(key);
+            listed.insert(key);
             if let Some(texture) = textures.get(&key) {
                 return Some(texture.clone());
             }
-            if made == TEXTURES_PER_REFRESH {
+            if left == 0 {
                 waiting = true;
                 return None;
             }
-            made += 1;
+            left -= 1;
             let texture = texture(tile);
             textures.insert(key, texture.clone());
             Some(texture)
         };
-        for stale in &frame.stale {
-            if let Some(texture) =
-                texture_for((stale.grid, stale.coord, stale.version), &stale.tile)
-            {
-                let area = rect(
-                    stale.area.x,
-                    stale.area.y,
-                    stale.area.width,
-                    stale.area.height,
-                );
-                snapshot.append_texture(&texture, &area);
-            }
-        }
-        for tile in &frame.tiles {
-            if let Some(texture) = texture_for((frame.grid, tile.coord, tile.version), &tile.tile) {
+        // the current tiles' textures first, as the view waits for them;
+        // then what stands in for those not made yet
+        let sharp: Vec<_> = frame
+            .tiles
+            .iter()
+            .filter_map(|tile| {
+                let texture = texture_for((frame.grid, tile.coord, tile.version), &tile.tile)?;
                 let area = rect(
                     f64::from(tile.position.x),
                     f64::from(tile.position.y),
                     f64::from(tile.tile.width),
                     f64::from(tile.tile.height),
                 );
-                snapshot.append_texture(&texture, &area);
-            }
+                Some((texture, area))
+            })
+            .collect();
+        let standing_in: Vec<_> = frame
+            .base
+            .iter()
+            .chain(&frame.stale)
+            .filter_map(|stale| {
+                let texture = texture_for((stale.grid, stale.coord, stale.version), &stale.tile)?;
+                let area = rect(
+                    stale.area.x,
+                    stale.area.y,
+                    stale.area.width,
+                    stale.area.height,
+                );
+                Some((texture, area))
+            })
+            .collect();
+        // stretched, and kept to the canvas: the base, earlier grids, then
+        // the current tiles over them
+        let canvas = &frame.canvas;
+        snapshot.push_clip(&rect(canvas.x, canvas.y, canvas.width, canvas.height));
+        for (texture, area) in &standing_in {
+            snapshot.append_texture(texture, area);
+        }
+        snapshot.pop();
+        for (texture, area) in &sharp {
+            snapshot.append_texture(texture, area);
         }
         snapshot.restore();
         textures.retain(|key, _| listed.contains(key));

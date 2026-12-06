@@ -117,19 +117,22 @@ pub(crate) mod class {
     pub(crate) const DOCUMENTS: &str = "documents";
     /// Over the canvas's clear part, rounding its corners: tints all
     /// around it in the window's tone, whole or, when the transparency
-    /// tokens are published, a share of it.
+    /// tokens are published, their base share of it.
     pub(crate) const SURROUND: &str = "surround";
     /// The surround under the document tabs, which round its upper
     /// corners.
     pub(crate) const BELOW_TABS: &str = "below-tabs";
-    /// Under the tint around the clear part: blurs the image there when
-    /// the transparency tokens are published.
-    pub(crate) const BACKDROP: &str = "backdrop";
-    /// A panel, with libadwaita's card: the card's tint over the window's
-    /// tone, opaque over anything, its corners the canvas's. The dock's
-    /// columns, the document tabs, the chip a drag shows. A panel also
-    /// keeps what it holds to its corners, which the stylesheet cannot ask.
-    pub(crate) const SOLID: &str = "solid";
+    /// The bars across the main window, which turn translucent with the
+    /// panels; libadwaita's elsewhere, in dialogs, stay as they are.
+    pub(crate) const CHROME: &str = "chrome";
+    /// A panel on the window's ground, in libadwaita's sidebar colors, its
+    /// corners the canvas's, its edge the sidebar's border: the dock's
+    /// columns and the document tabs. A panel also keeps what it holds to
+    /// its corners, which the stylesheet cannot ask.
+    pub(crate) const PANEL: &str = "panel";
+    /// What a drag shows: a panel, but opaque always, as it floats over
+    /// whatever lies under the pointer.
+    pub(crate) const CHIP: &str = "chip";
     /// The document tabs, the head of the canvas's clear part: its upper
     /// corners round, its tabs inset by the padding all round as a row's
     /// controls are.
@@ -138,17 +141,8 @@ pub(crate) mod class {
     /// as libadwaita's compact bars, so a row of buttons is as high as a
     /// strip of them is wide.
     pub(crate) const ROW: &str = "control-row";
-    /// A bar across the window, padded as libadwaita's compact bars and as
-    /// high as a row, whatever it holds: the header, the options bar and
-    /// the status bar. Its controls line up with the dock's edges.
-    pub(crate) const COMPACT_BAR: &str = "compact-bar";
-    /// The bar along the window's top edge: on that side it pads a gap, as
-    /// libadwaita's regular header bar does, so its controls stand a gap
-    /// from the edge as from everything else, their rounded corners
-    /// concentric with the window's.
-    pub(crate) const EDGE_TOP: &str = "edge-top";
-    /// The bar along the window's bottom edge, likewise.
-    pub(crate) const EDGE_BOTTOM: &str = "edge-bottom";
+    /// The status bar: a control high even when it shows none.
+    pub(crate) const STATUS: &str = "status";
     /// A column bar's grip: in a square a control's size, so its icon
     /// stands where a button's would.
     pub(crate) const GRIP: &str = "grip";
@@ -246,6 +240,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
         Some(radius),
         Some(control),
         Some(corner),
+        Some(border),
     ) = (
         length(tokens, "layout.gap"),
         length(tokens, "layout.padding"),
@@ -255,6 +250,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
         length(tokens, "layout.content-radius"),
         length(tokens, "layout.control-radius"),
         length(tokens, "layout.corner-icon"),
+        length(tokens, "layout.border"),
     )
     else {
         return String::new();
@@ -263,13 +259,12 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let documents = class::DOCUMENTS;
     let surround = class::SURROUND;
     let below_tabs = class::BELOW_TABS;
-    let backdrop = class::BACKDROP;
-    let solid = class::SOLID;
+    let chrome = class::CHROME;
+    let panel = class::PANEL;
+    let chip = class::CHIP;
+    let status = class::STATUS;
     let document_tabs = class::DOCUMENT_TABS;
     let controls = class::ROW;
-    let compact = class::COMPACT_BAR;
-    let edge_top = class::EDGE_TOP;
-    let edge_bottom = class::EDGE_BOTTOM;
     let tabs = class::TABS;
     let grip = class::GRIP;
     let swatch = class::SWATCH;
@@ -295,21 +290,27 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let color_size = inside - 2 * pad;
     let around = color_token(tokens, "surface.surround")
         .unwrap_or_else(|| "var(--view-bg-color)".to_owned());
-    // the window's own tone over the canvas, whole, or a share of it over
-    // the canvas blurred
-    let (tint, blurred) = match (
+    // around the clear part the window's own tone, whole, or with
+    // transparency effects its base share over the image blurred; the bars
+    // and panels then add their own tone's share over that
+    let share = |variable: &str, percent: u8| {
+        format!("color-mix(in srgb, var({variable}) {percent}%, transparent)")
+    };
+    let (tint, translucent) = match (
         percent(tokens, "transparency.base"),
         percent(tokens, "transparency.surface"),
-        length(tokens, "transparency.blur"),
     ) {
-        (Some(base), Some(over), Some(blur)) => {
-            // what the base and the bars over it cover together
-            let opacity = 100 - (100 - u32::from(base)) * (100 - u32::from(over)) / 100;
-            (
-                format!("color-mix(in srgb, var(--window-bg-color) {opacity}%, transparent)"),
-                format!(".{backdrop} {{ backdrop-filter: blur({blur}px); }}"),
-            )
-        }
+        (Some(base), Some(over)) => (
+            share("--window-bg-color", base),
+            format!(
+                "toolbarview.{chrome} > .top-bar.raised, toolbarview.{chrome} > .bottom-bar.raised {{ background-color: {}; }}
+toolbarview.{chrome} > .top-bar.raised:backdrop, toolbarview.{chrome} > .bottom-bar.raised:backdrop {{ background-color: {}; }}
+.{panel} {{ background-color: {}; }}",
+                share("--headerbar-bg-color", over),
+                share("--headerbar-backdrop-color", over),
+                share("--sidebar-bg-color", over),
+            ),
+        ),
         _ => ("var(--window-bg-color)".to_owned(), String::new()),
     };
     format!(
@@ -318,16 +319,10 @@ fn rules(tokens: &[TokenEntry]) -> String {
 .{documents} {{ background-color: var(--view-bg-color); border-radius: calc(var(--window-radius) * 2); }}
 .{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
 .{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
-{blurred}
-.{solid} {{ background-color: var(--window-bg-color); background-image: image(var(--card-bg-color)); border-radius: {radius}px; }}
+.{panel}, .{chip} {{ background-color: var(--sidebar-bg-color); color: var(--sidebar-fg-color); --shade-color: var(--sidebar-shade-color); border-radius: {radius}px; box-shadow: 0 0 0 {border}px var(--sidebar-border-color); }}
+{translucent}
 .{controls} {{ padding: {pad}px; }}
-headerbar.{compact} {{ min-height: {row}px; }}
-headerbar.{compact} > windowhandle > box {{ padding-top: {pad}px; padding-bottom: {pad}px; }}
-headerbar.{compact}.{edge_top} > windowhandle > box {{ padding-top: {gap}px; }}
-headerbar menubar {{ box-shadow: none; }}
-box.{compact} {{ padding: {pad}px {gap}px; border-spacing: {gap}px; min-height: {inside}px; }}
-box.{compact}.{edge_top} {{ padding-top: {gap}px; }}
-box.{compact}.{edge_bottom} {{ padding-bottom: {gap}px; }}
+.{status} {{ min-height: {inside}px; }}
 .{grip} {{ min-width: {inside}px; min-height: {inside}px; }}
 tabbar.{document_tabs} {{ border-bottom-left-radius: 0; border-bottom-right-radius: 0; }}
 tabbar.{document_tabs} .box {{ padding: 0; }}
@@ -493,6 +488,7 @@ mod tests {
             token("layout.content-radius", TokenValue::Length(7)),
             token("layout.control-radius", TokenValue::Length(3)),
             token("layout.corner-icon", TokenValue::Length(11)),
+            token("layout.border", TokenValue::Length(1)),
         ]
     }
 
@@ -524,21 +520,33 @@ mod tests {
     #[test]
     fn the_background_is_opaque_unless_the_transparency_tokens_say_how_translucent() {
         let opaque = rules(&layout());
-        assert!(!opaque.contains("backdrop-filter"), "{opaque}");
+        assert!(!opaque.contains("color-mix"), "{opaque}");
         assert!(opaque.contains("px var(--window-bg-color);"), "{opaque}");
         let mut tokens = layout();
         tokens.push(token("transparency.base", TokenValue::Percent(70)));
         tokens.push(token("transparency.surface", TokenValue::Percent(75)));
         tokens.push(token("transparency.blur", TokenValue::Length(20)));
         let translucent = rules(&tokens);
-        // the base and the bars over it: 1 - 0.3 * 0.25, rounded
+        // the ground at its base share, the bars and panels at theirs over
+        // it; the chip a drag shows stays opaque
         assert!(
-            translucent.contains("var(--window-bg-color) 93%"),
+            translucent.contains("px color-mix(in srgb, var(--window-bg-color) 70%, transparent);"),
             "{translucent}"
         );
         assert!(
-            translucent.contains("backdrop-filter: blur(20px)"),
+            translucent.contains(".panel { background-color: color-mix(in srgb, var(--sidebar-bg-color) 75%, transparent); }"),
             "{translucent}"
         );
+        assert!(
+            translucent.contains("toolbarview.chrome > .top-bar.raised, toolbarview.chrome > .bottom-bar.raised { background-color: color-mix(in srgb, var(--headerbar-bg-color) 75%"),
+            "{translucent}"
+        );
+        assert!(
+            !translucent
+                .lines()
+                .any(|line| line.contains(".chip") && line.contains("color-mix")),
+            "{translucent}"
+        );
+        assert!(!translucent.contains("backdrop-filter"), "{translucent}");
     }
 }

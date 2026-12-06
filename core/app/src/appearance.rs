@@ -128,7 +128,7 @@ const CANVAS_COLORS: [&str; 12] = [
 ];
 
 /// The layout's lengths.
-const LAYOUT: [&str; 14] = [
+const LAYOUT: [&str; 15] = [
     "panels-width",
     "group-height",
     "gap",
@@ -143,6 +143,7 @@ const LAYOUT: [&str; 14] = [
     "drop-zone",
     "drop-line",
     "focus-ring",
+    "border",
 ];
 
 /// Dark or light, for the toolkit's own controls.

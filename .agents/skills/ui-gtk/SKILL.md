@@ -16,7 +16,8 @@ The interface shows what the core publishes and sends commands. If a change need
 
 ## Looks
 
-- **Sizes and colors come from design tokens or the toolkit.** A new size is a token in four places: `design/tokens/tokens.toml`, with a comment saying where its value comes from; the list in `read` in `core/app/src/appearance.rs`; where it is used, through `length`; and, if `style.rs` uses it, the tokens its tests use.
+- **Sizes and colors come from design tokens or the toolkit.** A new size is a token in four places: `design/tokens/tokens.toml`, with a comment saying where its value comes from; `LAYOUT` in `core/app/src/appearance.rs`; where it is used, through `length`; and, if `style.rs` uses it, the tokens its tests use. A new color is a role of every theme there, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
+- **Each part takes libadwaita's surface for its role.** The bars across the window are the toolbar view's; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. Translucency comes from the transparency tokens alone (`backdrop.rs`, `style.rs`); never paint a color of your own.
 - **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
 - `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
 - What the core gives in screen order, such as the dock's columns, stands in a box set to left-to-right. Everything else follows the language.
@@ -37,7 +38,7 @@ Take a screenshot and look at it:
 cargo xtask ui-shot --size 1280x900 --open <file> --arrange <steps>
 ```
 
-It needs Podman, and shows nothing on your desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if what you changed cannot be reached. The font and the way it is drawn differ from a desktop's.
+It needs Podman, and shows nothing on your desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if what you changed cannot be reached. `set:<key>=<value>` sets a preference first, such as `set:appearance.theme=light` or `set:appearance.transparency=on`, and `right-to-left` turns the window around as a right-to-left language would. The font and the way it is drawn differ from a desktop's.
 
 To use your desktop instead, which shows a window for a moment, run the app with its own empty settings folders, so that yours are neither read nor changed:
 

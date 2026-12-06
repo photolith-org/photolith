@@ -850,7 +850,7 @@ impl GroupView {
 fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
     let panel = gtk::Box::builder()
         .orientation(runs)
-        .css_classes(["card", class::SOLID])
+        .css_classes([class::PANEL])
         .overflow(gtk::Overflow::Hidden)
         .build();
     panel.set_direction(gtk::TextDirection::Ltr);

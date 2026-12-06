@@ -31,6 +31,13 @@ pub const SCREEN_TILE: u32 = 256;
 /// short of the largest zoom.
 const MAX_EXTENT: u32 = 1 << 30;
 
+/// The longest side of the base, the copy of the whole canvas at a low
+/// resolution that lies under every view while its own tiles are made, in
+/// device pixels: 2048, at most 16 MB of tiles, and half a 4K screen's
+/// width, so a canvas fitted to such a screen is shown at most twice
+/// enlarged until it is sharp. Chosen.
+pub const BASE_EXTENT: u32 = 2048;
+
 /// How much of the canvas stays inside the viewport when the view is panned
 /// away, in device pixels.
 const KEPT_IN_VIEW: u32 = 32;
@@ -223,6 +230,26 @@ impl ScreenGrid {
             canvas,
             zoom: zoom.limited_to(canvas),
         }
+    }
+
+    /// The grid of the base of `canvas`: the whole canvas no longer than
+    /// [`BASE_EXTENT`] each way, and never enlarged.
+    #[must_use]
+    pub fn base(canvas: CanvasSize) -> Self {
+        let longest = canvas.width().max(canvas.height());
+        let factor = (f64::from(BASE_EXTENT) / f64::from(longest)).min(1.0);
+        Self::new(canvas, Zoom::clamped(factor).unwrap_or(Zoom::MIN))
+    }
+
+    /// Every tile of the grid, by rows from the top.
+    #[must_use]
+    pub fn every(&self) -> Vec<ScreenTileCoord> {
+        let extent = self.extent();
+        let count = |pixels: u32| pixels.div_ceil(SCREEN_TILE);
+        let (across, down) = (count(extent.width()), count(extent.height()));
+        (0..down)
+            .flat_map(|y| (0..across).map(move |x| ScreenTileCoord { x, y }))
+            .collect()
     }
 
     /// The canvas the grid shows.
@@ -504,6 +531,19 @@ impl View {
             origin.x.saturating_add(tile.left()),
             origin.y.saturating_add(tile.top()),
         )
+    }
+
+    /// The device pixels of the viewport the canvas covers.
+    #[must_use]
+    pub fn canvas_area(&self) -> Area {
+        let origin = self.origin();
+        let extent = self.grid().extent();
+        Area {
+            x: f64::from(origin.x),
+            y: f64::from(origin.y),
+            width: f64::from(extent.width()),
+            height: f64::from(extent.height()),
+        }
     }
 
     /// Where the tile at `coord` of `earlier`, a grid of the same canvas at

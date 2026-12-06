@@ -92,6 +92,11 @@ fn bad(field: &str) -> Rejection {
 /// How many rejections stay on the board.
 const REJECTIONS_KEPT: usize = 16;
 
+/// How many earlier grids stay under the current one while it is made:
+/// enough for a quick run of zoom steps to keep what each showed, past
+/// which the base covers. Chosen.
+const STALE_GRIDS: usize = 2;
+
 /// What a view does when its viewport changes size.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hold {
@@ -123,9 +128,11 @@ struct Open {
     pyramid: Arc<Pyramid>,
     view: View,
     screen: Screen,
-    /// The grid before the last change of zoom, shown stretched until the
-    /// current one covers the view.
-    stale: Option<Screen>,
+    /// The whole canvas at a low resolution, made once, under every view.
+    base: Screen,
+    /// Grids of earlier zooms that showed something, the oldest first,
+    /// shown stretched until the current one covers the view.
+    stale: Vec<Screen>,
     /// Where the current drag was last, and the pinch's scale so far.
     hold: Hold,
     dragged: Option<Position>,
@@ -637,6 +644,13 @@ impl Application {
             made: BTreeMap::new(),
             asked: Vec::new(),
         };
+        let base = Screen {
+            id: GridId(self.new_id()),
+            shape: ScreenGrid::base(loaded.document.canvas()),
+            made: BTreeMap::new(),
+            asked: Vec::new(),
+        };
+        self.make_base(id, &base, &loaded.pyramid);
         self.documents.push(Open {
             shown: Arc::new(AtomicU64::new(screen.id.0)),
             id,
@@ -647,7 +661,8 @@ impl Application {
             _memory: loaded.memory,
             view,
             screen,
-            stale: None,
+            base,
+            stale: Vec::new(),
             hold: Hold::Fit,
             dragged: None,
             pinched: None,
@@ -656,6 +671,25 @@ impl Application {
         self.publish_view();
         self.activate(id);
         id
+    }
+
+    /// Asks for every tile of `base`, which no zoom makes useless, after
+    /// whatever is on screen.
+    fn make_base(&self, document: DocumentId, base: &Screen, pyramid: &Arc<Pyramid>) {
+        let checker = self.tokens.checker();
+        for coord in base.shape.every() {
+            let (pyramid, mailbox) = (Arc::clone(pyramid), self.mailbox.clone());
+            let (grid, shape) = (base.id, base.shape);
+            self.pool.submit(Urgency::Background, move || {
+                let tile = produce(&*pyramid, &shape, coord, checker);
+                mailbox.deliver(Input::TileMade {
+                    document,
+                    grid,
+                    coord,
+                    tile,
+                });
+            });
+        }
     }
 
     fn activate(&mut self, document: DocumentId) {
@@ -796,9 +830,14 @@ impl Application {
                 },
             );
             // The tiles shown so far stay under the new ones until those
-            // cover the view; a grid that never showed anything is no help.
+            // cover the view; a grid that never showed anything is no help,
+            // and past the last few the base covers enough.
             if !replaced.made.is_empty() {
-                open.stale = Some(replaced);
+                open.stale.push(replaced);
+                if open.stale.len() > STALE_GRIDS {
+                    let oldest = open.stale.remove(0);
+                    self.pool.submit(Urgency::Background, move || drop(oldest));
+                }
             }
             open.shown.store(new_grid.0, Ordering::Relaxed);
             used_id = true;
@@ -835,7 +874,7 @@ impl Application {
             .iter()
             .all(|coord| open.screen.made.contains_key(coord))
         {
-            open.stale = None;
+            open.stale.clear();
         }
         let frame = frame(open, &visible);
         if used_id {
@@ -854,13 +893,17 @@ impl Application {
         let Some(open) = self.find_mut(document) else {
             return;
         };
-        if open.screen.id != grid {
+        let screen = if open.screen.id == grid {
+            &mut open.screen
+        } else if open.base.id == grid {
+            &mut open.base
+        } else {
             return;
-        }
-        open.screen.asked.retain(|asked| *asked != coord);
+        };
+        screen.asked.retain(|asked| *asked != coord);
         match tile {
             Ok(tile) => {
-                open.screen.made.insert(coord, tile);
+                screen.made.insert(coord, tile);
                 self.refresh(document);
             }
             Err(error) => {
@@ -1220,7 +1263,7 @@ fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
 }
 
 /// What the presenter draws for `open` now: the tiles of the current grid
-/// that are made, over those of the grid before.
+/// that are made, over those of earlier grids, over the base.
 fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
     let tiles = visible
         .iter()
@@ -1234,22 +1277,28 @@ fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
             })
         })
         .collect();
-    let stale = open.stale.iter().flat_map(|stale| {
-        stale.made.iter().map(|(coord, tile)| StaleTile {
-            grid: stale.id,
-            coord: *coord,
-            version: 0,
-            area: open.view.stale_area(&stale.shape, *coord),
-            tile: tile.clone(),
-        })
-    });
+    let stretched = |screen: &Screen| -> Vec<StaleTile> {
+        screen
+            .made
+            .iter()
+            .map(|(coord, tile)| StaleTile {
+                grid: screen.id,
+                coord: *coord,
+                version: 0,
+                area: open.view.stale_area(&screen.shape, *coord),
+                tile: tile.clone(),
+            })
+            .collect()
+    };
     let complete = visible
         .iter()
         .all(|coord| open.screen.made.contains_key(coord));
     Frame {
         grid: open.screen.id,
         tiles,
-        stale: stale.collect(),
+        base: stretched(&open.base),
+        stale: open.stale.iter().flat_map(stretched).collect(),
+        canvas: open.view.canvas_area(),
         complete,
     }
 }

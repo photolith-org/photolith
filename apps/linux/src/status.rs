@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The status bar across the window's foot, a compact bar as the options
-//! bar is, its controls lined up with the dock's edges: at its start the
+//! The status bar across the window's foot, a toolbar: at its start the
 //! zoom of the document shown, a field a percentage can be typed into
 //! joined with its menu, and the document's size; at its end a row per job
 //! in progress with its stage, how far it is and a cancel button. Always a
-//! row high, empty or not, so nothing above it moves as these come and go.
+//! control high, empty or not, so nothing above it moves as these come and
+//! go.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -77,7 +77,7 @@ impl StatusBar {
             .hexpand(true)
             .build();
         let bar = gtk::Box::builder()
-            .css_classes([class::COMPACT_BAR])
+            .css_classes(["toolbar", class::STATUS])
             .build();
         bar.append(&zoom_control);
         bar.append(&size);

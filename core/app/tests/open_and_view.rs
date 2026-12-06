@@ -267,6 +267,64 @@ fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
     assert!(scenario.zoom() > 5.0 / 7.0);
 }
 
+/// Whether every device pixel of the canvas that the viewport shows is
+/// drawn by some tile of `frame`: the base, an earlier grid's or the
+/// current one's.
+fn covered(frame: &photolith_app::Frame, width: u32, height: u32) -> bool {
+    let canvas = frame.canvas;
+    let stretched = frame.base.iter().chain(&frame.stale).map(|tile| tile.area);
+    let unscaled = frame.tiles.iter().map(|tile| photolith_app::Area {
+        x: f64::from(tile.position.x),
+        y: f64::from(tile.position.y),
+        width: f64::from(tile.tile.width),
+        height: f64::from(tile.tile.height),
+    });
+    let areas: Vec<photolith_app::Area> = stretched.chain(unscaled).collect();
+    let inside = |area: &photolith_app::Area, x: f64, y: f64| {
+        (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
+    };
+    (0..height).all(|row| {
+        (0..width).all(|column| {
+            let (x, y) = (f64::from(column) + 0.5, f64::from(row) + 0.5);
+            !inside(&canvas, x, y) || areas.iter().any(|area| inside(area, x, y))
+        })
+    })
+}
+
+#[test]
+fn zooming_out_quickly_from_far_in_leaves_no_part_of_the_canvas_empty() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 500,
+        height: 400,
+    });
+    scenario.settle();
+    let center = Some(Position { x: 250.0, y: 200.0 });
+    for _ in 0..8 {
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::StepIn,
+            anchor: center,
+        });
+        scenario.settle();
+    }
+    // each step looked at before any of its tiles is made
+    for _ in 0..8 {
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::StepOut,
+            anchor: center,
+        });
+        scenario.stepper.step();
+        let frame = scenario.app.board().frame(document).unwrap();
+        assert!(frame.tiles.is_empty());
+        assert!(covered(&frame, 500, 400), "at {}", scenario.zoom());
+    }
+}
+
 #[test]
 fn a_typed_zoom_is_taken_and_kept_in_range() {
     let mut scenario = Scenario::new();

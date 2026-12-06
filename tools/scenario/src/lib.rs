@@ -101,13 +101,15 @@ impl Scenario {
     }
 
     /// The view of `document` as a presenter would draw it on a viewport of
-    /// `width` by `height`: the surround, then stale tiles, then current
-    /// ones. Everything goes through JSON and tile handles.
+    /// `width` by `height` once its tiles are made: the surround, then the
+    /// current tiles, which cover the base beneath them. Everything goes
+    /// through JSON and tile handles.
     ///
     /// # Errors
     ///
-    /// When there is no frame, a tile's pixels are gone, or a stale tile
-    /// would need stretching, which pictures here leave out.
+    /// When there is no frame, a tile's pixels are gone, or the frame still
+    /// waits for tiles: stretching what stands in for them is left out
+    /// here.
     pub fn picture(
         &self,
         document: DocumentId,
@@ -121,9 +123,9 @@ impl Scenario {
         let text = serde_json::to_string(&frame).map_err(|error| Trouble(error.to_string()))?;
         let frame: FrameData =
             serde_json::from_str(&text).map_err(|error| Trouble(error.to_string()))?;
-        if !frame.stale.is_empty() {
+        if !frame.complete || !frame.stale.is_empty() {
             return Err(Trouble(
-                "the frame still holds stale tiles; settle first".to_owned(),
+                "the frame still waits for tiles; settle first".to_owned(),
             ));
         }
         let mut picture = Picture::filled(width, height, self.surround()?);
@@ -136,19 +138,17 @@ impl Scenario {
         Ok(picture)
     }
 
-    /// The color around the canvas: the theme's view surface, read from
-    /// the appearance topic.
+    /// The color around the canvas: the theme's surround, read from the
+    /// appearance topic.
     fn surround(&self) -> Result<[u8; 4], Trouble> {
         let topic = self.topic(Topic::Appearance)?;
         let tokens = topic["state"]["state"]["tokens"].clone();
         let tokens: Vec<photolith::TokenEntry> =
             serde_json::from_value(tokens).map_err(|error| Trouble(error.to_string()))?;
-        let surround = tokens.iter().find(|token| token.key == "surface.view");
+        let surround = tokens.iter().find(|token| token.key == "surface.surround");
         match surround.map(|token| token.value) {
             Some(TokenValue::Color(color)) => Ok(color),
-            _ => Err(Trouble(
-                "no view surface in the appearance topic".to_owned(),
-            )),
+            _ => Err(Trouble("no surround in the appearance topic".to_owned())),
         }
     }
 }

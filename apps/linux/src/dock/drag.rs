@@ -167,7 +167,7 @@ impl Drag {
 /// The panel a dragged panel or group shows: its icons and a name.
 fn chip(icons: &[String], name: &str, gap: i32) -> gtk::Box {
     let chip = gtk::Box::builder()
-        .css_classes(["card", class::SOLID, class::ROW])
+        .css_classes([class::CHIP, class::ROW])
         .spacing(gap)
         .build();
     for icon in icons {

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use photolith_render::{Frame, ScreenTileCoord};
+use photolith_render::{Frame, ScreenTileCoord, StaleTile};
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::AppearanceState;
@@ -81,8 +81,13 @@ pub struct FrameData {
     pub grid: u64,
     /// Tiles of the grid, drawn unscaled.
     pub tiles: Vec<TileData>,
-    /// Tiles of the grid before, drawn stretched beneath.
+    /// The whole canvas at a low resolution, drawn stretched first.
+    pub base: Vec<StaleData>,
+    /// Tiles of earlier grids, the oldest first, drawn stretched over the
+    /// base.
     pub stale: Vec<StaleData>,
+    /// Where the canvas is; the base and stale tiles are drawn within it.
+    pub canvas: AreaData,
     /// Whether every tile the view shows is in `tiles`.
     pub complete: bool,
 }
@@ -101,6 +106,19 @@ pub struct TileData {
     pub width: u32,
     /// Rows of pixels.
     pub height: u32,
+}
+
+/// Part of the viewport, in device pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AreaData {
+    /// Left edge.
+    pub left: f64,
+    /// Top edge.
+    pub top: f64,
+    /// Width.
+    pub across: f64,
+    /// Height.
+    pub down: f64,
 }
 
 /// A tile stretched over part of the viewport, in device pixels.
@@ -176,23 +194,31 @@ impl Board {
                 height: tile.tile.height,
             })
             .collect();
-        let stale = frame
-            .stale
-            .iter()
-            .map(|tile| StaleData {
-                tile: handle(document, tile.grid.0, tile.coord, tile.version),
-                width: tile.tile.width,
-                height: tile.tile.height,
-                left: tile.area.x,
-                top: tile.area.y,
-                across: tile.area.width,
-                down: tile.area.height,
-            })
-            .collect();
+        let stretched = |tiles: &[StaleTile]| -> Vec<StaleData> {
+            tiles
+                .iter()
+                .map(|tile| StaleData {
+                    tile: handle(document, tile.grid.0, tile.coord, tile.version),
+                    width: tile.tile.width,
+                    height: tile.tile.height,
+                    left: tile.area.x,
+                    top: tile.area.y,
+                    across: tile.area.width,
+                    down: tile.area.height,
+                })
+                .collect()
+        };
         Some(FrameData {
             grid: frame.grid.0,
             tiles,
-            stale,
+            base: stretched(&frame.base),
+            stale: stretched(&frame.stale),
+            canvas: AreaData {
+                left: frame.canvas.x,
+                top: frame.canvas.y,
+                across: frame.canvas.width,
+                down: frame.canvas.height,
+            },
             complete: frame.complete,
         })
     }
@@ -213,6 +239,7 @@ impl Board {
             frame
                 .stale
                 .iter()
+                .chain(&frame.base)
                 .find(|candidate| named(candidate.grid.0, candidate.coord, candidate.version))
                 .map(|found| &found.tile)
         };

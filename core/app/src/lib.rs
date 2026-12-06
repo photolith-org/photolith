@@ -51,7 +51,7 @@ pub use photolith_render::{
     Area, Frame, FrameTile, GridId, ScreenTile, ScreenTileCoord, StaleTile,
 };
 pub use preferences::PreferenceValue;
-pub use serialized::{FrameData, Snapshot, StaleData, TileData, TileHandle, TopicState};
+pub use serialized::{AreaData, FrameData, Snapshot, StaleData, TileData, TileHandle, TopicState};
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Text};
 pub use toolbox::{ControlEntry, Foot, SlotEntry, SwatchEntry, Tool, ToolEntry, ToolsState};
