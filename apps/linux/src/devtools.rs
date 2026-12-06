@@ -4,7 +4,8 @@
 //! Development tools, never in a release build. `--screenshot <out.png>
 //! [--open <file>] [--size WxH] [--arrange <steps>]` shows the window,
 //! rearranges it by the comma-separated steps named in [`step`] (or opens
-//! the preferences, step `preferences`), waits until it has painted what
+//! the preferences, step `preferences`, or sets one, step
+//! `set:<key>=<value>`), waits until it has painted what
 //! the core published, writes it to a PNG and quits. The PNG has the
 //! display's own pixels, so its size follows the display's scale.
 //! `--measure-pan <image> <other image>` measures frames: see [`measure`].
@@ -24,7 +25,9 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use photolith::{Command, DockItem, DockPlace, Edge, Fold, Holds, Lanes, Panel, ZoomChange};
+use photolith::{
+    Command, DockItem, DockPlace, Edge, Fold, Holds, Lanes, Panel, PreferenceValue, ZoomChange,
+};
 
 use crate::bridge;
 use crate::canvas::{device, narrow, rect};
@@ -64,7 +67,7 @@ impl Screenshot {
                 "--open" => open = Some(PathBuf::from(value()?)),
                 "--arrange" => {
                     for name in value()?.split(',') {
-                        if !STEPS.contains(&name) {
+                        if !STEPS.contains(&name) && preference(name).is_none() {
                             return Err(format!("no arrangement step {name}"));
                         }
                         arrange.push(name.to_owned());
@@ -159,9 +162,30 @@ const STEPS: [&str; 11] = [
     "scroll-end",
 ];
 
+/// The preference a step `set:<key>=<value>` sets: `on` and `off` a
+/// switch, digits a number, anything else a choice.
+fn preference(step: &str) -> Option<Command> {
+    let (key, value) = step.strip_prefix("set:")?.split_once('=')?;
+    let value = match value {
+        "on" => PreferenceValue::Switch(true),
+        "off" => PreferenceValue::Switch(false),
+        _ => value.parse().map_or_else(
+            |_| PreferenceValue::Choice(value.to_owned()),
+            PreferenceValue::Number,
+        ),
+    };
+    Some(Command::PreferenceSet {
+        key: key.to_owned(),
+        value,
+    })
+}
+
 /// The command for the arrangement step `name` in the window as `board`
 /// has it; `None` when it has nothing to act on.
 fn step(name: &str, board: &photolith::Board) -> Option<Command> {
+    if let Some(command) = preference(name) {
+        return Some(command);
+    }
     let layout = board.layout().state;
     let column = |wanted: fn(&Holds) -> bool| {
         layout
@@ -340,7 +364,9 @@ fn picture(window: &gtk::Window, out: &PathBuf) -> Result<(), String> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::Screenshot;
+    use photolith::{Command, PreferenceValue};
+
+    use super::{Screenshot, preference};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
@@ -370,5 +396,29 @@ mod tests {
         assert!(Screenshot::from_args(&args(&["--screenshot"])).is_err());
         assert!(Screenshot::from_args(&args(&["--screenshot", "a.png", "--size", "800"])).is_err());
         assert!(Screenshot::from_args(&args(&["--frobnicate"])).is_err());
+    }
+
+    #[test]
+    fn a_step_can_set_a_preference() {
+        let shot = Screenshot::from_args(&args(&[
+            "--screenshot",
+            "a.png",
+            "--arrange",
+            "set:appearance.theme=light,set:appearance.transparency=on,zoom-in",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(shot.arrange.len(), 3);
+        assert!(matches!(
+            preference("set:memory.limit=50"),
+            Some(Command::PreferenceSet {
+                value: PreferenceValue::Number(50),
+                ..
+            })
+        ));
+        assert!(preference("set:appearance.theme").is_none());
+        assert!(
+            Screenshot::from_args(&args(&["--screenshot", "a.png", "--arrange", "set:"])).is_err()
+        );
     }
 }
