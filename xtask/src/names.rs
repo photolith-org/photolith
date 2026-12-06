@@ -4,6 +4,7 @@
 //! Checks repository paths and contents against the environment-supplied banned-terms list.
 
 use std::io;
+use std::path::Path;
 
 use crate::command::{self, Failure, Result};
 use crate::workspace;
@@ -95,7 +96,7 @@ pub(crate) fn check() -> Result<()> {
         if rules.names_a_product(path) {
             places.push(format!("{path} (the file name)"));
         }
-        match std::fs::read(root.join(path)) {
+        match stored(&root.join(path)) {
             Ok(bytes) => {
                 files += 1;
                 places.extend(places_in(&rules, path, &String::from_utf8_lossy(&bytes)));
@@ -109,6 +110,15 @@ pub(crate) fn check() -> Result<()> {
         println!("    {files} files, none names a banned product");
     }
     report(&rules, &places)
+}
+
+/// What git stores for `file`: for a link, the path it points to; the target is checked on its own.
+fn stored(file: &Path) -> io::Result<Vec<u8>> {
+    if file.is_symlink() {
+        std::fs::read_link(file).map(|target| target.into_os_string().into_encoded_bytes())
+    } else {
+        std::fs::read(file)
+    }
 }
 
 /// Checks the repository's files, or only `files` when any are given.
@@ -176,6 +186,20 @@ mod tests {
 
     fn rules() -> Rules {
         Rules::new("Zorblat, Quux Suite ,", "image/vnd.zorblat.doc").unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_read_as_the_path_it_points_to() {
+        let folder =
+            std::env::temp_dir().join(format!("photolith-xtask-{}-link", std::process::id()));
+        if folder.exists() {
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+        std::fs::create_dir_all(folder.join("guides")).unwrap();
+        std::os::unix::fs::symlink("guides", folder.join("skills")).unwrap();
+        assert_eq!(stored(&folder.join("skills")).unwrap(), b"guides");
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

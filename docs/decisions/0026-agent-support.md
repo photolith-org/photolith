@@ -4,7 +4,7 @@ Status: accepted
 
 Working with a coding agent is optional. For those who do, the project supports any agent with files that every tool and person can read:
 
-- **Instructions.** `AGENTS.md` is the one instruction file, for people and agents alike: no per-agent instruction files, no symlinks. Guides for common tasks are plain Markdown in `.agents/skills/`.
+- **Instructions.** `AGENTS.md` is the one instruction file, for people and agents alike: no per-agent instruction files, and no links to it. Guides for common tasks are plain Markdown in `.agents/skills/`; `.claude/skills` is a link to that folder, for the agent that reads skills only there.
 - **Checks.** What must hold for every commit is a git hook in `.githooks/`, with its logic in `cargo xtask hook`, so it applies whoever commits.
 - **Permissions.** The committed `.claude/settings.json` and `.codex/rules/approvals.rules` let reads run, make every git and GitHub command that writes ask first, and turn off attribution to tools.
 - **Tools.** The project's MCP servers are declared in the project files agents read (`.mcp.json`, `.codex/config.toml`); for an agent that takes them only from its own global settings, `CONTRIBUTING.md` gives the command that adds them. A server added to one is added to all three. Context7 is declared, without a key. The Rust language server comes with the toolchain and is turned on in `.claude/settings.json` for the agent that takes it as a plugin.
@@ -23,7 +23,10 @@ Agents' product names appear only in the configuration paths and setup commands 
 
 A setup script per contributor that writes the agents' settings: the settings are the same for everyone, so they are committed.
 
+Copies of the guides for each agent: they drift apart.
+
 ## Consequences
 
 - A rule every contributor needs goes in `AGENTS.md`, a procedure in a skill, and a personal habit in the contributor's own settings.
 - No language-server bridges or personal plugins in the project's settings.
+- On Windows, the guides' link needs links turned on (`CONTRIBUTING.md`); without them, that agent goes without the guides.
