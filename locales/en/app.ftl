@@ -268,7 +268,6 @@ menu-lock-guides = Lock Guides
 menu-clear-guides = Clear Guides
 menu-new-guide = New Guide…
 menu-window = Window
-menu-workspace = Workspace
 menu-reset-workspace = Reset Workspace
 menu-show-options = Options
 menu-show-tools = Tools

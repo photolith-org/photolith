@@ -645,8 +645,6 @@ messages! {
     MenuNewGuide = "menu-new-guide" {}
     /// A menu of the menu bar: “Window”.
     MenuWindow = "menu-window" {}
-    /// A submenu: “Workspace”.
-    MenuWorkspace = "menu-workspace" {}
     /// A menu item: “Reset Workspace”.
     MenuResetWorkspace = "menu-reset-workspace" {}
     /// A menu item: “Options”.

@@ -1333,15 +1333,11 @@ const VIEW: &[&[Entry]] = &[
 ];
 
 const WINDOW: &[&[Entry]] = &[
-    &[Entry::Menu(
-        "workspace",
-        Message::MenuWorkspace {},
-        &[&[Entry::Item(
-            "reset-workspace",
-            Message::MenuResetWorkspace {},
-            &[],
-            Does::ResetWorkspace,
-        )]],
+    &[Entry::Item(
+        "reset-workspace",
+        Message::MenuResetWorkspace {},
+        &[],
+        Does::ResetWorkspace,
     )],
     &[Entry::Panels],
     &[
@@ -1549,6 +1545,27 @@ mod tests {
         };
         assert_eq!(asks("open"), Some(Ask::FileToOpen));
         assert_eq!(asks("preferences"), Some(Ask::Preferences));
+    }
+
+    /// Reset Workspace is an item of the Window menu itself: an item of a
+    /// submenu of the menu bar could leave the window without clicks on
+    /// GTK 4.24 under Wayland.
+    #[test]
+    fn reset_workspace_stands_in_the_window_menu_itself() {
+        let state = state(None);
+        let window = state.bar.iter().find(|menu| menu.id == "window").unwrap();
+        let reset = window
+            .sections
+            .iter()
+            .flatten()
+            .find_map(|node| match node {
+                MenuNode::Item(item) if item.id == "reset-workspace" => Some(item),
+                _ => None,
+            });
+        assert_eq!(
+            reset.and_then(|item| item.command.clone()),
+            Some(Command::DockReset)
+        );
     }
 
     #[test]
