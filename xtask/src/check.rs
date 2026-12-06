@@ -6,7 +6,7 @@
 
 use crate::command::{self, Failure, Result};
 use crate::workspace::{self, PORTABILITY_TARGETS};
-use crate::{icons, layering, literals, names};
+use crate::{icons, layering, literals, logo, names};
 
 /// How much of the check to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub(crate) fn run(scope: Scope, names: Names) -> Result<()> {
     step("layering", layering::check)?;
     step("literals", literals::check)?;
     step("icons", icons::check)?;
+    step("logo", logo::check)?;
     step("lint", lint)?;
     if scope == Scope::Full {
         step("build", build)?;

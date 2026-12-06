@@ -16,7 +16,7 @@ use i_overlay::float::simplify::SimplifyShape;
 use kurbo::{BezPath, Circle, Ellipse, Line, PathEl, Point, RoundedRect, Shape, Stroke};
 
 use crate::command::{Failure, Result};
-use crate::workspace;
+use crate::{logo, workspace};
 
 /// The sources and their manifest, from the workspace root.
 const SOURCES: &str = "design/icons";
@@ -27,6 +27,10 @@ const GTK_RESOURCES: &str = "apps/linux/data/icons.gresource.xml";
 /// Where GTK looks for an app's own icons: under its resource base path,
 /// which is its application ID as a path.
 const GTK_PREFIX: &str = "/org/photolith/editor/icons/scalable/actions";
+/// Where GTK looks for the app's own icon, and the name it looks for: the
+/// application ID.
+const GTK_APP_PREFIX: &str = "/org/photolith/editor/icons/scalable/apps";
+const GTK_APP_ICON: &str = "org.photolith.editor.svg";
 /// Starts every GTK icon name. GTK searches the system's icon theme before
 /// an app's own icons, so an unprefixed name the theme also has would show
 /// the theme's drawing.
@@ -384,7 +388,8 @@ fn gtk_icon(icon: &Icon, shapes: &Shapes) -> String {
     )
 }
 
-/// The resource list that bundles the GTK icons into the app.
+/// The resource list that bundles the GTK icons into the app, with the
+/// app's own icon, which `cargo xtask logo` makes.
 fn gtk_resources(icons: &[Icon]) -> String {
     let mut files = String::new();
     for icon in icons {
@@ -400,7 +405,11 @@ fn gtk_resources(icons: &[Icon]) -> String {
          <!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->\n\
          <!-- SPDX-License-Identifier: GPL-3.0-or-later -->\n\
          <!-- made by `cargo xtask icons` -->\n\
-         <gresources>\n  <gresource prefix=\"{GTK_PREFIX}\">\n{files}  </gresource>\n</gresources>\n"
+         <gresources>\n  <gresource prefix=\"{GTK_PREFIX}\">\n{files}  </gresource>\n\
+         \x20 <gresource prefix=\"{GTK_APP_PREFIX}\">\n\
+         \x20   <file compressed=\"true\" alias=\"{GTK_APP_ICON}\">{app}</file>\n\
+         \x20 </gresource>\n</gresources>\n",
+        app = logo::APP.rsplit('/').next().unwrap_or_default()
     )
     // REUSE-IgnoreEnd
 }

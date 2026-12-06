@@ -42,6 +42,9 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     app.connect_startup(move |app| {
+        // the system finds it by the desktop file once installed; this
+        // names it before
+        gtk::Window::set_default_icon_name(APP_ID);
         bridge::start(app);
         if let Err(error) = &icons {
             log::error!("the app's icons could not be loaded: {error}");
@@ -80,5 +83,14 @@ mod tests {
         )
         .unwrap();
         assert!(String::from_utf8_lossy(&icon).contains("<path d=\"M"));
+        let app = gio::resources_lookup_data(
+            &format!(
+                "/org/photolith/editor/icons/scalable/apps/{}.svg",
+                super::APP_ID
+            ),
+            gio::ResourceLookupFlags::NONE,
+        )
+        .unwrap();
+        assert!(String::from_utf8_lossy(&app).contains("<clipPath id=\"body\">"));
     }
 }

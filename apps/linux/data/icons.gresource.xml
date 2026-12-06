@@ -112,4 +112,7 @@
     <file compressed="true">photolith-wand-sparkles-symbolic.svg</file>
     <file compressed="true">photolith-zoom-in-symbolic.svg</file>
   </gresource>
+  <gresource prefix="/org/photolith/editor/icons/scalable/apps">
+    <file compressed="true" alias="org.photolith.editor.svg">app.svg</file>
+  </gresource>
 </gresources>

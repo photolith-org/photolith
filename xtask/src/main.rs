@@ -18,6 +18,7 @@ mod hook;
 mod icons;
 mod layering;
 mod literals;
+mod logo;
 mod names;
 mod sample;
 mod setup;
@@ -30,7 +31,7 @@ use check::{Names, Scope};
 use command::{Failure, Result};
 
 /// Commands that exist, with the line shown by `cargo xtask help`.
-const COMMANDS: [(&str, &str); 14] = [
+const COMMANDS: [(&str, &str); 15] = [
     (
         "setup",
         "check this machine and install the pinned cargo tools",
@@ -52,6 +53,7 @@ const COMMANDS: [(&str, &str); 14] = [
         "show, store or discard the pictures that tests left to look at",
     ),
     ("icons", "make each platform's icons from design/icons"),
+    ("logo", "make the logo's forms from design/logo/logo.svg"),
     (
         "sample",
         "make a picture that measurements use: sample large-image",
@@ -141,6 +143,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "literals" => without_options(command, options).and_then(|()| literals::check()),
         "golden" => golden::run(&golden::action(options)?),
         "icons" => without_options(command, options).and_then(|()| icons::run()),
+        "logo" => without_options(command, options).and_then(|()| logo::run()),
         "sample" => sample::run(options),
         "bench" => bench::run(options),
         "ui-shot" => ui_shot::run(options),

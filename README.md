@@ -1,3 +1,5 @@
+<img src="design/logo/app.svg" alt="" width="128" height="128">
+
 # Photolith
 
 A free, offline image editor that runs natively on Linux, Windows and Android and uses PSD as its document format.
