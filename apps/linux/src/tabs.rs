@@ -8,11 +8,9 @@
 //! A small layout manager decides, as GTK's notebook hides tabs that do
 //! not fit.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use adw::subclass::prelude::*;
 use gtk::{gio, glib};
 use photolith::{Panel, PanelEntry, TabGap};
 
@@ -20,16 +18,14 @@ use crate::icon;
 use crate::style::class;
 
 mod imp {
-    use super::Cell;
     use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::glib;
 
+    use crate::metrics::TAB_LEAST;
+
     #[derive(Default)]
-    pub(crate) struct TabsLayout {
-        /// The least a tab is cut down to before it leaves the row.
-        pub(super) least: Cell<i32>,
-    }
+    pub(crate) struct TabsLayout;
 
     #[glib::object_subclass]
     impl ObjectSubclass for TabsLayout {
@@ -59,7 +55,7 @@ mod imp {
                 let natural = high.map(|(_, nat, ..)| nat).max().unwrap_or(0);
                 return (least, natural, -1, -1);
             }
-            let front = tabs.get(front(tabs)).map_or(0, |tab| self.floor(tab));
+            let front = tabs.get(front(tabs)).map_or(0, floor);
             let list = if tabs.len() > 1 { natural(more) } else { 0 };
             let least = front + list;
             let whole: i32 = tabs.iter().map(natural).sum();
@@ -72,7 +68,7 @@ mod imp {
                 return;
             };
             let naturals: Vec<i32> = tabs.iter().map(natural).collect();
-            let floors: Vec<i32> = tabs.iter().map(|tab| self.floor(tab)).collect();
+            let floors: Vec<i32> = tabs.iter().map(floor).collect();
             let (shown, room) = if floors.iter().sum::<i32>() <= width {
                 (vec![true; tabs.len()], width)
             } else {
@@ -120,13 +116,11 @@ mod imp {
         }
     }
 
-    impl TabsLayout {
-        /// The least `tab` is cut down to: the least width, unless its
-        /// name is shorter, and never under what it can be drawn in.
-        fn floor(&self, tab: &gtk::Widget) -> i32 {
-            let (min, nat, ..) = tab.measure(gtk::Orientation::Horizontal, -1);
-            nat.min(self.least.get()).max(min)
-        }
+    /// The least `tab` is cut down to: the least width, unless its name is
+    /// shorter, and never under what it can be drawn in.
+    fn floor(tab: &gtk::Widget) -> i32 {
+        let (min, nat, ..) = tab.measure(gtk::Orientation::Horizontal, -1);
+        nat.min(TAB_LEAST).max(min)
     }
 
     fn children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
@@ -201,11 +195,10 @@ pub(crate) struct Tabs {
 }
 
 impl Tabs {
-    /// Tabs for `panels`, `front` toggled on, cut down to `least` pixels
+    /// Tabs for `panels`, `front` toggled on, cut down to a least width
     /// before they leave the row for the drop-down named `more`.
-    pub(crate) fn new(panels: &[PanelEntry], front: Panel, least: i32, more: &str) -> Rc<Self> {
+    pub(crate) fn new(panels: &[PanelEntry], front: Panel, more: &str) -> Rc<Self> {
         let layout: TabsLayout = glib::Object::new();
-        layout.imp().least.set(least);
         let widget = gtk::Box::builder()
             .layout_manager(&layout)
             .css_classes([class::TABS])

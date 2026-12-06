@@ -15,7 +15,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use photolith::{
-    Ask, ColumnEntry, Command, DockLimits, DockWords, GroupId, MenuNode, Resizable, Text, Way,
+    Ask, ColumnEntry, Command, DockSizes, DockWords, GroupId, MenuNode, Resizable, Text, Way,
 };
 
 use super::{Flank, across, pixels};
@@ -23,6 +23,7 @@ use crate::bridge;
 use crate::context;
 use crate::groups::GroupsLayout;
 use crate::menu;
+use crate::metrics::PADDING;
 use crate::style::class;
 
 /// The group of a handle's actions.
@@ -109,13 +110,13 @@ fn group_room(body: &gtk::Box, layout: &GroupsLayout, place: usize) -> (i32, i32
     (size, size + layout.room_for(body.upcast_ref(), place))
 }
 
-/// The handle that resizes `column` across, within `limits`, for the gap
-/// on its documents side.
+/// The handle that resizes `column` across, within `sizes`, for the gap on
+/// its documents side.
 pub(super) fn column(
     column: &gtk::Overlay,
     entry: &ColumnEntry,
     flank: Flank,
-    limits: DockLimits,
+    sizes: DockSizes,
     words: &DockWords,
 ) -> gtk::Widget {
     let id = entry.id;
@@ -141,19 +142,19 @@ pub(super) fn column(
         from.set((size, most, at));
     });
     let sign = if flank.after_documents() { -1.0 } else { 1.0 };
-    let sized = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
+    let size_at = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
         let (size, most, at) = start.get();
         let moved = pointer(drag, dx, dy, way).map_or(0.0, |now| now - at);
         let size = whole(f64::from(size) + sign * moved);
-        pixels(limits.kept(Resizable::Column, size, most))
+        pixels(sizes.kept(Resizable::Column, size, most))
     };
-    let (resized, size) = (column.clone(), sized.clone());
+    let (resized, size) = (column.clone(), size_at.clone());
     resize.connect_drag_update(move |drag, dx, dy| match runs {
         gtk::Orientation::Vertical => resized.set_width_request(size(drag, dx, dy)),
         _ => resized.set_height_request(size(drag, dx, dy)),
     });
     resize.connect_drag_end(move |drag, dx, dy| {
-        let size = u32::try_from(sized(drag, dx, dy)).unwrap_or_default();
+        let size = u32::try_from(size_at(drag, dx, dy)).unwrap_or_default();
         bridge::send(Command::DockResizeColumn { column: id, size });
     });
     strip.add_controller(resize);
@@ -161,7 +162,7 @@ pub(super) fn column(
     Steps::new(&strip, &words.column_size, &entry.resize).connect(move |way| {
         if let Some(column) = stepped.upgrade() {
             let (size, most) = column_room(&column, runs);
-            let size = limits.stepped(Resizable::Column, size, way, most);
+            let size = sizes.stepped(Resizable::Column, size, way, most);
             bridge::send(Command::DockResizeColumn { column: id, size });
         }
     });
@@ -179,15 +180,15 @@ pub(super) struct Handle {
 }
 
 /// Lets the separators of `body`, laid out by `layout`, be moved a step at
-/// a time within `limits`.
-fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], limits: DockLimits) {
+/// a time within `sizes`.
+fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], sizes: DockSizes) {
     for handle in handles {
         let (holder, measured) = (body.downgrade(), layout.downgrade());
         let (group, place) = (handle.group, handle.place);
         handle.steps.connect(move |way| {
             if let (Some(body), Some(layout)) = (holder.upgrade(), measured.upgrade()) {
                 let (size, most) = group_room(&body, &layout, place);
-                let size = limits.stepped(Resizable::Group, size, way, most);
+                let size = sizes.stepped(Resizable::Group, size, way, most);
                 bridge::send(Command::DockResizeGroup { group, size });
             }
         });
@@ -195,18 +196,17 @@ fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], limit
 }
 
 /// Lets the separators of `body`, an open column's groups laid out by
-/// `layout`, be dragged or stepped within `limits`. A separator is a line, so the
-/// pointer takes it within `reach` pixels of either side, as GTK's paned
-/// takes its handle; anywhere else the press goes on to the groups.
+/// `layout`, be dragged or stepped within `sizes`. A separator is a line, so
+/// the pointer takes it within the padding beside it, as GTK's paned takes
+/// its handle; anywhere else the press goes on to the groups.
 pub(super) fn groups(
     body: &gtk::Box,
     layout: &GroupsLayout,
     handles: Vec<Handle>,
-    limits: DockLimits,
-    reach: i32,
+    sizes: DockSizes,
 ) {
     let runs = layout.along();
-    group_steps(body, layout, &handles, limits);
+    group_steps(body, layout, &handles, sizes);
     let cursor = match runs {
         gtk::Orientation::Vertical => "row-resize",
         _ => "col-resize",
@@ -215,7 +215,7 @@ pub(super) fn groups(
     // place in the column
     let near = {
         let body = body.clone();
-        let reach = f64::from(reach);
+        let reach = f64::from(PADDING);
         Rc::new(move |x: f64, y: f64| {
             let at = match runs {
                 gtk::Orientation::Vertical => y,
@@ -267,20 +267,20 @@ pub(super) fn groups(
         }));
     });
     let ended = Rc::clone(&start);
-    let sized = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
+    let size_at = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
         let press = start.get()?;
         let moved = pointer(drag, dx, dy, runs).map_or(0.0, |now| now - press.at);
         let size = whole(f64::from(press.size) + moved);
-        Some((press, limits.kept(Resizable::Group, size, press.most)))
+        Some((press, sizes.kept(Resizable::Group, size, press.most)))
     };
-    let (resized, size) = (layout.clone(), sized.clone());
+    let (resized, size) = (layout.clone(), size_at.clone());
     resize.connect_drag_update(move |drag, dx, dy| {
         if let Some((press, size)) = size(drag, dx, dy) {
             resized.set_size(press.place, Some(pixels(size)));
         }
     });
     resize.connect_drag_end(move |drag, dx, dy| {
-        if let Some((press, size)) = sized(drag, dx, dy) {
+        if let Some((press, size)) = size_at(drag, dx, dy) {
             bridge::send(Command::DockResizeGroup {
                 group: press.group,
                 size,

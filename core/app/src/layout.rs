@@ -11,19 +11,17 @@ mod sizes;
 use serde::{Deserialize, Serialize};
 
 pub use self::landing::{
-    Bounds, Chip, ColumnBounds, ColumnShape, DropSizes, GroupShape, Landing, Mark, Pointer,
-    StageShape, TabGap, TabRow,
+    Bounds, Chip, ColumnBounds, ColumnShape, GroupShape, Landing, Mark, Pointer, StageShape,
+    TabGap, TabRow,
 };
 use self::menus::{GroupSpot, Menus, Spot};
-pub use self::sizes::{Resizable, Want, Way, share_length};
+pub(crate) use self::sizes::DOCK;
+pub use self::sizes::{DockSizes, Resizable, SizeRange, Want, Way, share_length};
 use crate::catalog::Catalog;
 use crate::command::{Command, Direction};
 use crate::menu::MenuNode;
 use crate::text::{Message, Text};
-use crate::workspace::{
-    COLUMN_SIZES, Column, ColumnId, DockPlace, Edge, GROUP_SIZES, GroupId, Holding, Lanes,
-    SIZE_STEP, Workspace,
-};
+use crate::workspace::{Column, ColumnId, DockPlace, Edge, GroupId, Holding, Lanes, Workspace};
 
 /// One of the interface designs. Which one is shown follows the window's
 /// size, never the platform. Only the desktop design exists so far.
@@ -269,8 +267,9 @@ pub struct LayoutState {
     pub bottom: Vec<ColumnEntry>,
     /// Where a column dropped against each side of the documents goes.
     pub around: Around,
-    /// The sizes the user can give the dock's parts.
-    pub limits: DockLimits,
+    /// The sizes of the dock's parts: what each starts at and can be
+    /// given.
+    pub sizes: DockSizes,
     /// The dock's own words.
     pub words: DockWords,
 }
@@ -297,18 +296,6 @@ pub struct Flanks {
     pub before: DockPlace,
     /// Against its right side, or its foot.
     pub after: DockPlace,
-}
-
-/// The sizes the user can give the dock's parts, in device-independent
-/// pixels, least first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DockLimits {
-    /// A panel column's size across.
-    pub columns: [u32; 2],
-    /// A group's size along its column.
-    pub groups: [u32; 2],
-    /// How much one step without a drag changes a size.
-    pub step: u32,
 }
 
 /// What the dock's own controls say.
@@ -347,17 +334,11 @@ impl Default for LayoutState {
                 top: nowhere,
                 bottom: nowhere,
             },
-            limits: LIMITS,
+            sizes: DOCK,
             words: DockWords::default(),
         }
     }
 }
-
-const LIMITS: DockLimits = DockLimits {
-    columns: COLUMN_SIZES,
-    groups: GROUP_SIZES,
-    step: SIZE_STEP,
-};
 
 /// One bar of the window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,8 +397,9 @@ pub enum Holds {
     Panels {
         /// Whether it shows its panels or only their icons.
         fold: Fold,
-        /// The size across the user gave it; without one, the design's.
-        size: Option<u32>,
+        /// Its size across, in device-independent pixels: the one the user
+        /// gave it, or the one it starts at.
+        size: u32,
         /// Its groups of tabs, from its start.
         groups: Vec<GroupEntry>,
     },
@@ -434,9 +416,10 @@ pub struct GroupEntry {
     pub front: Panel,
     /// Whether only its tabs show.
     pub collapsed: bool,
-    /// The size along its column the user gave it; without one, the
-    /// design's.
-    pub size: Option<u32>,
+    /// Its size along its column, in device-independent pixels: the one
+    /// the user gave it, or the one it starts at. An open column lays it
+    /// out unless the group fills or is collapsed.
+    pub size: u32,
     /// Whether it takes what its open column has left: the last group that
     /// is not collapsed does.
     pub fills: bool,
@@ -512,7 +495,7 @@ pub(crate) fn desktop(
         top,
         bottom,
         around,
-        limits: LIMITS,
+        sizes: DOCK,
         words: DockWords {
             unavailable: catalog.text(&Message::PanelUnavailable {}),
             menu: catalog.text(&Message::DockMenu {}),
@@ -680,7 +663,7 @@ fn column_entry(
                             .collect(),
                         front: group.front,
                         collapsed: group.collapsed,
-                        size: group.size,
+                        size: group.size.unwrap_or(DOCK.group.start),
                         fills: Some(index) == fills,
                         resize: if open {
                             menus.resize(Resizable::Group, standing.group_keys())
@@ -695,11 +678,17 @@ fn column_entry(
             } else {
                 toggle(inward, Message::DockUnfold {}, fold_to(Fold::Open))
             };
+            // lying across, a column starts as high as a group is long
+            let start = if standing.runs_down {
+                DOCK.column.start
+            } else {
+                DOCK.group.start
+            };
             (
                 Message::RegionPanels {},
                 Holds::Panels {
                     fold: *fold,
-                    size: *size,
+                    size: size.unwrap_or(start),
                     groups: entries,
                 },
                 toggle,

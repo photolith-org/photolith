@@ -16,6 +16,7 @@ mod groups;
 mod header;
 mod icon;
 mod menu;
+mod metrics;
 mod options;
 mod preferences;
 mod services;

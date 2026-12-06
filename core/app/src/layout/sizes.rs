@@ -1,15 +1,63 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The sizes of the dock's parts as the interface lays them out: a size
-//! kept to the limits and to the room there is, a step without a drag, and
+//! The sizes of the dock's parts: what each starts at and can be given, a
+//! size kept to those and to the room there is, a step without a drag, and
 //! how an open column shares its length among its groups. The interface
 //! measures; these say what follows, alike on every platform. Sizes are in
 //! device-independent pixels.
 
 use serde::{Deserialize, Serialize};
 
-use super::DockLimits;
+/// The sizes one kind of dock part can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizeRange {
+    /// The least it can be given.
+    pub least: u32,
+    /// Its size until it is given one.
+    pub start: u32,
+    /// The most it can be given.
+    pub most: u32,
+}
+
+impl SizeRange {
+    /// `size` within the range.
+    pub(crate) fn clamp(self, size: u32) -> u32 {
+        size.clamp(self.least, self.most)
+    }
+}
+
+/// The sizes of the dock's parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockSizes {
+    /// A panel column's size across: its width, or its height when it lies
+    /// across.
+    pub column: SizeRange,
+    /// A group's size along its column.
+    pub group: SizeRange,
+    /// How much one step without a drag changes a size.
+    pub step: u32,
+}
+
+/// The dock's sizes, chosen. A column: room for a group's tabs at the
+/// least, a third of a common screen at the most, and at the start room
+/// for the widest default group's four tabs and its menu button at the
+/// default text size (322 measured in GTK 4.24). A group: its tabs and a
+/// few rows at the least. A step: a visible change, yet fine enough to
+/// choose by.
+pub(crate) const DOCK: DockSizes = DockSizes {
+    column: SizeRange {
+        least: 220,
+        start: 334,
+        most: 720,
+    },
+    group: SizeRange {
+        least: 96,
+        start: 240,
+        most: 2000,
+    },
+    step: 16,
+};
 
 /// A part of the dock the user can resize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,17 +79,17 @@ pub enum Way {
     Smaller,
 }
 
-impl DockLimits {
-    /// `size` for `part` kept within the limits, and to `room`, the most
-    /// the window has for it, while that is not under the least.
+impl DockSizes {
+    /// `size` for `part` kept within its range, and to `room`, the most the
+    /// window has for it, while that is not under the least.
     #[must_use]
     pub fn kept(&self, part: Resizable, size: i32, room: i32) -> u32 {
-        let [least, limit] = match part {
-            Resizable::Column => self.columns,
-            Resizable::Group => self.groups,
-        }
-        .map(whole);
-        let kept = size.clamp(least, limit.min(room).max(least));
+        let range = match part {
+            Resizable::Column => self.column,
+            Resizable::Group => self.group,
+        };
+        let (least, most) = (whole(range.least), whole(range.most));
+        let kept = size.clamp(least, most.min(room).max(least));
         u32::try_from(kept).unwrap_or_default()
     }
 
@@ -138,12 +186,19 @@ pub fn share_length(wants: &[Want], filler: Option<usize>, length: i32) -> Vec<i
 
 #[cfg(test)]
 mod tests {
-    use super::{Resizable, Want, Way, share_length};
-    use crate::layout::DockLimits;
+    use super::{DockSizes, Resizable, SizeRange, Want, Way, share_length};
 
-    const LIMITS: DockLimits = DockLimits {
-        columns: [100, 500],
-        groups: [50, 400],
+    const LIMITS: DockSizes = DockSizes {
+        column: SizeRange {
+            least: 100,
+            start: 200,
+            most: 500,
+        },
+        group: SizeRange {
+            least: 50,
+            start: 100,
+            most: 400,
+        },
         step: 16,
     };
 

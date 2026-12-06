@@ -2,16 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The app's stylesheet: libadwaita's color variables from the published
-//! palette and accent, and the few rules for pieces of our own, their sizes
-//! from the layout tokens.
+//! palette and accent, and the few rules for pieces of our own, which line
+//! up with libadwaita's own sizes. Lines and shadows stay libadwaita's.
 
 use std::fmt::Write as _;
 
 use photolith::{AppearanceState, Mode, TokenEntry, TokenValue};
 
+use crate::metrics::{
+    CARD_RADIUS, CONTROL, CORNER_ICON, FOCUS_RING, GAP, PADDING, SWATCH_RADIUS, TAB_BOX_SPACING,
+};
+
 /// Which libadwaita variables each surface role sets. The surround is
 /// ours alone: [`class::CANVAS`].
-const SURFACES: [(&str, &[&str]); 15] = [
+const SURFACES: [(&str, &[&str]); 9] = [
     (
         "window",
         &["--window-bg-color", "--headerbar-backdrop-color"],
@@ -38,7 +42,6 @@ const SURFACES: [(&str, &[&str]); 15] = [
             "--window-fg-color",
             "--view-fg-color",
             "--headerbar-fg-color",
-            "--headerbar-border-color",
             "--sidebar-fg-color",
             "--secondary-sidebar-fg-color",
             "--card-fg-color",
@@ -49,23 +52,6 @@ const SURFACES: [(&str, &[&str]); 15] = [
             "--popover-fg-color",
         ],
     ),
-    (
-        "border",
-        &["--sidebar-border-color", "--secondary-sidebar-border-color"],
-    ),
-    (
-        "shade",
-        &[
-            "--shade-color",
-            "--sidebar-shade-color",
-            "--secondary-sidebar-shade-color",
-            "--popover-shade-color",
-        ],
-    ),
-    ("header-shade", &["--headerbar-shade-color"]),
-    ("header-darker-shade", &["--headerbar-darker-shade-color"]),
-    ("card-shade", &["--card-shade-color"]),
-    ("scrollbar-outline", &["--scrollbar-outline-color"]),
 ];
 
 /// Which libadwaita variables the accent and each status set: background,
@@ -126,13 +112,11 @@ pub(crate) mod class {
     /// panels; libadwaita's elsewhere, in dialogs, stay as they are.
     pub(crate) const CHROME: &str = "chrome";
     /// A panel on the window's ground, in libadwaita's sidebar colors, its
-    /// corners the canvas's, its edge the sidebar's border: the dock's
-    /// columns and the document tabs. A panel also keeps what it holds to
-    /// its corners, which the stylesheet cannot ask.
+    /// corners the canvas's: the dock's columns and the document tabs. A
+    /// dock column stands apart and takes libadwaita's card for its edge;
+    /// the tabs head the canvas and have none. A panel also keeps what it
+    /// holds to its corners, which the stylesheet cannot ask.
     pub(crate) const PANEL: &str = "panel";
-    /// What a drag shows: a panel, but opaque always, as it floats over
-    /// whatever lies under the pointer.
-    pub(crate) const CHIP: &str = "chip";
     /// The document tabs, the head of the canvas's clear part: its upper
     /// corners round, its tabs inset by the padding all round as a row's
     /// controls are.
@@ -230,37 +214,16 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
     css
 }
 
-/// The rules for our own pieces, in libadwaita's colors.
+/// The rules for our own pieces, in libadwaita's colors and sizes.
 fn rules(tokens: &[TokenEntry]) -> String {
-    let (
-        Some(gap),
-        Some(pad),
-        Some(row),
-        Some(ring),
-        Some(radius),
-        Some(control),
-        Some(corner),
-        Some(border),
-    ) = (
-        length(tokens, "layout.gap"),
-        length(tokens, "layout.padding"),
-        length(tokens, "layout.row"),
-        length(tokens, "layout.focus-ring"),
-        length(tokens, "layout.content-radius"),
-        length(tokens, "layout.control-radius"),
-        length(tokens, "layout.corner-icon"),
-        length(tokens, "layout.border"),
-    )
-    else {
-        return String::new();
-    };
+    let (gap, pad, ring, radius) = (GAP, PADDING, FOCUS_RING, CARD_RADIUS);
+    let (swatch_radius, corner) = (SWATCH_RADIUS, CORNER_ICON);
     let canvas = class::CANVAS;
     let documents = class::DOCUMENTS;
     let surround = class::SURROUND;
     let below_tabs = class::BELOW_TABS;
     let chrome = class::CHROME;
     let panel = class::PANEL;
-    let chip = class::CHIP;
     let status = class::STATUS;
     let document_tabs = class::DOCUMENT_TABS;
     let controls = class::ROW;
@@ -281,12 +244,10 @@ fn rules(tokens: &[TokenEntry]) -> String {
     // stays above nothing, which GTK requires
     let pull = TAB_BOX_SPACING - pad;
     let pulled = 2 * pull;
-    // what a row holds inside its padding
-    let inside = row - 2 * pad;
     // libadwaita keeps a row's name 12 pixels in, two gaps
     let inset = 2 * gap;
     // a color inside its button's edge
-    let color_size = inside - 2 * pad;
+    let color_size = CONTROL - 2 * pad;
     let around = color_token(tokens, "surface.surround")
         .unwrap_or_else(|| "var(--view-bg-color)".to_owned());
     // around the clear part the window's own tone, whole, or with
@@ -320,17 +281,16 @@ toolbarview.{chrome} > .top-bar.raised:backdrop {{ background-color: {}; }}
 .{documents} {{ background-color: var(--view-bg-color); border-radius: calc(var(--window-radius) * 2); }}
 .{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
 .{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
-.{panel}, .{chip} {{ background-color: var(--sidebar-bg-color); color: var(--sidebar-fg-color); --shade-color: var(--sidebar-shade-color); border-radius: {radius}px; box-shadow: 0 0 0 {border}px var(--sidebar-border-color); }}
-.{chip} {{ box-shadow: 0 0 0 {border}px var(--sidebar-border-color), 0 {border}px {gap}px var(--popover-shade-color); }}
+.{panel} {{ background-color: var(--sidebar-bg-color); color: var(--sidebar-fg-color); --shade-color: var(--sidebar-shade-color); border-radius: {radius}px; }}
 {translucent}
 .{controls} {{ padding: {pad}px; }}
-.{status} {{ min-height: {inside}px; }}
-.{grip} {{ min-width: {inside}px; min-height: {inside}px; }}
+.{status} {{ min-height: {CONTROL}px; }}
+.{grip} {{ min-width: {CONTROL}px; min-height: {CONTROL}px; }}
 tabbar.{document_tabs} {{ border-bottom-left-radius: 0; border-bottom-right-radius: 0; }}
 tabbar.{document_tabs} .box {{ padding: 0; }}
 tabbar.{document_tabs} tabbox {{ padding-top: {pad}px; padding-bottom: {pad}px; margin-left: -{pull}px; margin-right: -{pull}px; min-width: {pulled}px; }}
 .{tabs} > button {{ font-weight: normal; padding-left: {gap}px; padding-right: {gap}px; }}
-.{swatch} {{ border-radius: {control}px; }}
+.{swatch} {{ border-radius: {swatch_radius}px; }}
 button.{tight} {{ min-height: 0; min-width: 0; padding: 0; -gtk-icon-size: {corner}px; }}
 .{colors} {{ padding: {inset}px; border-spacing: {gap}px; }}
 button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding: {pad}px; }}
@@ -347,10 +307,6 @@ button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding
 /// of any window, so it covers all of the canvas outside that part in one
 /// shape, whose inner corners are the clear part's rounded ones.
 const PAST_ANY_EDGE: i32 = 32_768;
-
-/// How far libadwaita's tab bar keeps its tabs from the ends of its tab
-/// box: `SPACING` in `adw-tab-box.c`, libadwaita 1.10.
-const TAB_BOX_SPACING: i32 = 5;
 
 /// A color as CSS writes it.
 fn css_color([red, green, blue, alpha]: [u8; 4]) -> String {
@@ -462,74 +418,35 @@ mod tests {
 
     #[test]
     fn the_canvas_is_around_on_the_surround_or_else_the_view() {
-        let mut tokens = layout();
-        assert!(rules(&tokens).contains(".canvas { background-color: var(--view-bg-color); }"));
-        tokens.push(token(
-            "surface.surround",
-            TokenValue::Color([119, 119, 119, 255]),
-        ));
+        assert!(rules(&[]).contains(".canvas { background-color: var(--view-bg-color); }"));
+        let surround = token("surface.surround", TokenValue::Color([119, 119, 119, 255]));
         assert!(
-            rules(&tokens).contains(".canvas { background-color: rgba(119, 119, 119, 1.000); }")
+            rules(&[surround])
+                .contains(".canvas { background-color: rgba(119, 119, 119, 1.000); }")
         );
     }
 
     #[test]
     fn no_tokens_leave_the_platform_colors_alone() {
         assert_eq!(stylesheet(&[]), ":root {\n}");
-        assert_eq!(rules(&[]), "");
-    }
-
-    fn layout() -> Vec<TokenEntry> {
-        vec![
-            token("layout.gap", TokenValue::Length(5)),
-            token("layout.padding", TokenValue::Length(2)),
-            token("layout.row", TokenValue::Length(30)),
-            token("layout.drop-line", TokenValue::Length(4)),
-            token("layout.focus-ring", TokenValue::Length(6)),
-            token("layout.content-radius", TokenValue::Length(7)),
-            token("layout.control-radius", TokenValue::Length(3)),
-            token("layout.corner-icon", TokenValue::Length(11)),
-            token("layout.border", TokenValue::Length(1)),
-        ]
-    }
-
-    #[test]
-    fn our_own_rules_take_their_sizes_from_the_tokens() {
-        let css = rules(&layout());
-        assert!(css.contains("padding-left: 5px"), "{css}");
-        assert!(css.contains("outline: 6px solid"), "{css}");
-        assert!(css.contains("border-radius: 7px"), "{css}");
-        assert!(css.contains("border-radius: 3px"), "{css}");
-        assert!(css.contains(".control-row { padding: 2px; }"), "{css}");
-        assert!(css.contains("min-height: 26px"), "{css}");
-        // libadwaita's 5-pixel tab inset pulled out to the padding
-        assert!(css.contains("margin-left: -3px"), "{css}");
-        assert!(css.contains("min-width: 6px"), "{css}");
-        assert!(css.contains("-gtk-icon-size: 11px"), "{css}");
-        // a color and its button's edge are as large as a control: 26
-        assert!(
-            css.contains("min-width: 22px; min-height: 22px; padding: 2px;"),
-            "{css}"
-        );
-        assert!(
-            css.contains(".colors { padding: 10px; border-spacing: 5px; }"),
-            "{css}"
-        );
+        // our own pieces keep their shapes, in libadwaita's colors
+        let css = rules(&[]);
+        assert!(css.contains(".control-row"), "{css}");
+        assert!(!css.contains("rgba("), "{css}");
     }
 
     #[test]
     fn the_background_is_opaque_unless_the_transparency_tokens_say_how_translucent() {
-        let opaque = rules(&layout());
+        let opaque = rules(&[]);
         assert!(!opaque.contains("color-mix"), "{opaque}");
         assert!(opaque.contains("px var(--window-bg-color);"), "{opaque}");
-        let mut tokens = layout();
-        tokens.push(token("transparency.base", TokenValue::Percent(70)));
-        tokens.push(token("transparency.surface", TokenValue::Percent(75)));
-        tokens.push(token("transparency.blur", TokenValue::Length(20)));
-        let translucent = rules(&tokens);
+        let translucent = rules(&[
+            token("transparency.base", TokenValue::Percent(70)),
+            token("transparency.surface", TokenValue::Percent(75)),
+            token("transparency.blur", TokenValue::Length(20)),
+        ]);
         // the ground at its base share, the header and panels at theirs
-        // over it; the bars on the ground and the chip a drag shows add
-        // nothing translucent
+        // over it; the bars on the ground add nothing translucent
         assert!(
             translucent.contains("px color-mix(in srgb, var(--window-bg-color) 70%, transparent);"),
             "{translucent}"
@@ -540,12 +457,6 @@ mod tests {
         );
         assert!(
             translucent.contains("toolbarview.chrome > .top-bar.raised { background-color: color-mix(in srgb, var(--headerbar-bg-color) 75%"),
-            "{translucent}"
-        );
-        assert!(
-            !translucent
-                .lines()
-                .any(|line| line.contains(".chip") && line.contains("color-mix")),
             "{translucent}"
         );
         assert!(!translucent.contains("backdrop-filter"), "{translucent}");

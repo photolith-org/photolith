@@ -16,7 +16,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use photolith::{
     Board, Change, Command, DocumentId, DocumentsState, KeyLayout, KeyPress, LayoutState,
-    Modifiers, NoticeId, NoticesState, Region, Side, TokenEntry, Topic, ViewState,
+    Modifiers, NoticeId, NoticesState, Region, Side, Topic, ViewState,
 };
 
 use crate::bridge;
@@ -26,11 +26,11 @@ use crate::header::Header;
 use crate::icon;
 use crate::menu::Menu;
 use crate::options::OptionsBar;
-use crate::preferences::{self, Preferences};
+use crate::preferences::Preferences;
 use crate::stage::{Bars, Covers, Pieces, Stage};
 use crate::status::StatusBar;
 use crate::style::{self, class, length};
-use crate::toolstrip::{Spacing, ToolStrip};
+use crate::toolstrip::ToolStrip;
 
 pub(crate) struct Window {
     shell: adw::ApplicationWindow,
@@ -184,9 +184,7 @@ impl Window {
         let this = Rc::downgrade(self);
         self.dock.connect_settled(move || {
             if let Some(this) = this.upgrade() {
-                bridge::read(|board| {
-                    this.arrange(&board.layout().state, &board.appearance().state.tokens);
-                });
+                bridge::read(|board| this.arrange(&board.layout().state));
             }
         });
         // the header knows its height only as it is laid out; the stage
@@ -277,26 +275,16 @@ impl Window {
         if touched(Topic::Status) {
             self.status.show(&board.status().state);
         }
-        if touched(Topic::Preferences) || touched(Topic::Appearance) {
-            let tokens = &board.appearance().state.tokens;
-            let sizes = preferences::Sizes {
-                width: length(tokens, "layout.preferences-width").unwrap_or_default(),
-                height: length(tokens, "layout.preferences-height").unwrap_or_default(),
-                spacing: length(tokens, "layout.padding").unwrap_or_default(),
-            };
-            self.preferences.show(&board.preferences().state, sizes);
+        if touched(Topic::Preferences) {
+            self.preferences.show(&board.preferences().state);
         }
         if touched(Topic::View) || touched(Topic::Documents) {
             self.show_views(&board.view().state);
         }
-        if touched(Topic::Tools) || touched(Topic::Appearance) {
-            let tokens = &board.appearance().state.tokens;
-            let spacing = Spacing {
-                buttons: length(tokens, "layout.padding").unwrap_or_default(),
-                names: length(tokens, "layout.gap").unwrap_or_default(),
-            };
-            self.strip.show(&board.tools().state, spacing);
-            self.options.show_tool(&board.tools().state);
+        if touched(Topic::Tools) {
+            let tools = board.tools().state;
+            self.strip.show(&tools);
+            self.options.show_tool(&tools);
         }
         if touched(Topic::Notices) {
             self.show_notices(&board.notices().state);
@@ -317,10 +305,15 @@ impl Window {
             }
         }
         if touched(Topic::Appearance) {
-            style::apply(&self.style, &board.appearance().state);
+            let appearance = board.appearance().state;
+            style::apply(&self.style, &appearance);
+            // a blur only with transparency effects on
+            let blur = length(&appearance.tokens, "transparency.blur")
+                .and_then(|blur| u32::try_from(blur).ok());
+            self.stage.set_blur(blur);
         }
-        if touched(Topic::Layout) || touched(Topic::Appearance) {
-            self.arrange(&board.layout().state, &board.appearance().state.tokens);
+        if touched(Topic::Layout) {
+            self.arrange(&board.layout().state);
         }
     }
 
@@ -426,46 +419,9 @@ impl Window {
         }
     }
 
-    /// Places the bars and fills the dock as the core's layout has them,
-    /// spaced by the tokens.
-    fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
-        let (
-            Some(column),
-            Some(group),
-            Some(gap),
-            Some(padding),
-            Some(zone),
-            Some(line),
-            Some(tab),
-        ) = (
-            length(tokens, "layout.panels-width"),
-            length(tokens, "layout.group-height"),
-            length(tokens, "layout.gap"),
-            length(tokens, "layout.padding"),
-            length(tokens, "layout.drop-zone"),
-            length(tokens, "layout.drop-line"),
-            length(tokens, "layout.tab-least"),
-        )
-        else {
-            return;
-        };
-        self.stage.set_gap(gap);
-        self.stage
-            .set_corner(length(tokens, "layout.content-radius").unwrap_or_default());
-        // a blur only with transparency effects on
-        let blur = length(tokens, "transparency.blur").and_then(|blur| u32::try_from(blur).ok());
-        self.stage.set_blur(blur);
-        self.status.set_spacing(gap);
-        let sizes = dock::Sizes {
-            column,
-            group,
-            gap,
-            padding,
-            zone,
-            line,
-            tab,
-        };
-        self.dock.show(layout, sizes);
+    /// Places the bars and fills the dock as the core's layout has them.
+    fn arrange(&self, layout: &LayoutState) {
+        self.dock.show(layout);
         let side = |region| {
             layout
                 .regions

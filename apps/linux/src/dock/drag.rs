@@ -18,13 +18,12 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
-use photolith::{
-    Bounds, Chip, Command, DockItem, DropSizes, Landing, LayoutState, Mark as Shown, Pointer,
-};
+use photolith::{Bounds, Chip, Command, DockItem, Landing, LayoutState, Mark as Shown, Pointer};
 
 use crate::bridge;
 use crate::canvas::{narrow, rect};
 use crate::icon;
+use crate::metrics::GAP;
 use crate::style::class;
 
 /// The drag in progress, the mark it shows, and what waits for its end.
@@ -34,9 +33,6 @@ pub(super) struct Drag {
     /// The layout the dock was built from, which names what a drag shows
     /// and where it lands.
     layout: RefCell<Option<Rc<LayoutState>>>,
-    sizes: Cell<DropSizes>,
-    /// Between the parts of a chip, in pixels.
-    gap: Cell<i32>,
     /// Called once a drag has ended.
     settled: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -48,12 +44,6 @@ impl Drag {
             carried: Cell::new(None),
             mark,
             layout: RefCell::default(),
-            sizes: Cell::new(DropSizes {
-                zone: 0.0,
-                gap: 0.0,
-                line: 0.0,
-            }),
-            gap: Cell::new(0),
             settled: RefCell::default(),
         }
     }
@@ -74,14 +64,6 @@ impl Drag {
         self.layout.replace(Some(Rc::new(layout)));
     }
 
-    /// Measures drops with `sizes`, the chip's parts `gap` pixels apart and
-    /// the mark's lines `line` pixels thick.
-    pub(super) fn set_sizes(&self, sizes: DropSizes, gap: i32, line: i32) {
-        self.sizes.set(sizes);
-        self.gap.set(gap);
-        self.mark.set_line(line);
-    }
-
     fn end(&self) {
         self.carried.set(None);
         self.mark.show(None);
@@ -94,13 +76,13 @@ impl Drag {
     /// asks the layout.
     fn landing(
         &self,
-        find: &impl Fn(&LayoutState, DockItem, DropSizes, f64, f64) -> Option<Landing>,
+        find: &impl Fn(&LayoutState, DockItem, f64, f64) -> Option<Landing>,
         x: f64,
         y: f64,
     ) -> Option<(DockItem, Landing)> {
         let item = self.carried.get()?;
         let layout = self.layout.borrow().clone()?;
-        Some((item, find(&layout, item, self.sizes.get(), x, y)?))
+        Some((item, find(&layout, item, x, y)?))
     }
 
     /// Lets a part land on `area` at the place `find` names for the pointer
@@ -109,7 +91,7 @@ impl Drag {
         self: &Rc<Self>,
         area: &impl IsA<gtk::Widget>,
         space: &impl IsA<gtk::Widget>,
-        find: impl Fn(&LayoutState, DockItem, DropSizes, Pointer) -> Option<Landing> + 'static,
+        find: impl Fn(&LayoutState, DockItem, Pointer) -> Option<Landing> + 'static,
     ) {
         let target =
             gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
@@ -117,14 +99,14 @@ impl Drag {
             (area.clone().upcast(), space.clone().upcast());
         let find = {
             let (area, space) = (area.clone(), space.clone());
-            Rc::new(move |layout: &LayoutState, item, sizes, x: f64, y: f64| {
+            Rc::new(move |layout: &LayoutState, item, x: f64, y: f64| {
                 let at = graphene::Point::new(narrow(x), narrow(y));
                 let at = area.compute_point(&space, &at)?;
                 let pointer = Pointer {
                     x: f64::from(at.x()),
                     y: f64::from(at.y()),
                 };
-                find(layout, item, sizes, pointer)
+                find(layout, item, pointer)
             })
         };
         let drag = Rc::clone(self);
@@ -182,10 +164,12 @@ impl Drag {
             let layout = drag.layout.borrow().clone();
             let shown = drag.carried.get().zip(layout);
             if let Some(Chip { icons, name }) = shown.and_then(|(item, layout)| layout.chip(item)) {
-                let chip = chip(&icons, name.as_str(), drag.gap.get());
-                // the pointer on the first icon, whatever the chip's length
-                let middle = chip.measure(gtk::Orientation::Vertical, -1).1 / 2;
+                let chip = chip(&icons, name.as_str());
                 gtk::DragIcon::for_drag(started).set_child(Some(&chip));
+                // the pointer on the first icon, whatever the chip's length;
+                // measured in the drag icon, whose style gives the chip a
+                // margin for its shadow
+                let middle = chip.measure(gtk::Orientation::Vertical, -1).1 / 2;
                 started.set_hotspot(middle, middle);
             }
         });
@@ -195,13 +179,12 @@ impl Drag {
     }
 }
 
-/// The chip a drag shows: icons in the project's set and a name, in a
-/// small panel of its own.
-fn chip(icons: &[String], name: &str, gap: i32) -> gtk::Box {
-    let chip = gtk::Box::builder()
-        .css_classes([class::CHIP, class::ROW])
-        .spacing(gap)
-        .build();
+/// The chip a drag shows: icons in the project's set and a name, in
+/// libadwaita's dragged tab, as a panel is dragged by its tab. Inside the
+/// drag icon a `tab` takes that look, its soft shadow and the room the
+/// shadow needs, from the platform's stylesheet.
+fn chip(icons: &[String], name: &str) -> gtk::Box {
+    let chip = gtk::Box::builder().css_name("tab").spacing(GAP).build();
     for name in icons {
         chip.append(&gtk::Image::from_icon_name(&icon::named(name)));
     }
@@ -220,8 +203,6 @@ mod imp {
     pub(crate) struct Mark {
         /// What it shows, in its own pixels.
         pub(super) shown: Cell<Option<Shown>>,
-        /// How thick its lines are.
-        pub(super) line: Cell<f64>,
     }
 
     #[glib::object_subclass]
@@ -259,11 +240,6 @@ impl Mark {
         mark
     }
 
-    /// Draws rings `line` pixels thick.
-    fn set_line(&self, line: i32) {
-        self.imp().line.set(f64::from(line));
-    }
-
     /// Shows the place `shown` in the pixels of `from`, or nothing.
     fn show(&self, shown: Option<(Shown, gtk::Widget)>) {
         let here = shown.and_then(|(shown, from)| {
@@ -278,7 +254,9 @@ impl Mark {
             };
             match shown {
                 Shown::Line { bounds } => moved(bounds).map(|bounds| Shown::Line { bounds }),
-                Shown::Ring { bounds } => moved(bounds).map(|bounds| Shown::Ring { bounds }),
+                Shown::Ring { bounds, width } => {
+                    moved(bounds).map(|bounds| Shown::Ring { bounds, width })
+                }
             }
         });
         if self.imp().shown.replace(here) != here {
@@ -287,7 +265,6 @@ impl Mark {
     }
 
     fn draw(&self, snapshot: &gtk::Snapshot) {
-        let line = self.imp().line.get();
         let color = self.color();
         let rounded = |area: Bounds, radius: f64| {
             let corner = graphene::Size::new(narrow(radius), narrow(radius));
@@ -304,13 +281,8 @@ impl Mark {
                 );
                 snapshot.pop();
             }
-            Some(Shown::Ring { bounds }) => {
-                let width = narrow(line);
-                snapshot.append_border(
-                    &rounded(bounds, line),
-                    &[width; 4],
-                    &[color, color, color, color],
-                );
+            Some(Shown::Ring { bounds, width }) => {
+                snapshot.append_border(&rounded(bounds, width), &[narrow(width); 4], &[color; 4]);
             }
             None => {}
         }

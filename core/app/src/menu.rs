@@ -41,7 +41,7 @@ pub enum Ask {
     Preferences,
     /// The size the part whose menu it is shows now, and the most the
     /// window has room for; then send `dock.resize-column` or
-    /// `dock.resize-group` with [`layout::DockLimits::stepped`] of them.
+    /// `dock.resize-group` with [`layout::DockSizes::stepped`] of them.
     Resize {
         /// What the part is.
         part: Resizable,

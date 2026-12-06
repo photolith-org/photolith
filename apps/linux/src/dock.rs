@@ -21,9 +21,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::graphene;
 use photolith::{
-    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, DockItem, DockLimits,
-    DockWords, DropSizes, Fold, GroupEntry, GroupId, GroupShape, Holds, Lanes, LayoutState, Panel,
-    PanelEntry, StageShape, TabGap, TabRow, Text, Toggle,
+    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, DockItem, DockSizes,
+    DockWords, Fold, GroupEntry, GroupId, GroupShape, Holds, Lanes, LayoutState, Panel, PanelEntry,
+    StageShape, TabGap, TabRow, Text, Toggle,
 };
 
 use self::drag::Drag;
@@ -35,32 +35,11 @@ use crate::context;
 use crate::groups::GroupsLayout;
 use crate::icon;
 use crate::menu::PartMenu;
+use crate::metrics::{GAP, PADDING};
 use crate::stage::{Column, Docks, Stage};
 use crate::style::class;
 use crate::tabs::Tabs;
 use crate::toolstrip::ToolStrip;
-
-/// The dock's sizes from the layout tokens, in pixels.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Sizes {
-    /// An open panel column's width, until the user gives it one.
-    pub(crate) column: i32,
-    /// A group's size along its column, and the height of a column lying
-    /// across, until the user gives them one.
-    pub(crate) group: i32,
-    /// Between the parts of the chip a dragged panel shows.
-    pub(crate) gap: i32,
-    /// Around and between the controls of a row or a strip; also how far
-    /// from a separator the pointer takes it, the empty space beside it.
-    pub(crate) padding: i32,
-    /// How deep the bands reach where a dragged part lands beside a column
-    /// or between groups.
-    pub(crate) zone: i32,
-    /// How thick the line is that shows where a dragged part lands.
-    pub(crate) line: i32,
-    /// The least a panel's tab is cut down to before it leaves the row.
-    pub(crate) tab: i32,
-}
 
 /// A side of the documents, as the user sees it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +139,7 @@ pub(crate) struct Dock {
     /// Each panel's content, kept while the dock is rebuilt around it.
     contents: RefCell<HashMap<Panel, Content>>,
     /// What the last rebuild showed, without what changes in place.
-    built: RefCell<Option<(LayoutState, Sizes)>>,
+    built: RefCell<Option<LayoutState>>,
     groups: RefCell<HashMap<GroupId, GroupView>>,
     columns: RefCell<HashMap<ColumnId, ColumnView>>,
     icons: RefCell<HashMap<Panel, IconView>>,
@@ -199,10 +178,8 @@ impl Dock {
     fn on_stage(&self, area: &impl IsA<gtk::Widget>) {
         area.add_css_class(class::DROP_AREA);
         let (stage, placed) = (Rc::clone(&self.stage), Rc::clone(&self.placed));
-        self.drag.target(
-            area,
-            self.stage.widget(),
-            move |layout, _, sizes, pointer| {
+        self.drag
+            .target(area, self.stage.widget(), move |layout, _, pointer| {
                 let space = stage.widget();
                 let columns = placed
                     .borrow()
@@ -218,9 +195,8 @@ impl Dock {
                     documents: measured(stage.documents()),
                     columns,
                 };
-                layout.landing_on_stage(&shape, sizes, pointer)
-            },
-        );
+                layout.landing_on_stage(&shape, f64::from(GAP), pointer)
+            });
     }
 
     /// Calls `settled` once a drag has ended and GTK is done with it; the
@@ -232,16 +208,16 @@ impl Dock {
     /// Shows the dock as `layout` has it. Fronts, collapses, sizes and
     /// menus change in place; anything else rebuilds it and puts the focus
     /// back on the part it was on.
-    pub(crate) fn show(&self, layout: &LayoutState, sizes: Sizes) {
+    pub(crate) fn show(&self, layout: &LayoutState) {
         // what started a drag stays until the drag ends
         if self.drag.active() {
             return;
         }
         self.drag.set_layout(layout.clone());
-        let shape = (shape(layout), sizes);
+        let shape = shape(layout);
         if self.built.borrow().as_ref() != Some(&shape) {
             let focus = self.focus();
-            self.rebuild(layout, sizes);
+            self.rebuild(layout);
             self.built.replace(Some(shape));
             if let Some(focus) = focus {
                 self.grab(focus);
@@ -260,14 +236,10 @@ impl Dock {
                 }
             }
             if let Some(view) = self.columns.borrow().get(&column.id) {
-                // lying across, a column is as thick as a group is long
+                // its size across: a width standing, a height lying across
                 match view.runs {
-                    gtk::Orientation::Vertical => view
-                        .widget
-                        .set_width_request(size.map_or(sizes.column, pixels)),
-                    _ => view
-                        .widget
-                        .set_height_request(size.map_or(sizes.group, pixels)),
+                    gtk::Orientation::Vertical => view.widget.set_width_request(pixels(*size)),
+                    _ => view.widget.set_height_request(pixels(*size)),
                 }
                 // by the first panel it shows
                 if let Some(first) = groups.first().and_then(front) {
@@ -278,7 +250,7 @@ impl Dock {
             }
             for group in groups {
                 if let Some(view) = self.groups.borrow().get(&group.id) {
-                    view.update(group, sizes);
+                    view.update(group);
                 }
             }
         }
@@ -329,7 +301,7 @@ impl Dock {
         }
     }
 
-    fn rebuild(&self, layout: &LayoutState, sizes: Sizes) {
+    fn rebuild(&self, layout: &LayoutState) {
         // what outlives the rebuild leaves its old place first
         detach(self.tools.slots());
         detach(self.tools.foot());
@@ -341,17 +313,10 @@ impl Dock {
         self.icons.borrow_mut().clear();
         self.bars.borrow_mut().clear();
         self.placed.borrow_mut().clear();
-        let drops = DropSizes {
-            zone: f64::from(sizes.zone),
-            gap: f64::from(sizes.gap),
-            line: f64::from(sizes.line),
-        };
-        self.drag.set_sizes(drops, sizes.gap, sizes.line);
         let build = Build {
             dock: self,
             words: &layout.words,
-            limits: layout.limits,
-            sizes,
+            sizes: layout.sizes,
         };
         self.stage.set_docks(Docks {
             left: build.side(&layout.left, Flank::Left),
@@ -408,8 +373,7 @@ fn all_columns(layout: &LayoutState) -> impl Iterator<Item = &ColumnEntry> {
 struct Build<'a> {
     dock: &'a Dock,
     words: &'a DockWords,
-    limits: DockLimits,
-    sizes: Sizes,
+    sizes: DockSizes,
 }
 
 /// A column's panel as built: its bar, which drags it, and what its drop
@@ -462,7 +426,7 @@ impl Build<'_> {
         let widget: gtk::Widget = column.clone().upcast();
         self.dock.placed.borrow_mut().push((entry.id, widget));
         let handle = built.layout.map(|layout| {
-            let handle = resize::column(&column, entry, flank, self.limits, self.words);
+            let handle = resize::column(&column, entry, flank, self.sizes, self.words);
             // it lies in the gap beside the column, which takes a drop there
             self.dock.on_stage(&handle);
             let view = ColumnView {
@@ -491,8 +455,8 @@ impl Build<'_> {
         };
         self.dock
             .drag
-            .target(column, column, move |layout, item, sizes, pointer| {
-                layout.landing_in_column(item, &target.shape()?, sizes, pointer)
+            .target(column, column, move |layout, item, pointer| {
+                layout.landing_in_column(item, &target.shape()?, f64::from(GAP), pointer)
             });
     }
 
@@ -548,7 +512,7 @@ impl Build<'_> {
             }
             self.dock.groups.borrow_mut().insert(entry.id, view);
         }
-        resize::groups(&body, &layout, handles, self.limits, self.sizes.padding);
+        resize::groups(&body, &layout, handles, self.sizes);
         let bar = self.bar(column.id, &fold, flank, true);
         Built {
             panel: panel(&[bar.clone().upcast(), body.upcast()], runs),
@@ -591,7 +555,7 @@ impl Build<'_> {
     fn icon_group(&self, group: &GroupEntry, flank: Flank) -> (gtk::Widget, Landing) {
         let icons = gtk::Box::builder()
             .orientation(flank.runs())
-            .spacing(self.sizes.padding)
+            .spacing(PADDING)
             .css_classes([class::ROW])
             .build();
         icons.set_direction(gtk::TextDirection::Ltr);
@@ -604,13 +568,14 @@ impl Build<'_> {
             let (more, menu) = self.menu_button();
             describe(&more, &panel.name);
             heading.set_hexpand(true);
-            let head = gtk::Box::builder().spacing(self.sizes.padding).build();
+            let head = gtk::Box::builder().spacing(PADDING).build();
             head.append(&heading);
             head.append(&more);
+            // as large as a panel starts in an open column
             let body = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
-                .width_request(self.sizes.column)
-                .height_request(self.sizes.group)
+                .width_request(pixels(self.sizes.column.start))
+                .height_request(pixels(self.sizes.group.start))
                 .build();
             body.append(&head);
             body.append(&self.dock.content(panel, &self.words.unavailable));
@@ -648,7 +613,7 @@ impl Build<'_> {
         place: (GroupsLayout, usize),
     ) -> (gtk::Box, GroupView, Landing) {
         let more = self.words.more.as_str();
-        let tabs = Tabs::new(&entry.panels, entry.front, self.sizes.tab, more);
+        let tabs = Tabs::new(&entry.panels, entry.front, more);
         let pages = gtk::Stack::builder().vexpand(true).build();
         for (page, panel) in entry.panels.iter().enumerate() {
             let content = self.dock.content(panel, &self.words.unavailable);
@@ -658,7 +623,7 @@ impl Build<'_> {
         let collapsed = Rc::new(Cell::new(entry.collapsed));
         let (button, menu) = self.menu_button();
         let head = gtk::Box::builder()
-            .spacing(self.sizes.padding)
+            .spacing(PADDING)
             .css_classes([class::ROW])
             .build();
         head.append(tabs.widget());
@@ -736,7 +701,7 @@ impl Build<'_> {
         let way = across(flank.runs());
         let bar = gtk::Box::builder()
             .orientation(way)
-            .spacing(self.sizes.padding)
+            .spacing(PADDING)
             .css_classes([class::ROW])
             .build();
         bar.set_direction(gtk::TextDirection::Ltr);
@@ -854,7 +819,7 @@ fn measured(bounds: graphene::Rect) -> Bounds {
 
 impl GroupView {
     /// Brings the group to `entry`'s front, collapse and size.
-    fn update(&self, entry: &GroupEntry, sizes: Sizes) {
+    fn update(&self, entry: &GroupEntry) {
         self.front.set(entry.front);
         self.collapsed.set(entry.collapsed);
         self.show_front(entry);
@@ -863,8 +828,7 @@ impl GroupView {
         // size of its own
         let own = !entry.fills && !entry.collapsed;
         let (layout, place) = &self.place;
-        let size = entry.size.map_or(sizes.group, pixels);
-        layout.set_size(*place, own.then_some(size));
+        layout.set_size(*place, own.then_some(pixels(entry.size)));
         if let Some(handle) = &self.handle {
             handle.set_can_target(own);
             handle.set_focusable(own);
@@ -896,9 +860,11 @@ impl GroupView {
 /// It keeps what it holds to its rounded corners, as every panel does: what
 /// scrolls in it, the shade at a strip's end, a list's scroll bar.
 fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
+    // a card for libadwaita's edge of a surface that stands apart on the
+    // window: a hairline and a soft shadow, a ring under high contrast
     let panel = gtk::Box::builder()
         .orientation(runs)
-        .css_classes([class::PANEL])
+        .css_classes([class::PANEL, "card"])
         .overflow(gtk::Overflow::Hidden)
         .build();
     panel.set_direction(gtk::TextDirection::Ltr);
@@ -970,14 +936,14 @@ fn shape(layout: &LayoutState) -> LayoutState {
     {
         column.menu = Vec::new();
         if let Holds::Panels { size, groups, .. } = &mut column.holds {
-            *size = None;
+            *size = 0;
             for group in groups {
                 for panel in &mut group.panels {
                     panel.menu = Vec::new();
                 }
                 group.front = Panel::Color;
                 group.collapsed = false;
-                group.size = None;
+                group.size = 0;
                 group.fills = false;
             }
         }

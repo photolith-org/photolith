@@ -12,12 +12,12 @@ The interface shows what the core publishes and sends commands. If a change need
 - `bridge.rs` is the only code that talks to the core. `Window::update` (`window.rs`) gives each changed topic to the module that shows it, usually through its `show`.
 - The comment at the top of each file says what it does. Read it before adding a file.
 - Use a stock widget if there is one. Check that it, and each method you call, exists in the pinned bindings (`cargo doc`).
-- **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockLimits::kept`, `DockLimits::stepped`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
+- **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockSizes::kept`, `DockSizes::stepped`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
 - Change widgets in place. Rebuild them only when what they are built from has changed: a rebuild closes open menus and loses the focus. The dock puts the focus back after one (`Dock::focus` and `Dock::grab`).
 
 ## Looks
 
-- **Sizes and colors come from design tokens or the toolkit.** A new size is a token in four places: `design/tokens/tokens.toml`, with a comment saying where its value comes from; `LAYOUT` in `core/app/src/appearance.rs`; where it is used, through `length`; and, if `style.rs` uses it, the tokens its tests use. A new color is a role of every theme there, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
+- **Colors come from the design tokens, sizes from libadwaita.** Lines, shadows and corners are libadwaita's: use its style classes (`card`, `toolbar`, `linked`) instead of drawing them. A size that must line up with libadwaita's own controls is named once in `metrics.rs`, with where its stylesheet sets it. The dock's sizes are the core's (`DockSizes`), and so is how a dragged part's mark is drawn. A new color is a role of every theme in `design/tokens/tokens.toml`, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
 - **Each part takes libadwaita's surface for its role.** The header is the toolbar view's bar; the options and status bars stand on the window's ground with no background of their own; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. Translucency comes from the transparency tokens alone (`backdrop.rs`, `style.rs`); never paint a color of your own.
 - **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
 - `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
@@ -59,8 +59,8 @@ Look at a narrow window too. Check large text and a right-to-left language if th
 | Missed | Caught by |
 |---|---|
 | A color, font or size written out where it is used | `cargo xtask literals`, part of the check |
-| One that comes through a constant or a variable | **Nothing.** Look for it in the diff |
-| A token in only one of `tokens.toml` and `appearance.rs` | `the_token_file_has_every_palette_and_accent` |
+| One that comes through a constant or a variable outside `metrics.rs` | **Nothing.** Look for it in the diff |
+| A token in only one of `tokens.toml` and `appearance.rs` | `the_token_file_has_every_palette_accent_and_status` |
 | Icons that were not made again | The check's `icons` step |
 | A blurred, moved or stretched canvas | `cargo xtask exact-pixels`, and the `window` job in CI. If the default layout changes, check that `AREA` in `xtask/src/exact_pixels.rs` is still inside the canvas |
 | A name, a Tab stop, visible focus, a way without a drag, or a good look | **Nothing.** Check them yourself |

@@ -93,6 +93,7 @@ struct Ground {
 mod imp {
     use super::{Bars, Cell, Column, Covers, Docks, Ground, Pieces, Rc, RefCell};
     use crate::backdrop::Clear;
+    use crate::metrics::{CARD_RADIUS, GAP};
     use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::glib;
@@ -107,10 +108,6 @@ mod imp {
         pub(super) header: Cell<i32>,
         pub(super) bars: RefCell<Bars>,
         pub(super) docks: RefCell<Docks>,
-        /// Between panels, and between a panel and the window's bare edge.
-        pub(super) gap: Cell<i32>,
-        /// The radius of the clear part's corners.
-        pub(super) corner: Cell<i32>,
         pub(super) covers: Cell<Covers>,
         pub(super) listener: RefCell<Option<Listener>>,
     }
@@ -141,7 +138,6 @@ mod imp {
                 return;
             };
             let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
-            let gap = self.gap.get();
             place(ground.backdrop.upcast_ref(), 0, 0, width, height);
             let mut top = self.header.get();
             for bar in shown(&bars.top) {
@@ -158,26 +154,23 @@ mod imp {
             // the sides run between the bars, a gap from a bare edge;
             // across, a column takes its least size, which is what it was
             // given or what its content cannot do without
-            let (start, end) = (
-                top + beside(&bars.top, gap),
-                foot - beside(&bars.bottom, gap),
-            );
+            let (start, end) = (top + beside(&bars.top), foot - beside(&bars.bottom));
             let (y, tall) = (start, (end - start).max(0));
-            let mut left = gap;
+            let mut left = GAP;
             for column in columns(&docks.left) {
                 let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
                 place(&column.widget, left, y, wide, tall);
                 left += wide;
-                column.place_handle(left, y, gap, tall);
-                left += gap;
+                column.place_handle(left, y, GAP, tall);
+                left += GAP;
             }
-            let mut right = width - gap;
+            let mut right = width - GAP;
             for column in columns(&docks.right).rev() {
                 let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
                 right -= wide;
                 place(&column.widget, right, y, wide, tall);
-                right -= gap;
-                column.place_handle(right, y, gap, tall);
+                right -= GAP;
+                column.place_handle(right, y, GAP, tall);
             }
             // between the sides: the sides above and below the documents,
             // the tabs, the clear part
@@ -187,18 +180,19 @@ mod imp {
                 let high = least(&column.widget, gtk::Orientation::Vertical, wide);
                 place(&column.widget, left, upper, wide, high);
                 upper += high;
-                column.place_handle(left, upper, wide, gap);
-                upper += gap;
+                column.place_handle(left, upper, wide, GAP);
+                upper += GAP;
             }
             for column in columns(&docks.bottom).rev() {
                 let high = least(&column.widget, gtk::Orientation::Vertical, wide);
                 lower -= high;
                 place(&column.widget, left, lower, wide, high);
-                lower -= gap;
-                column.place_handle(left, lower, wide, gap);
+                lower -= GAP;
+                column.place_handle(left, lower, wide, GAP);
             }
-            let corner = self.corner.get();
-            // the tabs head the clear part, which rounds only its foot then
+            // the clear part rounds as a panel does, and with the tabs as its
+            // head only its foot
+            let corner = CARD_RADIUS;
             let mut top = corner;
             if pieces.tabs.should_layout() {
                 let high = natural(&pieces.tabs, gtk::Orientation::Vertical, wide);
@@ -235,8 +229,7 @@ mod imp {
                 return 0;
             };
             let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
-            let gap = self.gap.get();
-            let ends = beside(&bars.top, gap) + beside(&bars.bottom, gap);
+            let ends = beside(&bars.top) + beside(&bars.bottom);
             let shown_bars = shown(&bars.top).chain(shown(&bars.bottom));
             let sides = columns(&docks.left)
                 .chain(columns(&docks.right))
@@ -248,15 +241,15 @@ mod imp {
             let tabs = pieces.tabs.should_layout().then_some(&pieces.tabs);
             let least = |piece: &gtk::Widget| least(piece, orientation, -1);
             if orientation == gtk::Orientation::Horizontal {
-                let sides: i32 = sides.map(|side| least(side) + gap).sum();
+                let sides: i32 = sides.map(|side| least(side) + GAP).sum();
                 let between = gapped.chain(tabs).map(least).max().unwrap_or(0);
                 let bars = shown_bars.map(least).max().unwrap_or(0);
-                (2 * gap + sides + between).max(bars)
+                (2 * GAP + sides + between).max(bars)
             } else {
                 let bars: i32 = shown_bars.map(|bar| natural(bar, orientation, -1)).sum();
                 let sides = sides.map(least).max().unwrap_or(0);
                 let between =
-                    gapped.map(|piece| least(piece) + gap).sum::<i32>() + tabs.map_or(0, least);
+                    gapped.map(|piece| least(piece) + GAP).sum::<i32>() + tabs.map_or(0, least);
                 self.header.get() + bars + ends + sides.max(between)
             }
         }
@@ -280,8 +273,8 @@ mod imp {
 
     /// The space the stage leaves between the panels and `bars`: none, as
     /// a bar's own padding makes the gap, or the gap at a bare edge.
-    fn beside(bars: &[gtk::Widget], gap: i32) -> i32 {
-        if shown(bars).next().is_some() { 0 } else { gap }
+    fn beside(bars: &[gtk::Widget]) -> i32 {
+        if shown(bars).next().is_some() { 0 } else { GAP }
     }
 
     fn columns(columns: &[Column]) -> impl DoubleEndedIterator<Item = &Column> {
@@ -406,20 +399,6 @@ impl Stage {
     /// What the chrome covers now.
     pub(crate) fn covers(&self) -> Covers {
         self.layout.imp().covers.get()
-    }
-
-    /// Stands the pieces `gap` apart.
-    pub(crate) fn set_gap(&self, gap: i32) {
-        if self.layout.imp().gap.replace(gap) != gap {
-            self.layout.layout_changed();
-        }
-    }
-
-    /// Rounds the clear part's corners by `corner`.
-    pub(crate) fn set_corner(&self, corner: i32) {
-        if self.layout.imp().corner.replace(corner) != corner {
-            self.layout.layout_changed();
-        }
     }
 
     /// Blurs the image under the chrome by `blur`, as

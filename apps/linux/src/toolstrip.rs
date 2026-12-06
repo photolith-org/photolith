@@ -18,16 +18,8 @@ use crate::bridge;
 use crate::colors;
 use crate::context;
 use crate::icon;
+use crate::metrics::{GAP, PADDING};
 use crate::style::class;
-
-/// How far apart the strip stands things, in pixels.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Spacing {
-    /// Between its buttons.
-    pub(crate) buttons: i32,
-    /// Between an icon and its name in the lists of a slot's tools.
-    pub(crate) names: i32,
-}
 
 pub(crate) struct ToolStrip {
     slots: gtk::Grid,
@@ -37,7 +29,6 @@ pub(crate) struct ToolStrip {
     lanes: Cell<Lanes>,
     /// The way its column runs.
     runs: Cell<gtk::Orientation>,
-    spacing: Cell<Spacing>,
 }
 
 impl ToolStrip {
@@ -53,7 +44,6 @@ impl ToolStrip {
             state: RefCell::default(),
             lanes: Cell::new(Lanes::One),
             runs: Cell::new(gtk::Orientation::Vertical),
-            spacing: Cell::default(),
         }
     }
 
@@ -67,10 +57,9 @@ impl ToolStrip {
         &self.foot
     }
 
-    /// Shows the tools as `state` has them, spaced by `spacing`.
-    pub(crate) fn show(&self, state: &ToolsState, spacing: Spacing) {
+    /// Shows the tools as `state` has them.
+    pub(crate) fn show(&self, state: &ToolsState) {
         self.state.replace(state.clone());
-        self.spacing.set(spacing);
         self.rebuild();
     }
 
@@ -86,7 +75,9 @@ impl ToolStrip {
             Lanes::One => 1,
             Lanes::Two => 2,
         };
-        let (runs, spacing) = (self.runs.get(), self.spacing.get());
+        let runs = self.runs.get();
+        // the buttons of a strip stand a padding apart, as a row's do
+        let between = PADDING.unsigned_abs();
         for grid in [&self.slots, &self.foot] {
             while let Some(child) = grid.first_child() {
                 grid.remove(&child);
@@ -95,7 +86,6 @@ impl ToolStrip {
             // takes what it needs
             grid.set_column_homogeneous(runs == gtk::Orientation::Vertical);
             grid.set_row_homogeneous(runs == gtk::Orientation::Horizontal);
-            let between = u32::try_from(spacing.buttons).unwrap_or_default();
             grid.set_row_spacing(between);
             grid.set_column_spacing(between);
         }
@@ -106,7 +96,7 @@ impl ToolStrip {
         let state = self.state.borrow();
         // lane by lane, along the way the column runs
         for (index, slot) in (0..).zip(&state.slots) {
-            let button = slot_button(slot, &state, spacing.names);
+            let button = slot_button(slot, &state);
             put(&self.slots, &button, index % lanes, index / lanes, 1);
         }
         let colors = colors::colors(&state.foot);
@@ -122,7 +112,7 @@ impl ToolStrip {
 /// A slot's button: its front tool, pressed while that tool is in use; a
 /// mark in its corner when the slot holds more. Square, as libadwaita's
 /// icon buttons are, whatever it holds.
-fn slot_button(slot: &SlotEntry, state: &ToolsState, names: i32) -> gtk::Widget {
+fn slot_button(slot: &SlotEntry, state: &ToolsState) -> gtk::Widget {
     let Some(front) = slot.tools.iter().find(|tool| tool.tool == slot.front) else {
         return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
     };
@@ -156,7 +146,7 @@ fn slot_button(slot: &SlotEntry, state: &ToolsState, names: i32) -> gtk::Widget 
         bridge::send(Command::ToolSelect { tool });
     });
     if slot.tools.len() > 1 {
-        let list = tool_list(slot, names);
+        let list = tool_list(slot);
         context::opens(&list, &button, &button);
         let hold = gtk::GestureLongPress::new();
         hold.connect_pressed(move |_, _, _| list.popup());
@@ -181,7 +171,7 @@ fn control_button(entry: &ControlEntry) -> gtk::Widget {
 
 /// A popover listing a slot's tools with their keys; a gated one is shown
 /// but cannot be chosen.
-fn tool_list(slot: &SlotEntry, names: i32) -> gtk::Popover {
+fn tool_list(slot: &SlotEntry) -> gtk::Popover {
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let popover = gtk::Popover::builder()
         .child(&rows)
@@ -189,13 +179,13 @@ fn tool_list(slot: &SlotEntry, names: i32) -> gtk::Popover {
         .css_classes(["menu"])
         .build();
     for entry in &slot.tools {
-        rows.append(&tool_row(entry, &popover, names));
+        rows.append(&tool_row(entry, &popover));
     }
     popover
 }
 
-fn tool_row(entry: &ToolEntry, popover: &gtk::Popover, names: i32) -> gtk::Button {
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, names);
+fn tool_row(entry: &ToolEntry, popover: &gtk::Popover) -> gtk::Button {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
     line.append(&gtk::Image::from_icon_name(&icon(entry)));
     let name = gtk::Label::builder()
         .label(entry.name.as_str())

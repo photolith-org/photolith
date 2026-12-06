@@ -7,7 +7,7 @@
 //! or off a switch row. A change is sent as a command; the window shows
 //! what the core publishes back.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -19,16 +19,8 @@ use photolith::{
 use crate::bridge;
 use crate::colors;
 use crate::icon;
+use crate::metrics::{PADDING, PREFERENCES};
 use crate::style::class;
-
-/// The window's sizes from the layout tokens, in pixels.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Sizes {
-    pub(crate) width: i32,
-    pub(crate) height: i32,
-    /// Between the colors a preference offers.
-    pub(crate) spacing: i32,
-}
 
 /// A preference's row and what it is set with.
 enum Row {
@@ -62,7 +54,6 @@ struct Shown {
 pub(crate) struct Preferences {
     /// The preferences as last published; a row sends only what differs.
     state: Rc<RefCell<PreferencesState>>,
-    sizes: Cell<Sizes>,
     shown: Rc<RefCell<Option<Shown>>>,
 }
 
@@ -73,7 +64,7 @@ impl Preferences {
             shown.dialog.present(Some(parent));
             return;
         }
-        let mut shown = Shown::new(self.sizes.get());
+        let mut shown = Shown::new();
         self.fill(&mut shown);
         let closed = Rc::downgrade(&self.shown);
         shown.dialog.connect_closed(move |_| {
@@ -87,8 +78,7 @@ impl Preferences {
 
     /// Brings the window, if shown, up to `state`: the values and colors in
     /// place, so focus stays, or every row anew when the words changed.
-    pub(crate) fn show(&self, state: &PreferencesState, sizes: Sizes) {
-        self.sizes.set(sizes);
+    pub(crate) fn show(&self, state: &PreferencesState) {
         let words_changed = words(&self.state.borrow()) != words(state);
         self.state.replace(state.clone());
         let mut shown = self.shown.borrow_mut();
@@ -171,10 +161,10 @@ impl Preferences {
     /// as many lines as they need.
     fn color_row(&self, entry: &PreferenceEntry, colors: &[ColorEntry]) -> Row {
         let label = entry.label.as_str();
-        let spacing = self.sizes.get().spacing;
+        // a padding apart, as the buttons of a strip
         let offered = adw::WrapBox::builder()
-            .child_spacing(spacing)
-            .line_spacing(spacing)
+            .child_spacing(PADDING)
+            .line_spacing(PADDING)
             .accessible_role(gtk::AccessibleRole::RadioGroup)
             .build();
         // the bindings give the wrap box no accessible methods of its own
@@ -224,7 +214,7 @@ impl Preferences {
 impl Shown {
     /// An empty window: the sidebar of categories beside the settings of
     /// the one shown, which name their header.
-    fn new(sizes: Sizes) -> Self {
+    fn new() -> Self {
         let pages = adw::ViewStack::new();
         let sidebar = pane(&adw::ViewSwitcherSidebar::builder().stack(&pages).build());
         let settings = pane(&pages);
@@ -241,9 +231,10 @@ impl Shown {
             .sidebar(&sidebar)
             .content(&settings)
             .build();
+        let (width, height) = PREFERENCES;
         let dialog = adw::Dialog::builder()
-            .content_width(sizes.width)
-            .content_height(sizes.height)
+            .content_width(width)
+            .content_height(height)
             .child(&split)
             .build();
         Self {

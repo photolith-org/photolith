@@ -78,8 +78,9 @@ pub(crate) enum Transparency {
     On,
 }
 
-/// The color roles every palette sets.
-const SURFACES: [&str; 16] = [
+/// The color roles every palette sets: surfaces and their text. Lines and
+/// shadows are each toolkit's own.
+const SURFACES: [&str; 10] = [
     "surround",
     "window",
     "header",
@@ -90,12 +91,6 @@ const SURFACES: [&str; 16] = [
     "popover",
     "thumbnail",
     "text",
-    "border",
-    "shade",
-    "header-shade",
-    "header-darker-shade",
-    "card-shade",
-    "scrollbar-outline",
 ];
 
 /// The share of its text's opacity a palette keeps for dimmed text.
@@ -125,25 +120,6 @@ const CANVAS_COLORS: [&str; 12] = [
     "handle-stroke",
     "selection-light",
     "selection-dark",
-];
-
-/// The layout's lengths.
-const LAYOUT: [&str; 15] = [
-    "panels-width",
-    "group-height",
-    "gap",
-    "padding",
-    "row",
-    "content-radius",
-    "control-radius",
-    "corner-icon",
-    "tab-least",
-    "preferences-width",
-    "preferences-height",
-    "drop-zone",
-    "drop-line",
-    "focus-ring",
-    "border",
 ];
 
 /// Dark or light, for the toolkit's own controls.
@@ -193,7 +169,7 @@ pub struct AppearanceState {
     pub theme: String,
     /// The toolkit's mode; none under `system`, which follows the platform.
     pub mode: Option<Mode>,
-    /// `canvas.*`, `layout.*` and `tag.*` always; `surface.*` and
+    /// `canvas.*` and `tag.*` always; `surface.*` and
     /// `status.*` unless the theme is `system`; `accent.*` unless the
     /// accent is `system`; `transparency.*` when transparency effects are
     /// on.
@@ -228,7 +204,7 @@ impl Moded {
 /// The token file, checked against the schema.
 #[derive(Clone, Debug)]
 pub(crate) struct Tokens {
-    /// What applies under every theme: the canvas's and the layout's.
+    /// What applies under every theme: the canvas's.
     always: Vec<TokenEntry>,
     palettes: Vec<Palette>,
     accents: Vec<Moded>,
@@ -414,11 +390,6 @@ fn read(file: &str) -> Result<Tokens, String> {
     }
     always.push(canvas.length("checker-square", "canvas.checker-square".to_owned())?);
     canvas.finish()?;
-    let mut layout = group("layout")?;
-    for key in LAYOUT {
-        always.push(layout.length(key, format!("layout.{key}"))?);
-    }
-    layout.finish()?;
     let mut effects = group("transparency")?;
     let transparency = vec![
         effects.percent("base", "transparency.base".to_owned())?,
@@ -994,7 +965,7 @@ mod tests {
             )
         );
         // the app's own drawing, under every theme
-        for key in ["layout.panels-width", "canvas.guide", "tag.red"] {
+        for key in ["canvas.checker-square", "canvas.guide", "tag.red"] {
             assert!(value(&system, key).is_some(), "{key}");
         }
     }

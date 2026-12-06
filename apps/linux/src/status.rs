@@ -16,6 +16,7 @@ use gtk::gio;
 use photolith::{Command, DocumentId, JobId, StatusState, WorkEntry, ZoomChange, ZoomEntry};
 
 use crate::bridge;
+use crate::metrics::GAP;
 use crate::style::class;
 
 pub(crate) struct StatusBar {
@@ -72,7 +73,9 @@ impl StatusBar {
         let size = gtk::Label::builder()
             .css_classes(["numeric", "dimmed"])
             .build();
+        // a job's parts as far apart as the bar's own
         let work = gtk::Box::builder()
+            .spacing(GAP)
             .halign(gtk::Align::End)
             .hexpand(true)
             .build();
@@ -143,12 +146,6 @@ impl StatusBar {
 
     pub(crate) fn widget(&self) -> &gtk::Box {
         &self.bar
-    }
-
-    /// Spaces the parts of a job's row `gap` pixels apart, as the
-    /// stylesheet spaces the bar's own.
-    pub(crate) fn set_spacing(&self, gap: i32) {
-        self.work.set_spacing(gap);
     }
 
     pub(crate) fn show(&self, state: &StatusState) {

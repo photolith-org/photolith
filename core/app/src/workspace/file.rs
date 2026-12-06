@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use super::{COLUMN_SIZES, Column, ColumnId, Edge, GROUP_SIZES, Group, Holding, Lanes, Workspace};
-use crate::layout::{self, Fold, Panel};
+use super::{Column, ColumnId, Edge, Group, Holding, Lanes, Workspace};
+use crate::layout::{self, DOCK, Fold, Panel, SizeRange};
 
 /// The key of the columns in the workspace file.
 const COLUMNS: &str = "columns";
@@ -20,7 +20,7 @@ const COLUMNS: &str = "columns";
 /// columns' sizes across and the groups' along their columns. Ids last only
 /// while the app runs, so each size stands under the first panel of its
 /// part.
-const DOCK: &str = "dock";
+const SIZES: &str = "dock";
 const COLUMN_SIZE: &str = "columns";
 const GROUP_SIZE: &str = "groups";
 
@@ -168,11 +168,10 @@ fn stored(workspace: &Workspace) -> Vec<StoredColumn> {
 /// Gives the parts of `workspace` the sizes `table` holds for them, kept
 /// within the dock's limits. A size that is not a number is left out.
 pub(crate) fn read_sizes(workspace: &mut Workspace, table: &Table) {
-    let size = |part: &str, panel: Option<&Panel>, [least, most]: [u32; 2]| {
-        let sizes = table.get(DOCK)?.get(part)?;
+    let size = |part: &str, panel: Option<&Panel>, range: SizeRange| {
+        let sizes = table.get(SIZES)?.get(part)?;
         let size = sizes.get(layout::panel_id(*panel?))?.as_integer()?;
-        let size = u32::try_from(size.max(0)).unwrap_or(u32::MAX);
-        Some(size.clamp(least, most))
+        Some(range.clamp(u32::try_from(size.max(0)).unwrap_or(u32::MAX)))
     };
     for column in workspace.edges.iter_mut().flatten() {
         if let Holding::Panels {
@@ -181,9 +180,9 @@ pub(crate) fn read_sizes(workspace: &mut Workspace, table: &Table) {
             ..
         } = &mut column.holds
         {
-            *across = size(COLUMN_SIZE, first_panel(groups), COLUMN_SIZES);
+            *across = size(COLUMN_SIZE, first_panel(groups), DOCK.column);
             for group in groups {
-                group.size = size(GROUP_SIZE, group.panels.first(), GROUP_SIZES);
+                group.size = size(GROUP_SIZE, group.panels.first(), DOCK.group);
             }
         }
     }
@@ -209,14 +208,14 @@ pub(crate) fn write_sizes(workspace: &Workspace, table: &mut Table) {
             );
         }
     }
-    let mut dock = match table.remove(DOCK) {
+    let mut dock = match table.remove(SIZES) {
         Some(Value::Table(dock)) => dock,
         _ => Table::new(),
     };
     put(&mut dock, COLUMN_SIZE, columns);
     put(&mut dock, GROUP_SIZE, groups);
     if !dock.is_empty() {
-        table.insert(DOCK.to_owned(), Value::Table(dock));
+        table.insert(SIZES.to_owned(), Value::Table(dock));
     }
 }
 
@@ -245,9 +244,10 @@ mod tests {
     use toml::{Table, Value};
 
     use super::{check, read, read_sizes, stored, write, write_sizes};
+    use crate::layout::DOCK;
     use crate::layout::{self, Fold, Panel};
     use crate::settings::{WORKSPACE_FILE, render};
-    use crate::workspace::{COLUMN_SIZES, DockItem, DockPlace, Edge, Holding, Lanes, Workspace};
+    use crate::workspace::{DockItem, DockPlace, Edge, Holding, Lanes, Workspace};
 
     /// The tools in two lanes, History in a column of its own at the start,
     /// the layers group collapsed behind Paths.
@@ -430,10 +430,10 @@ panels = ["layers", "channels", "paths"]
                 Holding::Tools { .. } => None,
             })
             .collect();
-        assert_eq!(across, [None, Some(COLUMN_SIZES[0])]);
+        assert_eq!(across, [None, Some(DOCK.column.least)]);
         let (layers, _) = workspace.locate(Panel::Layers).unwrap();
         let layers = workspace.group_ref(layers).unwrap();
-        assert_eq!(layers.size, Some(super::GROUP_SIZES[1]));
+        assert_eq!(layers.size, Some(DOCK.group.most));
         // a part given no size keeps the design's
         assert!(matches!(
             workspace.columns(Edge::End)[0].holds,

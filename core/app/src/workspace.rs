@@ -11,7 +11,7 @@ pub(crate) mod file;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{Fold, Panel};
+use crate::layout::{DOCK, Fold, Panel};
 use crate::topics::Rejection;
 
 /// Names a group of tabs while the app runs.
@@ -107,19 +107,6 @@ pub enum DockPlace {
         index: usize,
     },
 }
-
-/// The sizes a panel column can be given across, in device-independent
-/// pixels: its width, or its height when it lies across. Chosen: room for a
-/// group's tabs at the least, a third of a common screen at the most.
-pub(crate) const COLUMN_SIZES: [u32; 2] = [220, 720];
-
-/// The sizes a group of panels can be given along its column, in
-/// device-independent pixels. Chosen: its tabs and a few rows at the least.
-pub(crate) const GROUP_SIZES: [u32; 2] = [96, 2000];
-
-/// How much a step without a drag changes a size, in device-independent
-/// pixels. Chosen: a visible change, yet fine enough to choose by.
-pub(crate) const SIZE_STEP: u32 = 16;
 
 /// How the panels stand at first, and after a reset: the reference's
 /// default without its online panels, beside the documents at their end
@@ -278,14 +265,14 @@ impl Workspace {
         }
     }
 
-    /// Gives a panel column `size` across, kept within [`COLUMN_SIZES`].
+    /// Gives a panel column `size` across, kept within the dock's sizes.
     pub(crate) fn resize_column(&mut self, column: ColumnId, size: u32) -> Result<(), Rejection> {
         match self.column_mut(column) {
             Some(Column {
                 holds: Holding::Panels { size: given, .. },
                 ..
             }) => {
-                *given = Some(size.clamp(COLUMN_SIZES[0], COLUMN_SIZES[1]));
+                *given = Some(DOCK.column.clamp(size));
                 Ok(())
             }
             Some(_) => Err(Rejection::NotPanelColumn { column }),
@@ -293,12 +280,11 @@ impl Workspace {
         }
     }
 
-    /// Gives a group `size` along its column, kept within
-    /// [`GROUP_SIZES`].
+    /// Gives a group `size` along its column, kept within the dock's sizes.
     pub(crate) fn resize_group(&mut self, group: GroupId, size: u32) -> Result<(), Rejection> {
         self.group_mut(group)
             .ok_or(Rejection::UnknownGroup { group })?
-            .size = Some(size.clamp(GROUP_SIZES[0], GROUP_SIZES[1]));
+            .size = Some(DOCK.group.clamp(size));
         Ok(())
     }
 
@@ -691,9 +677,9 @@ impl Column {
 #[cfg(test)]
 mod tests {
     use super::{
-        COLUMN_SIZES, ColumnId, DockItem, DockPlace, Edge, Fold, GROUP_SIZES, GroupId, Holding,
-        Lanes, Panel, Workspace,
+        ColumnId, DockItem, DockPlace, Edge, Fold, GroupId, Holding, Lanes, Panel, Workspace,
     };
+    use crate::layout::DOCK;
     use crate::topics::Rejection;
 
     /// What each column at `edge` holds: the panels of each group, or
@@ -1132,11 +1118,11 @@ mod tests {
         workspace.resize_group(layers, u32::MAX).unwrap();
         assert!(matches!(
             workspace.column_ref(open).unwrap().holds,
-            Holding::Panels { size: Some(size), .. } if size == COLUMN_SIZES[0]
+            Holding::Panels { size: Some(size), .. } if size == DOCK.column.least
         ));
         assert_eq!(
             workspace.group_ref(layers).unwrap().size,
-            Some(GROUP_SIZES[1])
+            Some(DOCK.group.most)
         );
         let tools = column_at(&workspace, Edge::Start, 0);
         assert_eq!(
