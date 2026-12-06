@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Measures how evenly the window shows its frames while the view pans, on
-//! the display it is on: first with nothing else going on, then while
-//! another image opens. How long a pan takes from the pointer to the
-//! display is not part of it.
+//! Pan frame-pacing benchmark (idle pan, then pan while opening another image).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -19,29 +16,19 @@ use photolith::{Command, DocumentId};
 use super::{LOOK, PATIENCE, QUIET};
 use crate::bridge;
 
-/// How long the view pans with nothing else going on. Chosen: hundreds of
-/// frames on any display.
+/// Idle pan time. Chosen: hundreds of frames on any display.
 const LENGTH: Duration = Duration::from_secs(10);
-
-/// Between two pans, as from a fast pointer. They keep their own time, as a
-/// pointer does: one sent while a frame is made could only be in the next.
-/// At most 250 frames a second show something new, so a display with more
-/// refreshes has some that none could fill.
+/// A fast pointer's pace, 250 Hz; displays above it have refreshes no pan fills.
 const PACE: Duration = Duration::from_millis(4);
-
-/// How far one pan goes, in device pixels: about 4000 a second. Chosen.
+/// Device pixels per pan step (~4000 px/s). Chosen.
 const STEP: f64 = 16.0;
-
-/// After how many pans they turn round. They go as far to either side of
-/// the middle, and stay over a large image, where they need new tiles.
+/// Steps before reversing direction so panning stays over the image.
 const TURN: usize = 240;
-
-/// How long the display may take to say when it showed the last frames.
+/// Grace period for the compositor to report final presentation timings.
 const REPORT: Duration = Duration::from_millis(500);
 
-/// Opens `image`, measures, and quits; `other` is opened meanwhile.
 pub(super) fn run(app: &adw::Application, image: &str, other: &str) -> glib::ExitCode {
-    // a separate instance, so a running Photolith is left alone
+    // Separate instance so a running Photolith is untouched.
     app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
     let failed = Rc::new(Cell::new(false));
     let files = [image, other].map(|file| gio::File::for_path(Path::new(file)));
@@ -113,7 +100,6 @@ fn active() -> Option<DocumentId> {
     bridge::read(|board| board.documents().state.active).flatten()
 }
 
-/// Waits for `what`, until `done` holds.
 async fn until(what: &str, done: impl Fn() -> bool) -> Result<(), String> {
     let started = Instant::now();
     while !done() {
@@ -125,7 +111,6 @@ async fn until(what: &str, done: impl Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Waits until the core has had nothing left to do for a while.
 async fn settle() -> Result<(), String> {
     let started = Instant::now();
     let mut quiet_since = Instant::now();
@@ -141,8 +126,6 @@ async fn settle() -> Result<(), String> {
     Ok(())
 }
 
-/// Pans `document` while `going` holds, for as long as anything may take at
-/// most, and gives the frames `window` showed meanwhile.
 async fn pan(window: &gtk::Window, document: DocumentId, going: impl Fn() -> bool) -> Frames {
     let frames = Rc::new(RefCell::new(Frames::default()));
     let recorded = Rc::clone(&frames);
@@ -172,7 +155,6 @@ async fn pan(window: &gtk::Window, document: DocumentId, going: impl Fn() -> boo
     frames
 }
 
-/// Where the view of `document` stands across its canvas.
 fn position(document: DocumentId) -> Option<f64> {
     bridge::read(|board| {
         let views = board.view().state;
@@ -181,22 +163,17 @@ fn position(document: DocumentId) -> Option<f64> {
     })?
 }
 
-/// The frames of a window while it was watched.
+/// Presentation timestamps (`shown`) and `refresh` interval are in microseconds.
 #[derive(Default)]
 struct Frames {
-    /// Frames the display has not said it showed.
     waiting: VecDeque<i64>,
-    /// When each was shown, in microseconds; in order once all are there.
     shown: Vec<i64>,
-    /// Between two refreshes of the display, in microseconds.
     refresh: i64,
-    /// Frames begun with the view elsewhere than at the one before.
     moved: usize,
     last: Option<f64>,
 }
 
 impl Frames {
-    /// Takes note of the frame `clock` is at, with the view at `position`.
     fn record(&mut self, clock: &gdk::FrameClock, position: Option<f64>) {
         self.waiting.push_back(clock.frame_counter());
         let moved = self.last.is_some() && self.last != position;
@@ -205,16 +182,14 @@ impl Frames {
         self.collect(clock);
     }
 
-    /// Takes what is known by now of the frames waited for. One that is
-    /// never shown holds up none of those after it, so they may come out of
-    /// order; GTK forgets it in the end.
+    /// Drain completed frames; dropped frames never block later ones, so timestamps may arrive out of order.
     fn collect(&mut self, clock: &gdk::FrameClock) {
         let (shown, refresh) = (&mut self.shown, &mut self.refresh);
         self.waiting.retain(|frame| {
             let Some(timings) = clock.timings(*frame) else {
                 return false;
             };
-            // 0 where the display does not say
+            // 0 means the compositor did not report a presentation time.
             if timings.is_complete() && timings.presentation_time() > 0 {
                 shown.push(timings.presentation_time());
                 *refresh = timings.refresh_interval();
@@ -223,7 +198,6 @@ impl Frames {
         });
     }
 
-    /// The numbers for a row of a Markdown table.
     fn row(&self) -> Result<String, String> {
         let gaps = Gaps::of(&self.shown, self.refresh)
             .ok_or("the display did not say when it showed the frames")?;
@@ -237,30 +211,22 @@ impl Frames {
     }
 }
 
-/// How far apart frames were shown.
+/// Frame spacing summary (`whole` and `longest` in microseconds).
 #[derive(Debug, PartialEq)]
 struct Gaps {
-    /// From the first frame to the last, in microseconds.
     whole: i64,
-    /// Refreshes of the display between the first and the last frame that
-    /// showed no new one.
     missed: i64,
-    /// The longest time between two frames, in microseconds.
     longest: i64,
 }
 
 impl Gaps {
-    /// For frames shown at the times in `shown`, in order, on a display
-    /// with `refresh` between its refreshes, all in microseconds; `None`
-    /// without two frames or a refresh.
     fn of(shown: &[i64], refresh: i64) -> Option<Self> {
         if refresh <= 0 || shown.len() < 2 {
             return None;
         }
         let gaps = shown.windows(2).map(|pair| pair[1] - pair[0]);
         let whole: i64 = gaps.clone().sum();
-        // counted over the whole time: rounded one by one, gaps that are no
-        // whole number of refreshes would lose some
+        // Count refreshes across the full span to avoid per-gap rounding drift.
         let refreshes = (whole + refresh / 2) / refresh;
         let frames = i64::try_from(shown.len() - 1).ok()?;
         Some(Self {
@@ -288,15 +254,15 @@ mod tests {
         let gaps = |shown: &[i64]| Gaps::of(shown, 10_000).unwrap();
         let even = gaps(&[0, 10_000, 20_000]);
         assert_eq!((even.missed, even.longest), (0, 10_000));
-        // a little early or late is still the next refresh
+        // Minor jitter within one refresh interval does not count as missed.
         let uneven = gaps(&[0, 10_900, 19_200, 30_000]);
         assert_eq!((uneven.missed, uneven.longest), (0, 10_900));
         let late = gaps(&[0, 20_100, 30_000, 69_800]);
         assert_eq!((late.missed, late.longest), (1 + 3, 39_800));
-        // 2.4 refreshes apart, as where frames and refreshes do not line up
+        // Non-integer cadence (2.4 refreshes per frame).
         let between: Vec<i64> = (0..=10).map(|frame| frame * 24_000).collect();
         assert_eq!(gaps(&between).missed, 24 - 10);
-        // two frames shown at once miss nothing
+        // Simultaneous timestamps miss nothing.
         assert_eq!(gaps(&[0, 0, 10_000]).missed, 0);
     }
 

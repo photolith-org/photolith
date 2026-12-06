@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Preferences as the user meets them: changed by a command, published,
-//! written to the store, and never lost.
+//! Preference command, publishing, and persistence tests.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::sync::Arc;
 
@@ -52,7 +48,6 @@ fn value(app: &App, key: &str) -> PreferenceValue {
     entry.unwrap().value.clone()
 }
 
-/// How the accent `id` is offered.
 fn accent(app: &App, id: &str) -> ColorLook {
     let state = app.board().preferences().state;
     let entry = state

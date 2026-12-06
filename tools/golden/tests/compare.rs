@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The comparison, run against a directory that stands in for a crate.
+//! Golden-image comparison integration tests.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,7 +16,6 @@ use photolith_golden::{Picture, compare};
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
-/// An empty directory of this test's own.
 fn crate_directory(test: &str) -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     if directory.exists() {
@@ -97,8 +96,6 @@ fn a_picture_of_another_size_fails() {
 fn a_placed_block_is_cut_at_the_edges_of_the_picture() {
     let block = [BLUE; 6].concat();
     let mut cut = Picture::filled(3, 3, RED);
-    // Three columns by two rows, hanging over the left and the top edges,
-    // then over the right and the bottom.
     cut.place(-2, -1, 3, &block);
     cut.place(2, 2, 3, &block);
     cut.place(40, 0, 3, &block);

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The first-light flow, headless and through the serialized form: open an
-//! image, fit it, zoom in at a point, pan.
+//! End-to-end serialized scenario: open, fit, zoom at point, and pan.
 
 use photolith::Topic;
 use photolith_golden::assert_golden;

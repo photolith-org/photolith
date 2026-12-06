@@ -1,35 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Integer points and rectangles, each tagged with the coordinate space it
-//! belongs to so that values from different spaces cannot be mixed.
+//! Coordinate-space-tagged integer points and rectangles.
 
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-/// A coordinate space. Implemented by marker types that are never constructed.
+/// Marker trait for coordinate spaces.
 pub trait Space: Copy + Eq + Hash + Debug + 'static {}
 
-/// Document coordinates, in whole pixels of the canvas: the origin is the
-/// canvas's top-left corner, x grows to the right and y grows downward.
+/// Document canvas space in whole pixels: origin at top-left, +x right, +y down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Canvas {}
 
 impl Space for Canvas {}
 
-/// The position of one pixel in the space `S`.
+/// Integer pixel position in space `S`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Point<S: Space> {
-    /// Horizontal position, growing to the right.
+    /// Horizontal coordinate (+x right).
     pub x: i32,
-    /// Vertical position, growing downward.
+    /// Vertical coordinate (+y down).
     pub y: i32,
     space: PhantomData<S>,
 }
 
 impl<S: Space> Point<S> {
-    /// The pixel at `x`, `y`.
+    /// Creates a point at `(x, y)`.
     #[must_use]
     pub const fn new(x: i32, y: i32) -> Self {
         Self {
@@ -40,9 +38,7 @@ impl<S: Space> Point<S> {
     }
 }
 
-/// A rectangle of whole pixels in the space `S`. The left and top edges are
-/// inside, the right and bottom edges are outside, so `width` is
-/// `right - left`. A rectangle may be empty.
+/// Half-open integer rectangle `[left, right) x [top, bottom)` in space `S`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rect<S: Space> {
     left: i32,
@@ -53,8 +49,7 @@ pub struct Rect<S: Space> {
 }
 
 impl<S: Space> Rect<S> {
-    /// The rectangle between the given edges. An edge pair given in the wrong
-    /// order yields an empty rectangle at `left`, `top`.
+    /// Creates a rectangle from edges. Inverted edges clamp to an empty rect at `(left, top)`.
     #[must_use]
     pub fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Self {
         Self {
@@ -66,8 +61,7 @@ impl<S: Space> Rect<S> {
         }
     }
 
-    /// The rectangle of `width` by `height` pixels whose top-left pixel is
-    /// `origin`, or `None` when its far edges lie beyond the coordinate range.
+    /// Creates a `width` x `height` rectangle at `origin`, or `None` on `i32` overflow.
     #[must_use]
     pub fn from_size(origin: Point<S>, width: u32, height: u32) -> Option<Self> {
         let right = origin.x.checked_add_unsigned(width)?;
@@ -75,9 +69,7 @@ impl<S: Space> Rect<S> {
         Some(Self::from_edges(origin.x, origin.y, right, bottom))
     }
 
-    /// The same rectangle declared to lie in the space `T`. An explicit
-    /// conversion for the places where two spaces coincide; it changes no
-    /// coordinate.
+    /// Re-tags the rectangle into space `T` without changing coordinates.
     #[must_use]
     pub const fn retag<T: Space>(self) -> Rect<T> {
         Rect {
@@ -89,68 +81,67 @@ impl<S: Space> Rect<S> {
         }
     }
 
-    /// The first column inside the rectangle.
+    /// Inclusive left edge.
     #[must_use]
     pub const fn left(&self) -> i32 {
         self.left
     }
 
-    /// The first row inside the rectangle.
+    /// Inclusive top edge.
     #[must_use]
     pub const fn top(&self) -> i32 {
         self.top
     }
 
-    /// The first column past the rectangle.
+    /// Exclusive right edge.
     #[must_use]
     pub const fn right(&self) -> i32 {
         self.right
     }
 
-    /// The first row past the rectangle.
+    /// Exclusive bottom edge.
     #[must_use]
     pub const fn bottom(&self) -> i32 {
         self.bottom
     }
 
-    /// The top-left pixel.
+    /// Top-left corner.
     #[must_use]
     pub const fn origin(&self) -> Point<S> {
         Point::new(self.left, self.top)
     }
 
-    /// The number of columns.
+    /// Width in pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.right.abs_diff(self.left)
     }
 
-    /// The number of rows.
+    /// Height in pixels.
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.bottom.abs_diff(self.top)
     }
 
-    /// The number of pixels. A count of pixels can exceed the address space
-    /// of a 32-bit target, so it is never a `usize`.
+    /// Area in pixels as `u64` (can exceed 32-bit `usize`).
     #[must_use]
     pub fn area(&self) -> u64 {
         u64::from(self.width()) * u64::from(self.height())
     }
 
-    /// Whether the rectangle holds no pixel.
+    /// Returns `true` if width or height is zero.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.left == self.right || self.top == self.bottom
     }
 
-    /// Whether `point` lies inside.
+    /// Returns `true` if `point` is inside the rectangle.
     #[must_use]
     pub const fn contains(&self, point: Point<S>) -> bool {
         self.left <= point.x && point.x < self.right && self.top <= point.y && point.y < self.bottom
     }
 
-    /// The pixels that lie in both rectangles; empty when they do not overlap.
+    /// Overlapping area of `self` and `other`, or empty if disjoint.
     #[must_use]
     pub fn intersection(&self, other: &Self) -> Self {
         Self::from_edges(
@@ -161,8 +152,7 @@ impl<S: Space> Rect<S> {
         )
     }
 
-    /// The smallest rectangle that holds every pixel of both. An empty
-    /// rectangle contributes nothing, wherever it is.
+    /// Bounding rectangle of `self` and `other`, ignoring empty inputs.
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
         if self.is_empty() {

@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The preferences window, made from the core's table: the categories in a
-//! sidebar and the chosen one's settings beside it, in groups. Colors stand
-//! side by side, a check mark on the chosen one; a number is a spin row, on
-//! or off a switch row. A change is sent as a command; the window shows
-//! what the core publishes back.
+//! Preferences dialog generated from core `PreferencesState`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,43 +18,34 @@ use crate::icon;
 use crate::metrics::{PADDING, PREFERENCES};
 use crate::style::class;
 
-/// A preference's row and what it is set with.
 enum Row {
-    /// The colors offered, in order.
     Colors(adw::PreferencesRow, Vec<Choice>),
     Number(adw::SpinRow),
     Switch(adw::SwitchRow),
 }
 
-/// One color offered: a button, pressed while its color is the chosen one.
 struct Choice {
     button: gtk::ToggleButton,
-    /// The color or its icon, under the check mark.
     face: gtk::Overlay,
-    /// How it was last shown.
     look: RefCell<Option<ColorLook>>,
 }
 
-/// The window while it is shown.
 struct Shown {
     dialog: adw::Dialog,
     sidebar: adw::NavigationPage,
     pages: adw::ViewStack,
-    /// The page of each category, in order.
     categories: Vec<adw::PreferencesPage>,
-    /// The row of each preference, in order.
     rows: Vec<Row>,
 }
 
 #[derive(Default)]
 pub(crate) struct Preferences {
-    /// The preferences as last published; a row sends only what differs.
+    /// Cached state so widget sync does not echo unchanged values back as commands.
     state: Rc<RefCell<PreferencesState>>,
     shown: Rc<RefCell<Option<Shown>>>,
 }
 
 impl Preferences {
-    /// Shows the window over `parent`.
     pub(crate) fn present(&self, parent: &impl IsA<gtk::Widget>) {
         if let Some(shown) = self.shown.borrow().as_ref() {
             shown.dialog.present(Some(parent));
@@ -76,8 +63,6 @@ impl Preferences {
         self.shown.replace(Some(shown));
     }
 
-    /// Brings the window, if shown, up to `state`: the values and colors in
-    /// place, so focus stays, or every row anew when the words changed.
     pub(crate) fn show(&self, state: &PreferencesState) {
         let words_changed = words(&self.state.borrow()) != words(state);
         self.state.replace(state.clone());
@@ -94,8 +79,6 @@ impl Preferences {
         }
     }
 
-    /// Puts the preferences as last published into `shown`, the category
-    /// it showed still shown.
     fn fill(&self, shown: &mut Shown) {
         let state = self.state.borrow();
         shown.dialog.set_title(state.title.as_str());
@@ -129,7 +112,6 @@ impl Preferences {
         }
     }
 
-    /// The row for `entry`, sending what the user sets in it.
     fn row(&self, entry: &PreferenceEntry) -> Row {
         let (key, published) = (entry.key.clone(), Rc::clone(&self.state));
         let row = match &entry.range {
@@ -157,17 +139,14 @@ impl Preferences {
         row
     }
 
-    /// The row for `entry` with `colors` side by side under its name, on
-    /// as many lines as they need.
     fn color_row(&self, entry: &PreferenceEntry, colors: &[ColorEntry]) -> Row {
         let label = entry.label.as_str();
-        // a padding apart, as the buttons of a strip
         let offered = adw::WrapBox::builder()
             .child_spacing(PADDING)
             .line_spacing(PADDING)
             .accessible_role(gtk::AccessibleRole::RadioGroup)
             .build();
-        // the bindings give the wrap box no accessible methods of its own
+        // adw::WrapBox lacks direct AccessibleExt impl in bindings.
         offered
             .upcast_ref::<gtk::Widget>()
             .update_property(&[gtk::accessible::Property::Label(label)]);
@@ -200,7 +179,7 @@ impl Preferences {
             content.append(&description);
         }
         content.append(&offered);
-        // only the colors in it take focus
+        // Individual swatch buttons receive focus rather than the outer row.
         let row = adw::PreferencesRow::builder()
             .title(label)
             .activatable(false)
@@ -212,8 +191,6 @@ impl Preferences {
 }
 
 impl Shown {
-    /// An empty window: the sidebar of categories beside the settings of
-    /// the one shown, which name their header.
     fn new() -> Self {
         let pages = adw::ViewStack::new();
         let sidebar = pane(&adw::ViewSwitcherSidebar::builder().stack(&pages).build());
@@ -256,7 +233,6 @@ impl Row {
         }
     }
 
-    /// Brings the row to `entry`'s value and colors.
     fn show(&self, entry: &PreferenceEntry) {
         match (self, &entry.range, &entry.value) {
             (
@@ -321,7 +297,6 @@ impl Choice {
         }
     }
 
-    /// Shows the color as `look` has it.
     fn show(&self, look: &ColorLook) {
         if self.look.borrow().as_ref() == Some(look) {
             return;
@@ -339,15 +314,12 @@ impl Choice {
     }
 }
 
-/// One side of the window: `content` under a header bar, which shows the
-/// title the page is given.
 fn pane(content: &impl IsA<gtk::Widget>) -> adw::NavigationPage {
     let view = adw::ToolbarView::builder().content(content).build();
     view.add_top_bar(&adw::HeaderBar::new());
     adw::NavigationPage::builder().child(&view).build()
 }
 
-/// Names `row` as `entry` has it, its description under its name.
 fn name(row: &adw::ActionRow, entry: &PreferenceEntry) {
     row.set_title(entry.label.as_str());
     if let Some(description) = &entry.description {
@@ -355,7 +327,6 @@ fn name(row: &adw::ActionRow, entry: &PreferenceEntry) {
     }
 }
 
-/// A text of a row, on as many lines as it needs.
 fn line(text: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(text)
@@ -364,8 +335,6 @@ fn line(text: &str) -> gtk::Label {
         .build()
 }
 
-/// Sends `value` for `key` unless it is what the core last published, as
-/// when a row is brought up to date.
 fn set(published: &RefCell<PreferencesState>, key: &str, value: PreferenceValue) {
     let unchanged = published
         .borrow()
@@ -379,8 +348,7 @@ fn set(published: &RefCell<PreferencesState>, key: &str, value: PreferenceValue)
     }
 }
 
-/// `state` without its values and how its colors look, which change in
-/// place: what the rows are made from.
+/// Strips values and swatch appearances to detect structural or label changes requiring rebuild.
 fn words(state: &PreferencesState) -> PreferencesState {
     let mut words = state.clone();
     let entries = words
@@ -399,7 +367,6 @@ fn words(state: &PreferencesState) -> PreferencesState {
     words
 }
 
-/// A preference's whole number as a spin row holds it.
 #[expect(
     clippy::cast_precision_loss,
     reason = "preference ranges are small whole numbers"
@@ -408,7 +375,6 @@ fn real(number: i64) -> f64 {
     number as f64
 }
 
-/// A spin row's value as the whole number it shows.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a spin row holds a preference's small range"

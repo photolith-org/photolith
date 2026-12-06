@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The header bar: the menu bar at its start and the app's name in the
-//! middle, as a desktop app's title bar has them.
+//! Window header bar holding the menu bar and app title.
 
 use crate::menu::Menu;
 
@@ -23,7 +22,6 @@ impl Header {
         &self.widget
     }
 
-    /// Shows the app's name.
     pub(crate) fn set_title(&self, name: &str) {
         self.title.set_title(name);
     }

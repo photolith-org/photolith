@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The app's settings files: readable TOML with a version, migrated on
-//! reading, and keys this build does not know kept as they are.
+//! Versioned TOML settings persistence with schema migration and unknown-key preservation.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,17 +11,12 @@ use toml::{Table, Value};
 use crate::services::{Place, Store};
 use crate::workspace;
 
-/// One kind of settings file.
 pub(crate) struct FileKind {
-    /// The file's name in its place.
     pub(crate) name: &'static str,
     pub(crate) place: Place,
-    /// Each turns the table of one version into the next: the first turns
-    /// version 1 into 2, and so on. The current version is one more than
-    /// their number.
+    /// Ordered version steps: index `i` migrates version `i + 1` to `i + 2`;
+    /// current version is `migrations.len() + 1`.
     pub(crate) migrations: &'static [fn(&mut Table)],
-    /// Fails, saying why, for a table of the current version that cannot be
-    /// used, which makes the file a damaged one.
     pub(crate) check: fn(&Table) -> Result<(), String>,
 }
 
@@ -32,17 +26,15 @@ impl FileKind {
     }
 }
 
-/// The preferences: choices the user made.
 pub(crate) static PREFERENCES_FILE: FileKind = FileKind {
     name: "settings.toml",
     place: Place::Config,
     migrations: &[],
-    // a value that is not valid reads as its default
+    // Invalid preference values fall back to defaults instead of invalidating the file.
     check: |_| Ok(()),
 };
 
-/// Where the tools and panels stand. Anything new it can name, such as a
-/// panel, raises its version, so that an older build leaves it alone.
+/// Bump version whenever new identifiers (e.g. panels) are added so older builds leave it untouched.
 pub(crate) static WORKSPACE_FILE: FileKind = FileKind {
     name: "workspace.toml",
     place: Place::Config,
@@ -50,68 +42,53 @@ pub(crate) static WORKSPACE_FILE: FileKind = FileKind {
     check: workspace::file::check,
 };
 
-/// What describes this machine: the sizes of the dock's parts.
 pub(crate) static STATE_FILE: FileKind = FileKind {
     name: "state.toml",
     place: Place::State,
     migrations: &[],
-    // a size that is not valid is left out
+    // Invalid stored dimensions are ignored on load.
     check: |_| Ok(()),
 };
 
-/// The key that holds a file's version.
 const VERSION: &str = "version";
 
-/// What was found when a settings file was read.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Found {
-    /// No file yet.
     Nothing,
-    /// A file this build understands, migrated to the current version.
     Current,
-    /// A file written by a newer build. It is read as far as it can be and
-    /// never written, so that the newer build finds it as it left it.
+    /// Written by a newer build: read best-effort, never overwritten.
     Newer,
-    /// A file that could not be understood. It was kept under the name
-    /// given, and defaults are used.
-    Damaged { kept: String },
-    /// A file that could not be read at all. It is not written, so that
-    /// nothing is lost.
+    /// Corrupt file backed up to `kept`; defaults active and overwritable.
+    Damaged {
+        kept: String,
+    },
+    /// Read failed: never overwritten to avoid data loss.
     Unreadable,
 }
 
 impl Found {
-    /// Whether the file may be written.
     const fn writable(&self) -> bool {
         matches!(self, Self::Nothing | Self::Current | Self::Damaged { .. })
     }
 }
 
-/// Keeps the writes of one file in order.
 #[derive(Default)]
 struct Saves {
-    /// The number of the latest save asked for.
     latest: AtomicU64,
-    /// Held while a save writes.
     writing: Mutex<()>,
 }
 
-/// The work of writing a file, for a worker. Fails with a description for
-/// the log.
 pub(crate) type Save = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
-/// Decides when one settings file is written.
+/// Deduplicates and serializes background writes for one settings file.
 pub(crate) struct Saver {
     kind: &'static FileKind,
     writable: bool,
-    /// What the file holds once the saves asked for are done; none when
-    /// this build did not understand it.
     text: Option<String>,
     saves: Arc<Saves>,
 }
 
 impl Saver {
-    /// For the file of `kind`, after reading gave `table` and `found`.
     pub(crate) fn new(kind: &'static FileKind, table: &Table, found: &Found) -> Self {
         let understood = matches!(found, Found::Nothing | Found::Current);
         Self {
@@ -122,9 +99,7 @@ impl Saver {
         }
     }
 
-    /// The work of writing `table` to `store`; none when the file holds it
-    /// already or must not be written. Saves end in the order they were
-    /// asked for: one that a newer one has overtaken writes nothing.
+    /// Returns a write task if content changed and writes are allowed; superseded tasks no-op.
     pub(crate) fn save(&mut self, table: &Table, store: &Arc<dyn Store>) -> Option<Save> {
         let text = render(self.kind, table);
         if !self.writable || self.text.as_ref() == Some(&text) {
@@ -143,8 +118,6 @@ impl Saver {
     }
 }
 
-/// Reads the file of `kind`: its keys without the version, migrated to the
-/// current version, and what was found.
 pub(crate) fn load(store: &dyn Store, kind: &FileKind) -> (Table, Found) {
     let bytes = match store.read(kind.place, kind.name) {
         Ok(Some(bytes)) => bytes,
@@ -187,7 +160,6 @@ fn parse(bytes: &[u8], kind: &FileKind) -> Result<(Table, Found), String> {
     Ok((table, Found::Current))
 }
 
-/// The text of the file of `kind` holding `table`, version first.
 pub(crate) fn render(kind: &FileKind, table: &Table) -> String {
     let mut whole = Table::new();
     whole.insert(VERSION.to_owned(), Value::Integer(kind.version()));
@@ -210,7 +182,6 @@ mod tests {
     use crate::memory::MemoryStore;
     use crate::services::{Place, Store};
 
-    /// Version 2 of a file renamed `zoom` to `view.zoom`.
     fn rename_zoom(table: &mut Table) {
         if let Some(zoom) = table.remove("zoom") {
             let mut view = Table::new();
@@ -299,8 +270,6 @@ mod tests {
         }
     }
 
-    /// Reads the file in `store` and saves `table` over it; whether that
-    /// was needed and allowed.
     fn saved(store: &Arc<dyn Store>, table: &Table) -> bool {
         let (read, found) = load(&**store, &TWO);
         let save = Saver::new(&TWO, &read, &found).save(table, store);

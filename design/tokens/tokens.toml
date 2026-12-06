@@ -1,28 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Design tokens: the colors Photolith sets itself, the same on every
-# platform, and the sizes of what it draws itself. Each interface maps the
-# colors onto its toolkit's own; how its native surfaces and controls are
-# drawn, their lines, shadows, corners and spacing, stays the toolkit's.
+# Design tokens: cross-platform colors and app-drawn sizes.
+# Toolkit-native styling (borders, shadows, radii, spacing) stays platform-owned.
 #
-# A color is sRGB: `#rrggbb`, `#rrggbbaa` with straight alpha, or a tone of
-# the palette at the end of this file by its name, `<family>-<tone>`,
-# followed by an opacity when not whole: `gray-0 50%`.
+# Colors are sRGB (`#rrggbb`, `#rrggbbaa` straight alpha, or `<family>-<tone> [opacity%]`).
 # Lengths are device-independent pixels; shares are percentages.
 
 version = 1
 
 [canvas]
-# the transparency checkerboard, the same under every theme
+# Transparency checkerboard (theme-independent).
 checker-light = "gray-100"
 checker-dark = "#cccccc"
 checker-square = 8
-# what is drawn over the image: the same under every theme, so it reads
-# on any image as it always does. Guides cyan and smart guides magenta, as
-# editors draw them by convention; grids gray; the quick mask half red;
-# outside a crop half black; handles white with a black edge; the
-# selection's outline black and white
+# Canvas overlays (theme-independent, so they read on any image): guides cyan and
+# smart guides magenta, as editors draw them by convention.
 guide = "teal-75"
 smart-guide = "pink-60"
 grid = "gray-60 60%"
@@ -34,42 +27,19 @@ handle-stroke = "gray-0"
 selection-light = "gray-100"
 selection-dark = "gray-0"
 
-# Transparency effects, a preference that is off by default: where the
-# image lies behind the chrome it shows through, blurred; elsewhere every
-# surface keeps its own color. The ground, which the options and status
-# bars stand on, covers the image by `base`: the least share at which text
-# on it keeps WCAG AA contrast (4.5:1, dimmed, accent and status text too)
-# over any image under every theme, white and black ones included, as a
-# test works out (87 is just at 4.5). The header and the panels cover it
-# further by `surface` of what the ground leaves, about 92.5% in all: solid
-# enough to read as panels, the image still showing. The image shows as
-# the core's glass, the whole canvas very small and blurred. Popovers and
-# dialogs stay opaque.
+# Translucent chrome (off by default); popovers and dialogs stay opaque.
+# `base`: ground coverage over glass (minimum integer keeping WCAG AA 4.5:1 over any image).
+# `surface`: additional header/panel coverage over the remainder (~92.5% total).
 [transparency]
 base = 88
 surface = 38
 
-# Interface themes: neutral gray palettes, darkest first (D75). A theme
-# sets the toolkit's dark or light mode and these roles, which every
-# interface maps onto its own (GTK: libadwaita's color variables):
-#   surround   around the canvas while a document is open: one in keeping
-#              with the theme, never a fixed gray
-#   window     the window's ground: around the panels, under the options
-#              and status bars
-#   header     the header bar
-#   sidebar    the panels: dock columns, the document tabs
-#   view       lists, fields, the empty page
-#   card       a card on any of those; translucent in dark themes
-#   dialog, popover, thumbnail
-#   text       text and icons; `dim` is the share of its opacity that
-#              secondary text keeps
-# Lines and shadows are the toolkit's own for the mode. Values follow
-# libadwaita 1.10's own levels with the blue taken out (its dark and
-# light), at the nearest tone; dimmed text kept at WCAG AA, which
-# libadwaita's light one is not (3.3:1).
+# Neutral gray interface themes (darkest first), mapped onto toolkit color roles.
+# Roles: surround (canvas backdrop), window (chrome ground), header, sidebar (docks/tabs),
+# view (lists/fields/empty state), card, dialog, popover, thumbnail, text, dim (secondary text %).
+# Levels match de-tinted libadwaita 1.10 tones; dimmed text is raised to meet WCAG AA.
 
-# pure black where nothing sits, for OLED screens: the panels lifted by a
-# tone, text a little off white
+# Pure black OLED theme with lifted panels and slightly softened white text.
 [theme-black]
 mode = "dark"
 surround = "gray-0"
@@ -84,7 +54,7 @@ thumbnail = "gray-13"
 text = "gray-90"
 dim = 55
 
-# the default: libadwaita's dark
+# Default dark theme (libadwaita dark lightness levels).
 [theme-dark]
 mode = "dark"
 surround = "gray-11"
@@ -99,9 +69,7 @@ thumbnail = "gray-24"
 text = "gray-100"
 dim = 60
 
-# around the canvas the neutral middle gray of photography, L* 50 (18%
-# reflectance); the chrome darker, as text on middle gray cannot reach AA
-# contrast in both directions
+# Photographic 18% middle-gray surround (L* 50) with darker chrome for AA text contrast.
 [theme-gray]
 mode = "dark"
 surround = "gray-50"
@@ -116,8 +84,7 @@ thumbnail = "gray-34"
 text = "gray-100"
 dim = 80
 
-# libadwaita's light, around the canvas a light gray against which white
-# images still show their edges
+# Light theme with a light-gray surround so white images keep visible edges.
 [theme-light]
 mode = "light"
 surround = "gray-87"
@@ -132,12 +99,10 @@ thumbnail = "gray-100"
 text = "gray-0 80%"
 dim = 70
 
-# Accents (D74): background, the text on it, and standalone accent text on
-# the theme's surfaces, for dark and light themes. libadwaita's nine hues
-# at tone 48, so white text on them reaches AA (4.9:1), which libadwaita's
-# own do not (3.0 to 4.4:1); yellow light, with dark text, as libadwaita
-# keeps its warning color; standalone text at tone 84 on dark themes and
-# 40 on light ones. White is ours and turns black on light themes.
+# Accent palettes (background, foreground on accent, standalone accent text):
+# libadwaita's nine hues.
+# Tone 48 reaches WCAG AA (4.9:1) under white text; yellow uses tone 80 with dark text.
+# Standalone text uses tone 84 on dark themes and 40 on light themes; white flips to black on light.
 [accent-blue]
 dark-background = "blue-48"
 dark-foreground = "gray-100"
@@ -218,8 +183,7 @@ light-background = "gray-0"
 light-foreground = "gray-100"
 light-text = "gray-0"
 
-# Status colors, as the accents: success green, warning yellow with dark
-# text, error red, which also marks what destroys
+# Semantic status colors (error also drives destructive actions).
 
 [status-success]
 dark-background = "green-48"
@@ -245,8 +209,7 @@ light-background = "red-48"
 light-foreground = "gray-100"
 light-text = "red-40"
 
-# Layer color labels: tone 70 on dark themes and 48 on light ones, at
-# least 3:1 against the panels of every theme
+# Layer color tags: tone 70 on dark themes, tone 48 on light (>= 3:1 against panels).
 [tags]
 dark-red = "red-70"
 light-red = "red-48"
@@ -263,13 +226,11 @@ light-violet = "purple-48"
 dark-gray = "gray-70"
 light-gray = "gray-50"
 
-# The palette: every color above comes from these tones. A tone is named
-# by its lightness, CIELAB L* from 0 (black) to 100 (white), so the
-# contrast of two tones follows from their names alone, whatever their
-# hues: white text needs a tone of 49 or less for AA, black text one of 49
-# or more. Grays are neutral, the 8-bit gray nearest that L*. A hue's tone
-# keeps its family's Oklch hue and as much chroma as sRGB holds, up to its
-# family's most. Add a tone the same way.
+# Base tonal palette keyed by CIELAB L* (0 = black, 100 = white).
+# Contrast follows from two tones' L* alone, whatever their hues (white text needs
+# L* <= 49 for AA, black text L* >= 49). Grays are the 8-bit gray nearest each L*;
+# a hue keeps its family's Oklch hue at the most in-gamut sRGB chroma, up to the
+# family's cap.
 
 [tones.gray]
 0 = "#000000"

@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Opening documents as jobs, switching and closing them, and what the
-//! documents and the status bar show.
+//! Document lifecycle, open jobs, and status bar publishing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -21,8 +20,8 @@ use crate::topics::{
     StatusState, WorkEntry, ZoomEntry,
 };
 
-/// How many ended jobs stay on the board, so that a user interface that
-/// looks late still sees how they ended. Chosen; nothing depends on it.
+/// Ended jobs kept so a UI that looks late still sees how they ended. Chosen; nothing
+/// depends on it.
 const ENDED_JOBS_KEPT: usize = 8;
 
 impl Application {
@@ -152,9 +151,8 @@ impl Application {
         Ok(())
     }
 
-    /// Lets go of a large value on a worker: freeing gigabytes takes time
-    /// the actor does not have.
-    fn free<T: Send + 'static>(&self, value: T) {
+    /// Offload large drops to a worker so freeing gigabytes never stalls the actor.
+    pub(super) fn free<T: Send + 'static>(&self, value: T) {
         self.pool.submit(Urgency::Background, move || drop(value));
     }
 
@@ -165,20 +163,20 @@ impl Application {
             id: GridId(self.new_id()),
             shape: view.grid(),
             made: BTreeMap::new(),
-            asked: Vec::new(),
+            asked: BTreeSet::new(),
         };
         let base = Screen {
             id: GridId(self.new_id()),
             shape: ScreenGrid::base(loaded.document.canvas()),
             made: BTreeMap::new(),
-            asked: Vec::new(),
+            asked: BTreeSet::new(),
         };
         self.make_base(id, &base, &loaded.pyramid);
         let glass = Screen {
             id: GridId(self.new_id()),
             shape: ScreenGrid::glass(loaded.document.canvas()),
             made: BTreeMap::new(),
-            asked: Vec::new(),
+            asked: BTreeSet::new(),
         };
         self.make_glass(id, &glass, &loaded.pyramid);
         self.documents.push(Open {
@@ -204,8 +202,7 @@ impl Application {
         id
     }
 
-    /// Asks for every tile of `base`, which no zoom makes useless, after
-    /// whatever is on screen.
+    /// Background urgency so visible interactive tiles render first; valid across all zooms.
     fn make_base(&self, document: DocumentId, base: &Screen, pyramid: &Arc<Pyramid>) {
         let checker = self.tokens.checker();
         for coord in base.shape.every() {
@@ -223,8 +220,7 @@ impl Application {
         }
     }
 
-    /// Asks for the glass, which no zoom makes useless, after whatever is
-    /// on screen.
+    /// Background urgency so visible interactive tiles render first; valid across all zooms.
     fn make_glass(&self, document: DocumentId, glass: &Screen, pyramid: &Arc<Pyramid>) {
         let checker = self.tokens.checker();
         let (pyramid, mailbox, grid) = (Arc::clone(pyramid), self.mailbox.clone(), glass.id);
@@ -253,11 +249,10 @@ impl Application {
             .position(|open| open.id == document)
             .ok_or(Rejection::UnknownDocument { document })?;
         let closed = self.documents.remove(index);
-        self.free(closed);
+        // Clear the board's frame Arcs first so the worker drops the last reference to tiles.
         self.board.publish_frame(document, None);
+        self.free(closed);
         if self.active == Some(document) {
-            // The tab that takes the closed one's place, or else the one
-            // before it.
             let next = self.documents.get(index).or_else(|| self.documents.last());
             self.active = next.map(|open| open.id);
         }
@@ -319,8 +314,6 @@ impl Application {
         self.publish_status();
     }
 
-    /// The zoom and size of the document shown and the work in progress, as
-    /// the status bar says them.
     pub(super) fn publish_status(&self) {
         let shown = self
             .documents
@@ -349,7 +342,6 @@ impl Application {
         self.board.publish_status(StatusState { zoom, size, work });
     }
 
-    /// A job as the status bar shows it; `None` once it has ended.
     fn work(&self, job: &JobEntry) -> Option<WorkEntry> {
         let (stage, progress) = match &job.state {
             JobState::Queued => (self.catalog.text(&Message::JobStageWaiting {}), None),
@@ -376,8 +368,7 @@ impl Application {
     }
 }
 
-/// A zoom factor as a whole percent for the status bar; never 0%, so 1%
-/// shows as 1%.
+/// Rounded integer zoom percentage clamped to >= 1%.
 fn percent(factor: f64) -> String {
     format!("{:.0}", (factor * 100.0).max(1.0))
 }

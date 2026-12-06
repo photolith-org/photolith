@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The single writer: one loop that takes inputs in order and is the only
-//! code that changes the application's state.
+//! Single-writer actor loop owning all mutable application state.
 //!
-//! The loop does not own a thread. On a system with threads it is given one
-//! and blocks there; a host without threads calls [`Actor::step`] whenever
-//! it has time.
+//! Runs on a dedicated thread via [`Actor::run`] or cooperatively via [`Actor::step`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,68 +14,54 @@ use crate::panics::caught;
 use crate::pool::Pool;
 use crate::services::Clock;
 
-/// The state the actor owns and the inputs that change it.
 pub(crate) trait Machine {
-    /// What the actor is sent.
     type Input: Send + 'static;
 
-    /// Changes the state for one input. Must return quickly: anything slow
-    /// is started here and done on the pool.
+    /// Must return quickly; slow work is offloaded to the worker pool.
     fn handle(&mut self, input: Self::Input) -> Flow;
 
-    /// A short name for `input`, for the log.
     fn label(input: &Self::Input) -> &'static str;
 
-    /// Merges `later` into `earlier` when it supersedes it, as a second pan
-    /// adds to the first. Returns `later` when the two must both be handled.
+    /// Coalesces `later` into `earlier` when superseding; returns `Some(later)` otherwise.
     fn merge(earlier: &mut Self::Input, later: Self::Input) -> Option<Self::Input>;
 
-    /// Called once when [`Machine::handle`] panicked, with the panic's
-    /// message. The state may be half changed and is not used again; this
-    /// is the chance to tell the user.
+    /// Invoked once after a panic in `handle` to notify the user before the actor stops.
     fn crashed(&mut self, panic: &str);
 }
 
-/// Whether the actor goes on after an input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flow {
-    /// Take the next input.
     Continue,
-    /// The application is closing.
     Stop,
 }
 
-/// What one call of a stepped core's `step` did.
+/// Outcome of a single [`crate::Stepper::step`] call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    /// There was nothing to do.
+    /// No pending inputs or tasks.
     Idle,
-    /// Inputs were handled or a task was run; there may be more.
+    /// Processed waiting inputs or ran one pool task.
     Worked,
-    /// The actor has stopped and will do nothing more.
+    /// Actor has stopped permanently.
     Stopped,
 }
 
-/// Why a command was not accepted.
+/// Reason an external input was rejected by the actor mailbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Too many inputs from outside are waiting already.
+    /// External input queue is at capacity.
     Full,
-    /// The actor has stopped.
+    /// Actor has stopped.
     Stopped,
 }
 
-/// Where an input came from, which decides whether it counts against the
-/// limit on waiting inputs.
 enum Origin {
     Outside,
     Inside,
 }
 
-/// The way to send inputs to an actor.
 pub(crate) struct Mailbox<I> {
     sender: Sender<(Origin, I)>,
-    /// How many inputs from outside are waiting.
     waiting: Arc<AtomicUsize>,
     capacity: usize,
 }
@@ -94,9 +77,7 @@ impl<I> Clone for Mailbox<I> {
 }
 
 impl<I> Mailbox<I> {
-    /// Sends an input from outside the core. Never blocks: when the actor
-    /// is behind by the mailbox's capacity the input is refused, so that
-    /// nothing a user interface does can pile up without bound.
+    /// Non-blocking external send; bounded by `capacity` to prevent unbounded UI bursts.
     pub(crate) fn offer(&self, input: I) -> Result<(), Refused> {
         let reserved = self
             .waiting
@@ -112,37 +93,26 @@ impl<I> Mailbox<I> {
         })
     }
 
-    /// Sends an input from the core's own work. Always accepted, because a
-    /// worker must never wait on the actor; if the actor has stopped the
-    /// input has nowhere to go and is dropped.
+    /// Unbounded internal send so workers never block waiting on the actor.
     pub(crate) fn deliver(&self, input: I) {
-        // An actor that has stopped needs no more inputs.
         let _ = self.sender.send((Origin::Inside, input));
     }
 }
 
-/// A machine with its inbox and the pool its slow work runs on.
 pub(crate) struct Actor<M: Machine> {
     machine: M,
     inbox: Receiver<(Origin, M::Input)>,
     waiting: Arc<AtomicUsize>,
     pool: Arc<Pool>,
     clock: Arc<dyn Clock>,
-    /// How many inputs took longer than the budget to handle.
     over_budget: u64,
     stopped: bool,
 }
 
-/// How long handling one input may take: well under the time of one display
-/// refresh, so that one slow handler cannot hold up the inputs behind it.
+/// Debug-build warning threshold for one handler: well under one display refresh.
 const HANDLER_BUDGET: Duration = Duration::from_millis(1);
 
 impl<M: Machine> Actor<M> {
-    /// An actor for the machine that `build` makes and the mailbox that
-    /// reaches it. `build` gets a mailbox of its own, through which the
-    /// machine's slow work reports back. At most `capacity` inputs from
-    /// outside wait at a time. `clock` times the handling of each input in
-    /// development builds.
     pub(crate) fn new(
         pool: Arc<Pool>,
         clock: Arc<dyn Clock>,
@@ -169,7 +139,6 @@ impl<M: Machine> Actor<M> {
         (actor, mailbox)
     }
 
-    /// Handles one input. A panic stops the actor for good.
     fn take(&mut self, input: M::Input) {
         let timed = cfg!(debug_assertions).then(|| (M::label(&input), self.clock.now()));
         let machine = &mut self.machine;
@@ -196,13 +165,9 @@ impl<M: Machine> Actor<M> {
         }
     }
 
-    /// Takes `first` and everything else waiting from the inbox, merges what
-    /// the machine says supersedes what came before, and handles the rest
-    /// in order.
     fn take_waiting(&mut self, first: (Origin, M::Input)) {
         let mut batch = vec![first];
-        // Every mailbox may be gone already; what was sent before still
-        // counts, so the actor stops only after handling it.
+        // Drain already-queued inputs before marking disconnected.
         let mut disconnected = false;
         loop {
             match self.inbox.try_recv() {
@@ -234,10 +199,7 @@ impl<M: Machine> Actor<M> {
         self.stopped |= disconnected;
     }
 
-    /// Handles every input that is waiting, without blocking. When there was
-    /// none and the pool has no threads, it runs one of the pool's tasks
-    /// instead, so that a host that only ever calls this still gets the slow
-    /// work done, in slices, and inputs always come first.
+    /// Drains pending inputs first; if idle on a single-threaded pool, executes one pool task.
     pub(crate) fn step(&mut self) -> Step {
         if self.stopped {
             return Step::Stopped;
@@ -260,8 +222,6 @@ impl<M: Machine> Actor<M> {
         if worked { Step::Worked } else { Step::Idle }
     }
 
-    /// Handles inputs as they arrive until the machine stops or every
-    /// mailbox is gone. Blocks the calling thread; for a pool with threads.
     pub(crate) fn run(mut self) {
         while !self.stopped {
             match self.inbox.recv() {
@@ -271,8 +231,6 @@ impl<M: Machine> Actor<M> {
         }
     }
 
-    /// How many inputs took longer than the budget to handle. Counted in
-    /// development builds only.
     #[cfg(test)]
     pub(crate) const fn over_budget(&self) -> u64 {
         self.over_budget
@@ -291,7 +249,6 @@ mod tests {
     use crate::pool::{Pool, Urgency};
     use crate::services::Clock;
 
-    /// A machine that records its inputs and obeys three of them.
     struct Recorder {
         seen: Arc<Mutex<Vec<String>>>,
     }
@@ -312,7 +269,6 @@ mod tests {
             input
         }
 
-        /// A pan supersedes a pan right before it.
         fn merge(earlier: &mut &'static str, later: &'static str) -> Option<&'static str> {
             (*earlier != "pan" || later != "pan").then_some(later)
         }
@@ -324,8 +280,6 @@ mod tests {
 
     type Seen = Arc<Mutex<Vec<String>>>;
 
-    /// A clock that moves on by a tenth of a millisecond each time it is
-    /// read: every handler is well within its budget.
     #[derive(Default)]
     struct Ticking(Mutex<Duration>);
 
@@ -337,7 +291,6 @@ mod tests {
         }
     }
 
-    /// A clock that jumps two milliseconds every time it is read.
     struct Jumping(Mutex<Duration>);
 
     impl Clock for Jumping {

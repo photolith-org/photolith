@@ -1,23 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Panics are defects, and a defect must not vanish: it is caught where a
-//! thread would otherwise die, written to the log, and reported.
+//! Panic catching at thread boundaries and panic hook installation.
 
 use std::any::Any;
 use std::backtrace::Backtrace;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Once;
 
-/// Runs `work` and returns what it returned, or the message of its panic.
-///
-/// The caller decides what a panic means for the state `work` was changing;
-/// this only keeps the thread alive to say so.
 pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
     panic::catch_unwind(AssertUnwindSafe(work)).map_err(|payload| message(payload.as_ref()))
 }
 
-/// The text a panic was raised with.
 fn message(payload: &(dyn Any + Send)) -> String {
     if let Some(text) = payload.downcast_ref::<&str>() {
         (*text).to_owned()
@@ -28,9 +22,8 @@ fn message(payload: &(dyn Any + Send)) -> String {
     }
 }
 
-/// From now on every panic in the process is written to the log with the
-/// place it happened and the calls that led there, before whatever was done
-/// with panics until now. Calling it again changes nothing.
+/// Installs a one-time panic hook that logs panics with a forced backtrace before chaining the
+/// previous hook.
 pub fn log_panics() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {

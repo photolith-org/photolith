@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The canvas presenter: draws the frame the core published for one
-//! document, tile by tile, at the device pixels the frame names. It does no
-//! arithmetic about zoom or pan; it reports its size and draws. As a GTK
-//! scrollable it lends its scroll bars the spans the core publishes and
-//! sends a scroll bar's move back as a command.
+//! Document canvas widget: renders core frames at device pixels and exposes
+//! core scroll spans via `gtk::Scrollable`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -24,11 +21,9 @@ use crate::bridge;
 use crate::stage::Covers;
 use crate::style::class;
 
-/// How many new textures one refresh may make; the rest wait a refresh.
-/// Chosen.
+/// New textures per draw; the rest wait for the next draw. Chosen.
 const TEXTURES_PER_REFRESH: usize = 24;
 
-/// One tile's pixels: its grid, place and version.
 type TileKey = (GridId, ScreenTileCoord, u64);
 
 mod imp {
@@ -43,22 +38,15 @@ mod imp {
     pub(crate) struct Canvas {
         pub(super) document: Cell<Option<DocumentId>>,
         pub(super) textures: RefCell<HashMap<TileKey, gdk::Texture>>,
-        /// The device size last sent to the core.
         pub(super) reported: Cell<Option<(u32, u32)>>,
-        /// What the window's chrome covers, in logical pixels.
+        /// Chrome insets in logical pixels.
         pub(super) covered: Cell<Covers>,
-        /// The device strips last sent to the core.
         pub(super) reported_covered: Cell<Option<Covered>>,
-        /// The scroll bars' adjustments, across and down, with what each
-        /// sends when moved.
         pub(super) adjustments: [RefCell<Option<(gtk::Adjustment, glib::SignalHandlerId)>>; 2],
-        /// Where the view stands, across and down, as last published.
         pub(super) spans: Cell<Option<[ScrollSpan; 2]>>,
-        /// Set while the adjustments follow the core, so that is not sent
-        /// back as a scroll.
+        /// Keeps core-driven adjustment updates from echoing back as `ViewScroll`.
         pub(super) following: Cell<bool>,
-        /// The glass as last drawn: the image very small and blurred,
-        /// stretched over it, in the canvas's pixels.
+        /// Pre-blurred canvas node for translucent chrome.
         pub(super) glass: RefCell<Option<gsk::RenderNode>>,
     }
 
@@ -94,7 +82,7 @@ mod imp {
             match spec.name() {
                 "hadjustment" => self.obj().take_adjustment(0, adjustment),
                 "vadjustment" => self.obj().take_adjustment(1, adjustment),
-                // the canvas has no size of its own to scroll by
+                // Scroll policies are unused; the canvas has no intrinsic size.
                 _ => {}
             }
         }
@@ -130,13 +118,11 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// The canvas of one document.
     pub(crate) struct Canvas(ObjectSubclass<imp::Canvas>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Scrollable;
 }
 
-/// Device pixels for `logical` widget pixels at `scale`.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -147,7 +133,6 @@ pub(crate) fn device(logical: i32, scale: f64) -> u32 {
     if device > 0.0 { device as u32 } else { 0 }
 }
 
-/// A rectangle for GSK, which takes `f32`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "screen coordinates are far inside f32's range"
@@ -156,7 +141,6 @@ pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> graphene::Rect {
     graphene::Rect::new(x as f32, y as f32, width as f32, height as f32)
 }
 
-/// A position or scale for GSK, which takes `f32`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "positions in a window and display scales are far inside f32's range"
@@ -165,7 +149,7 @@ pub(crate) fn narrow(value: f64) -> f32 {
     value as f32
 }
 
-/// A texture over the tile's own pixels, without copying them.
+/// Wraps tile pixels without copying via Arc ownership.
 fn texture(tile: &ScreenTile) -> gdk::Texture {
     let stride = tile.width as usize * 4;
     gdk::MemoryTexture::new(
@@ -184,18 +168,14 @@ impl Canvas {
             .property("hexpand", true)
             .property("vexpand", true)
             .build();
-        // around the image, the theme's surround
         canvas.add_css_class(class::CANVAS);
-        // tiles reach past the view while panning; they must not draw over
-        // the bars around it
+        // Clip tiles that extend past the viewport while panning.
         canvas.set_overflow(gtk::Overflow::Hidden);
         canvas.imp().document.set(Some(document));
         canvas.listen();
         canvas
     }
 
-    /// Forwards drags, scrolls and pinches to the core as data, in device
-    /// pixels; the core decides what they mean.
     fn listen(&self) {
         let pointer = Rc::new(Cell::new(Position { x: 0.0, y: 0.0 }));
 
@@ -209,7 +189,7 @@ impl Canvas {
         self.add_controller(motion);
 
         let drag = gtk::GestureDrag::new();
-        // any button; tools claim the primary one later
+        // Accept all buttons; tools claim primary input later.
         drag.set_button(0);
         let start = Rc::new(Cell::new((0.0, 0.0)));
         let (canvas, from) = (self.downgrade(), Rc::clone(&start));
@@ -289,7 +269,6 @@ impl Canvas {
         self.add_controller(pinch);
     }
 
-    /// A widget position in device pixels.
     fn device_position(&self, x: f64, y: f64) -> Position {
         let scale = self.scale();
         Position {
@@ -304,24 +283,19 @@ impl Canvas {
         }
     }
 
-    /// The surface's scale, fractional where the compositor allows it.
     fn scale(&self) -> f64 {
         self.native()
             .and_then(|native| native.surface())
             .map_or(1.0, |surface| surface.scale())
     }
 
-    /// The canvas in a scrolled window, which gives it libadwaita's own
-    /// overlay scroll bars. Its gestures stay the canvas's: the scroll
-    /// bars only show and move the view.
     pub(crate) fn scrolled(&self) -> gtk::ScrolledWindow {
         let scrolled = gtk::ScrolledWindow::builder()
             .child(self)
             .accessible_role(gtk::AccessibleRole::Group)
             .kinetic_scrolling(false)
             .build();
-        // the canvas never mirrors, so neither do its scroll bars: where
-        // they stand, which way they run, the sides of their margins
+        // Keep the canvas and its scrollbars LTR regardless of UI text direction.
         for part in [
             scrolled.upcast_ref::<gtk::Widget>(),
             scrolled.hscrollbar().upcast_ref(),
@@ -332,7 +306,6 @@ impl Canvas {
         scrolled
     }
 
-    /// The canvas inside `scrolled`, if that holds one.
     pub(crate) fn inside(scrolled: &gtk::Widget) -> Option<Self> {
         scrolled
             .downcast_ref::<gtk::ScrolledWindow>()?
@@ -341,22 +314,16 @@ impl Canvas {
             .ok()
     }
 
-    /// The glass as last drawn: the image very small and blurred, stretched
-    /// over it and the margin it fades into, in the canvas's pixels; none
-    /// until the core has made it.
     pub(crate) fn glass(&self) -> Option<gsk::RenderNode> {
         self.imp().glass.borrow().clone()
     }
 
-    /// Shows where the view stands, `across` and `down`, on the scroll
-    /// bars.
     pub(crate) fn show_spans(&self, across: ScrollSpan, down: ScrollSpan) {
         self.imp().spans.set(Some([across, down]));
         self.follow();
     }
 
-    /// Takes the scroll bar adjustment for `axis` (0 across, 1 down) from
-    /// the scrolled window; moving it scrolls the view.
+    /// `axis`: 0 = horizontal, 1 = vertical.
     fn take_adjustment(&self, axis: usize, adjustment: Option<gtk::Adjustment>) {
         let slot = &self.imp().adjustments[axis];
         if let Some((old, handler)) = slot.take() {
@@ -374,7 +341,6 @@ impl Canvas {
         self.follow();
     }
 
-    /// Brings the adjustments to the spans the core published.
     fn follow(&self) {
         let Some(spans) = self.imp().spans.get() else {
             return;
@@ -382,7 +348,6 @@ impl Canvas {
         self.imp().following.set(true);
         for (slot, span) in self.imp().adjustments.iter().zip(spans) {
             if let Some((adjustment, _)) = slot.borrow().as_ref() {
-                // a step is a tenth of what shows, a page all of it
                 adjustment.configure(
                     span.position,
                     span.start,
@@ -396,7 +361,6 @@ impl Canvas {
         self.imp().following.set(false);
     }
 
-    /// Sends where a moved scroll bar says the view should stand.
     fn scroll(&self) {
         let imp = self.imp();
         if imp.following.get() {
@@ -418,14 +382,11 @@ impl Canvas {
         }
     }
 
-    /// Says how much of the view the window's chrome covers.
     pub(crate) fn set_covered(&self, covers: Covers) {
         self.imp().covered.set(covers);
         self.report_size();
     }
 
-    /// Tells the core this view's size, and what the chrome covers of it,
-    /// in device pixels, when either changed.
     fn report_size(&self) {
         let Some(document) = self.imp().document.get() else {
             return;
@@ -452,7 +413,7 @@ impl Canvas {
     }
 
     fn draw(&self, snapshot: &gtk::Snapshot) {
-        // a scale change may come without a new size
+        // Scale factor changes can arrive without a size_allocate.
         self.report_size();
         let Some(document) = self.imp().document.get() else {
             return;
@@ -461,8 +422,7 @@ impl Canvas {
             return;
         };
 
-        // device space: undo the widget's scale, place tiles at whole device
-        // pixels; exact at any scale
+        // Undo GTK's logical scale so tiles land on exact device pixels.
         let scale = narrow(self.scale());
         snapshot.save();
         snapshot.scale(1.0 / scale, 1.0 / scale);
@@ -484,8 +444,7 @@ impl Canvas {
             textures.insert(key, texture.clone());
             Some(texture)
         };
-        // the current tiles' textures first, as the view waits for them;
-        // then what stands in for those not made yet
+        // Prioritize current-grid tiles against the per-refresh upload budget.
         let sharp: Vec<_> = frame
             .tiles
             .iter()
@@ -511,7 +470,7 @@ impl Canvas {
             .chain(&frame.stale)
             .filter_map(&mut stretched)
             .collect();
-        // never drawn here: what shows through the chrome
+        // Built for the backdrop's glass effect; not drawn on the canvas itself.
         let glass = frame
             .glass
             .as_ref()
@@ -522,8 +481,7 @@ impl Canvas {
                 drawn.append_texture(&texture, &area);
                 drawn.to_node()
             });
-        // stretched, and kept to the canvas: the base, earlier grids, then
-        // the current tiles over them
+        // Clip base/stale stand-ins to the canvas bounds, then draw sharp tiles on top.
         let canvas = &frame.canvas;
         snapshot.push_clip(&rect(canvas.x, canvas.y, canvas.width, canvas.height));
         for (texture, area) in &standing_in {
@@ -537,7 +495,6 @@ impl Canvas {
         self.imp().glass.replace(glass);
         textures.retain(|key, _| listed.contains(key));
         if waiting {
-            // the rest next refresh
             let canvas = self.downgrade();
             glib::idle_add_local_once(move || {
                 if let Some(canvas) = canvas.upgrade() {

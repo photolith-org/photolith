@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menus and their shortcuts, as data: the menu bar in the usual order
-//! of image editors, the app's own items (preferences, shortcuts, about)
-//! in their usual places in it. Each item says what to send now, so a UI
-//! only builds its own native menus from it and sends. Items whose
-//! commands are not built yet are listed and unavailable.
+//! Application menu bar and keyboard shortcuts as serializable data.
+//!
+//! Unimplemented items remain present with `enabled: false`.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,91 +13,86 @@ use crate::layout::{self, Panel, Resizable, Way};
 use crate::text::{Message, Text};
 use crate::workspace::Workspace;
 
-/// A key combination. `key` uses the common key names: `o`, `plus`,
-/// `equal`, `minus`, `0`, `bracketleft`, `F5`.
+/// Keyboard shortcut chord (`key` uses standard key names such as `o`, `plus`, `0`, `F5`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chord {
-    /// Control, or Command where that is the platform's primary modifier.
+    /// Platform primary modifier: Control, or Command where that is primary.
     pub primary: bool,
-    /// Shift.
+    /// Shift modifier.
     pub shift: bool,
-    /// Alt, or Option.
+    /// Alt / Option modifier.
     pub alt: bool,
-    /// The key.
+    /// Key name.
     pub key: String,
 }
 
-/// Something an item needs before its command can be sent: from the user,
-/// or a size only the interface can measure.
+/// UI interaction or measurement required before sending a menu item's command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ask {
-    /// A file to open; then send `document.open` with it.
+    /// Prompt for a file, then send [`Command::DocumentOpen`].
     FileToOpen,
-    /// Values for the preferences, shown from the `preferences` topic; send
-    /// `preference.set` for each change.
+    /// Open the preferences dialog backed by the `preferences` topic.
     Preferences,
-    /// The size the part whose menu it is shows now, and the most the
-    /// window has room for; then send `dock.resize-column` or
-    /// `dock.resize-group` with [`layout::DockSizes::stepped`] of them.
+    /// Measure current and maximum size of `part`, step via [`layout::DockSizes::stepped`], and
+    /// send `dock.resize-column` or `dock.resize-group`.
     Resize {
-        /// What the part is.
+        /// Target dock element.
         part: Resizable,
-        /// Which way.
+        /// Resize direction.
         way: Way,
     },
 }
 
-/// The menus.
+/// Top-level application menu bar state.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuState {
-    /// The menu bar's name, for accessibility.
+    /// Accessible name for the menu bar.
     pub name: Text,
-    /// The menu bar, from the start.
+    /// Top-level menus in display order.
     pub bar: Vec<MenuEntry>,
 }
 
-/// A menu: in the menu bar, or a submenu.
+/// Menu or submenu containing sectioned entries.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MenuEntry {
-    /// Stable, for the UI's own names.
+    /// Stable menu ID.
     pub id: String,
-    /// What it says.
+    /// Localized label.
     pub name: Text,
-    /// Groups of entries, in order.
+    /// Sections separated by dividers.
     pub sections: Vec<Vec<MenuNode>>,
 }
 
-/// One entry of a menu.
+/// Menu entry node (leaf item or nested submenu).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "node", rename_all = "kebab-case")]
 pub enum MenuNode {
-    /// An item that does something.
+    /// Actionable menu item.
     Item(MenuItem),
-    /// A submenu.
+    /// Nested submenu.
     Menu(MenuEntry),
 }
 
-/// One menu item.
+/// Single menu item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MenuItem {
-    /// Stable, for the UI's own action names.
+    /// Stable action ID.
     pub id: String,
-    /// What it says.
+    /// Localized label.
     pub name: Text,
-    /// Its shortcuts, the first one shown.
+    /// Keyboard shortcuts (first is displayed).
     pub shortcuts: Vec<Chord>,
-    /// Whether it can be used now.
+    /// `true` if currently invocable.
     pub enabled: bool,
-    /// What to send when it is chosen, when nothing must be asked first.
+    /// Command to dispatch directly when activated.
     pub command: Option<Command>,
-    /// What to ask the user first, instead.
+    /// UI prompt or measurement needed instead of direct dispatch.
     pub ask: Option<Ask>,
-    /// For an item that is on or off, which it is.
+    /// Toggle checkmark state for checkable items.
     pub checked: Option<bool>,
 }
 
-/// What an item does.
 #[derive(Clone, Copy)]
 enum Does {
     Open,
@@ -110,12 +103,10 @@ enum Does {
     ActualSize,
     ResetWorkspace,
     Preferences,
-    /// Its command is not built yet.
     Later,
 }
 
 impl Does {
-    /// What to ask the user before anything is sent, if anything.
     const fn ask(self) -> Option<Ask> {
         match self {
             Self::Open => Some(Ask::FileToOpen),
@@ -124,9 +115,8 @@ impl Does {
         }
     }
 
-    /// The command for the document shown, if it needs one and there is one.
     fn command(self, active: Option<DocumentId>) -> Option<Command> {
-        // keyboard zoom keeps the view's center where it is
+        // keyboard zoom keeps the view's center in place
         let zoom = |document, change| Command::ViewZoom {
             document,
             change,
@@ -144,19 +134,14 @@ impl Does {
     }
 }
 
-/// One entry of a menu table.
 enum Entry {
-    /// An item: id, name, shortcuts as modifier words and a key
-    /// (`"primary shift s"`), what it does. The shortcuts are the usual ones
-    /// of image editors.
+    /// Id, name, shortcuts (`"primary shift s"`), action. The usual shortcuts of image
+    /// editors.
     Item(&'static str, Message, &'static [&'static str], Does),
-    /// A submenu: id, name, its sections.
     Menu(&'static str, Message, &'static [&'static [Entry]]),
-    /// Every panel, checked when it has a place in the dock.
     Panels,
 }
 
-/// The menu bar: id, name, sections.
 const BAR: [(&str, Message, &[&[Entry]]); 10] = [
     ("file", Message::MenuFile {}, FILE),
     ("edit", Message::MenuEdit {}, EDIT),
@@ -170,7 +155,6 @@ const BAR: [(&str, Message, &[&[Entry]]); 10] = [
     ("help", Message::MenuHelp {}, HELP),
 ];
 
-/// Panel shortcuts in the Window menu.
 const PANEL_KEYS: [(Panel, &[&str]); 5] = [
     (Panel::BrushSettings, &["F5"]),
     (Panel::Color, &["F6"]),
@@ -1217,7 +1201,7 @@ const FILTER: &[&[Entry]] = &[
     ],
 ];
 
-/// The zoom items, also offered by the status bar's zoom control.
+/// Shared by the View menu and the status bar's zoom control.
 const ZOOM: &[Entry] = &[
     Entry::Item(
         "zoom-in",
@@ -1358,8 +1342,6 @@ const HELP: &[&[Entry]] = &[&[Entry::Item(
     Does::Later,
 )]];
 
-/// The menus with `active` as the document shown and the panels where
-/// `workspace` has them.
 pub(crate) fn menu(
     active: Option<DocumentId>,
     workspace: &Workspace,
@@ -1380,7 +1362,6 @@ pub(crate) fn menu(
     }
 }
 
-/// The zoom items with `active` as the document shown.
 pub(crate) fn zoom_items(active: Option<DocumentId>, catalog: &Catalog) -> Vec<MenuItem> {
     ZOOM.iter()
         .filter_map(|entry| entry.item(active, catalog))
@@ -1388,8 +1369,6 @@ pub(crate) fn zoom_items(active: Option<DocumentId>, catalog: &Catalog) -> Vec<M
 }
 
 impl Entry {
-    /// The item this entry is, for `active` as the document shown; `None`
-    /// for a submenu or the panels.
     fn item(&self, active: Option<DocumentId>, catalog: &Catalog) -> Option<MenuItem> {
         let Self::Item(id, name, shortcuts, does) = self else {
             return None;
@@ -1408,7 +1387,6 @@ impl Entry {
     }
 }
 
-/// What the tables become for the document shown and the dock.
 struct Build<'a> {
     active: Option<DocumentId>,
     workspace: &'a Workspace,
@@ -1427,7 +1405,6 @@ impl Build<'_> {
         }
     }
 
-    /// The nodes an entry stands for: one, or every panel.
     fn nodes(&self, entry: &Entry) -> Vec<MenuNode> {
         match entry {
             Entry::Item(..) => entry
@@ -1456,7 +1433,7 @@ impl Build<'_> {
                         checked: Some(self.workspace.holds(panel)),
                     })
                     .collect();
-                // in the order of their names, as the reader sees them
+                // by name, as the reader sees them
                 items.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
                 items.into_iter().map(MenuNode::Item).collect()
             }
@@ -1464,7 +1441,6 @@ impl Build<'_> {
     }
 }
 
-/// A shortcut from its modifier words and key; `None` for an unknown word.
 fn chord(spec: &str) -> Option<Chord> {
     let mut words: Vec<&str> = spec.split_whitespace().collect();
     let key = words.pop()?;
@@ -1547,9 +1523,7 @@ mod tests {
         assert_eq!(asks("preferences"), Some(Ask::Preferences));
     }
 
-    /// Reset Workspace is an item of the Window menu itself: an item of a
-    /// submenu of the menu bar could leave the window without clicks on
-    /// GTK 4.24 under Wayland.
+    /// Top-level Window item: GTK 4.24 Wayland submenus can drop pointer focus on activation.
     #[test]
     fn reset_workspace_stands_in_the_window_menu_itself() {
         let state = state(None);
@@ -1663,7 +1637,6 @@ mod tests {
         assert_eq!(names, sorted);
     }
 
-    /// The ids of every item in `sections`, through their submenus.
     fn ids<'a>(sections: &'a [Vec<MenuNode>], found: &mut Vec<&'a str>) {
         for node in sections.iter().flatten() {
             match node {

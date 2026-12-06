@@ -1,16 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What a document's view shows: zoom, panning, input on it, and the
-//! screen tiles asked for and published as a frame.
+//! Viewport navigation, gesture handling, and screen-tile frame assembly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use photolith_render::{
-    Area, Frame, FrameTile, GLASS_MARGIN, GridId, Margins, RenderError, ScreenGrid, ScreenTile,
-    ScreenTileCoord, Spot, StaleTile, View, ViewportSize, Zoom, produce,
+    Frame, FrameTile, GridId, Margins, RenderError, ScreenTile, ScreenTileCoord, Spot, StaleTile,
+    View, ViewportSize, Zoom, produce,
 };
 
 use super::{Application, Hold, Input, Open, Screen, bad};
@@ -20,14 +19,11 @@ use crate::open::render_error;
 use crate::pool::Urgency;
 use crate::topics::{Rejection, ScrollSpan, ViewEntry, ViewState};
 
-/// How many earlier grids stay under the current one while it is made:
-/// enough for a quick run of zoom steps to keep what each showed, past
-/// which the base covers. Chosen.
+/// Earlier zoom grids kept under the current one while it renders: enough for a quick
+/// run of zoom steps, past which the base covers. Chosen.
 const STALE_GRIDS: usize = 2;
 
 impl Application {
-    /// Zooms a document's view by `change`, keeping the document point
-    /// under `anchor`, or under the view's center, where it is.
     pub(super) fn zoom(
         &mut self,
         document: DocumentId,
@@ -54,7 +50,6 @@ impl Application {
         self.change_view(document, view.zoomed(zoom, anchor), Hold::Free)
     }
 
-    /// Takes a document's view to a new size; a fitted one stays fitted.
     pub(super) fn resize(
         &mut self,
         document: DocumentId,
@@ -70,8 +65,6 @@ impl Application {
         self.change_view(document, view, hold)
     }
 
-    /// Takes on what floating bars cover: a fitted view refits clear of
-    /// it, and every view scrolls within what it leaves clear.
     pub(super) fn cover(
         &mut self,
         document: DocumentId,
@@ -84,7 +77,6 @@ impl Application {
             right: covered.right,
         };
         let open = self.find(document)?;
-        // a fitted view fits again; any other keeps its canvas in sight
         let (view, hold) = match open.hold {
             Hold::Fit => (
                 View::fit_clear_of(open.document.canvas(), open.view.viewport(), margins),
@@ -96,9 +88,6 @@ impl Application {
         self.change_view(document, view, hold)
     }
 
-    /// What input on a view means: a drag pans; a wheel steps the zoom at
-    /// the pointer; a touchpad pans, or zooms with the primary modifier; a
-    /// pinch zooms about its center.
     pub(super) fn input(&mut self, document: DocumentId, events: &[InputEvent]) {
         let Some(open) = self.find_mut(document) else {
             log::warn!("input for document {} that is not open", document.0);
@@ -145,8 +134,7 @@ impl Application {
         }
     }
 
-    /// Takes a document's view to where a pan, a scroll or input left it.
-    /// One that did not move, as after a click, stays fitted if it was.
+    /// Keeps `Hold::Fit` if a no-op gesture (e.g. a plain click) did not move the view.
     pub(super) fn move_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejection> {
         let open = self.find(document)?;
         let hold = if open.view == view {
@@ -169,7 +157,6 @@ impl Application {
         let (moved, zoomed) = (open.view != view, open.view.zoom() != view.zoom());
         open.view = view;
         open.hold = hold;
-        // a pan moves the scroll bars; only a zoom changes the status
         if moved {
             self.publish_views();
         }
@@ -180,8 +167,6 @@ impl Application {
         Ok(())
     }
 
-    /// Asks for the visible tiles that are missing and publishes what can be
-    /// shown now. Only the active document's view is shown.
     pub(super) fn refresh(&mut self, document: DocumentId) {
         if self.active != Some(document) {
             return;
@@ -199,12 +184,9 @@ impl Application {
                     id: new_grid,
                     shape,
                     made: BTreeMap::new(),
-                    asked: Vec::new(),
+                    asked: BTreeSet::new(),
                 },
             );
-            // The tiles shown so far stay under the new ones until those
-            // cover the view; a grid that never showed anything is no help,
-            // and past the last few the base covers enough.
             if !replaced.made.is_empty() {
                 open.stale.push(replaced);
                 if open.stale.len() > STALE_GRIDS {
@@ -217,20 +199,19 @@ impl Application {
         }
         let visible = open.view.visible();
         let checker = self.tokens.checker();
-        // Only what is in view is kept; panning back makes tiles again.
+        // Evict off-screen tiles immediately; panning back re-renders them.
         open.screen.made.retain(|coord, _| visible.contains(coord));
         open.screen.asked.retain(|coord| visible.contains(coord));
         for &coord in &visible {
-            if open.screen.made.contains_key(&coord) || open.screen.asked.contains(&coord) {
+            if open.screen.made.contains_key(&coord) || !open.screen.asked.insert(coord) {
                 continue;
             }
-            open.screen.asked.push(coord);
             let pyramid = Arc::clone(&open.pyramid);
             let mailbox = self.mailbox.clone();
             let grid = open.screen.id;
             let shown = Arc::clone(&open.shown);
             self.pool.submit(Urgency::Interactive, move || {
-                // A newer zoom has made this tile useless.
+                // Skip if a newer zoom already superseded this grid.
                 if shown.load(Ordering::Relaxed) != grid.0 {
                     return;
                 }
@@ -243,17 +224,18 @@ impl Application {
                 });
             });
         }
-        if visible
+        let complete = visible
             .iter()
-            .all(|coord| open.screen.made.contains_key(coord))
-        {
-            open.stale.clear();
-        }
-        let frame = frame(open, &visible);
+            .all(|coord| open.screen.made.contains_key(coord));
+        let stale = (complete && !open.stale.is_empty()).then(|| std::mem::take(&mut open.stale));
+        let frame = frame(open, &visible, complete);
         if used_id {
             self.next_id += 1;
         }
         self.board.publish_frame(document, Some(frame));
+        if let Some(stale) = stale {
+            self.free(stale);
+        }
     }
 
     pub(super) fn tile_made(
@@ -275,7 +257,7 @@ impl Application {
         } else {
             return;
         };
-        screen.asked.retain(|asked| *asked != coord);
+        screen.asked.remove(&coord);
         match tile {
             Ok(tile) => {
                 screen.made.insert(coord, tile);
@@ -290,8 +272,6 @@ impl Application {
         }
     }
 
-    /// Each view's zoom and its place over its canvas, and the status that
-    /// says the zoom.
     pub(super) fn publish_view(&self) {
         self.publish_views();
         self.publish_status();
@@ -320,11 +300,10 @@ impl Application {
     }
 }
 
-/// Device pixels of touchpad scrolling that double or halve the zoom.
-/// Chosen to feel like the platform's own image viewers.
+/// Touchpad scroll distance in device pixels per 2x zoom change. Chosen to feel like
+/// the platform's image viewers.
 const PIXELS_PER_DOUBLING: f64 = 200.0;
 
-/// A scroll's effect on `view`. `notches` carries wheel fractions over.
 fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
     let Scroll {
         unit,
@@ -335,7 +314,6 @@ fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
     } = *scroll;
     let anchor = Spot { x: at.x, y: at.y };
     match unit {
-        // each whole notch up is one stop in, down one stop out
         ScrollUnit::Wheel => {
             *notches += dy;
             let mut zoom = view.zoom();
@@ -354,14 +332,12 @@ fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
             let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
             view.zoomed(zoom, anchor)
         }
-        // content follows the fingers
+        // Natural scrolling: canvas moves in the direction of finger motion.
         ScrollUnit::Surface => view.panned(-dx, -dy),
     }
 }
 
-/// What the presenter draws for `open` now: the tiles of the current grid
-/// that are made, over those of earlier grids, over the base.
-fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
+fn frame(open: &Open, visible: &[ScreenTileCoord], complete: bool) -> Frame {
     let tiles = visible
         .iter()
         .filter_map(|coord| {
@@ -387,14 +363,11 @@ fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
             })
             .collect()
     };
-    let complete = visible
-        .iter()
-        .all(|coord| open.screen.made.contains_key(coord));
     let glass = open.glass.made.values().next().map(|tile| StaleTile {
         grid: open.glass.id,
         coord: ScreenTileCoord { x: 0, y: 0 },
         version: 0,
-        area: glass_area(&open.view, &open.glass.shape),
+        area: open.view.glass_area(&open.glass.shape),
         tile: tile.clone(),
     });
     Frame {
@@ -405,21 +378,5 @@ fn frame(open: &Open, visible: &[ScreenTileCoord]) -> Frame {
         canvas: open.view.canvas_area(),
         glass,
         complete,
-    }
-}
-
-/// Where the glass of `shape` is stretched in `view`: over the canvas and
-/// the margin the blur spreads into.
-fn glass_area(view: &View, shape: &ScreenGrid) -> Area {
-    let canvas = view.canvas_area();
-    let inner = shape.extent();
-    let margin = f64::from(GLASS_MARGIN);
-    let across = canvas.width / f64::from(inner.width()) * margin;
-    let down = canvas.height / f64::from(inner.height()) * margin;
-    Area {
-        x: canvas.x - across,
-        y: canvas.y - down,
-        width: canvas.width + 2.0 * across,
-        height: canvas.height + 2.0 * down,
     }
 }

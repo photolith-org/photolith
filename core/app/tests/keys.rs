@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Keys pressed in the window, as a user interface hands them over.
+//! Keyboard shortcut and non-Latin layout resolution tests.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::sync::Arc;
 
@@ -26,7 +23,6 @@ fn start() -> (App, Stepper) {
     })
 }
 
-/// A key in the place `place` that types `typed` in `layout`.
 fn key(typed: char, layout: KeyLayout, place: &str, modifiers: Modifiers) -> KeyPress {
     KeyPress {
         typed: Some(typed),
@@ -37,14 +33,12 @@ fn key(typed: char, layout: KeyLayout, place: &str, modifiers: Modifiers) -> Key
     }
 }
 
-/// Presses `key` and gives the tool in use after it.
 fn press(app: &App, stepper: &mut Stepper, key: KeyPress) -> Tool {
     app.key(key).unwrap();
     while stepper.step() == Step::Worked {}
     app.board().tools().state.active.unwrap()
 }
 
-/// The tool in use when `key` is the first one pressed.
 fn chosen(key: KeyPress) -> Tool {
     let (app, mut stepper) = start();
     press(&app, &mut stepper, key)

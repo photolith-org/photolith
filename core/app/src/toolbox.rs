@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The tool strip as data: every tool in its slot, in the order image
-//! editors put them, with its name, icon and key, and which tool is in use.
-//! The tools themselves come with their phase; choosing one already works.
+//! Toolbox definitions, slot grouping, and active-tool selection.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,10 +10,10 @@ use crate::input::KeyPress;
 use crate::text::{Message, Text};
 use crate::topics::Rejection;
 
-/// A tool.
+/// Editor tool identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[expect(missing_docs, reason = "each tool's name says what it is")]
+#[expect(missing_docs, reason = "variant names are self-explanatory tool names")]
 pub enum Tool {
     Move,
     Artboard,
@@ -87,26 +85,19 @@ pub enum Tool {
     Zoom,
 }
 
-/// Whether a tool may be chosen. A gated one shows in its place,
-/// unavailable.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gate {
     Open,
     Gated,
 }
 
-/// One slot's tools: its key, and each tool with its name, icon and gate.
-/// The key chooses the slot; with Shift it cycles the slot's tools that
-/// can be chosen.
-type Slot = (
-    Option<&'static str>,
-    &'static [(Tool, Message, &'static str, Gate)],
-);
+/// `(shortcut_letter, &[(tool, label, icon, gate)])`
+type Slot = (Option<char>, &'static [(Tool, Message, &'static str, Gate)]);
 
-/// The slots from the top, as image editors have them.
+/// Slots from the top, as image editors have them.
 const SLOTS: [Slot; 21] = [
     (
-        Some("v"),
+        Some('v'),
         &[
             (Tool::Move, Message::ToolMove {}, "move", Gate::Open),
             (
@@ -118,7 +109,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("m"),
+        Some('m'),
         &[
             (
                 Tool::RectangularMarquee,
@@ -147,7 +138,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("l"),
+        Some('l'),
         &[
             (Tool::Lasso, Message::ToolLasso {}, "lasso", Gate::Open),
             (
@@ -165,7 +156,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("w"),
+        Some('w'),
         &[
             (
                 Tool::ObjectSelection,
@@ -188,7 +179,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("c"),
+        Some('c'),
         &[
             (Tool::Crop, Message::ToolCrop {}, "crop", Gate::Open),
             (
@@ -207,11 +198,11 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("k"),
+        Some('k'),
         &[(Tool::Frame, Message::ToolFrame {}, "frame", Gate::Open)],
     ),
     (
-        Some("i"),
+        Some('i'),
         &[
             (
                 Tool::Eyedropper,
@@ -231,7 +222,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("j"),
+        Some('j'),
         &[
             (
                 Tool::SpotHealingBrush,
@@ -262,7 +253,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("b"),
+        Some('b'),
         &[
             (Tool::Brush, Message::ToolBrush {}, "brush", Gate::Open),
             (Tool::Pencil, Message::ToolPencil {}, "pencil", Gate::Open),
@@ -281,7 +272,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("s"),
+        Some('s'),
         &[
             (
                 Tool::CloneStamp,
@@ -298,7 +289,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("y"),
+        Some('y'),
         &[
             (
                 Tool::HistoryBrush,
@@ -315,7 +306,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("e"),
+        Some('e'),
         &[
             (Tool::Eraser, Message::ToolEraser {}, "eraser", Gate::Open),
             (
@@ -333,7 +324,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("g"),
+        Some('g'),
         &[
             (
                 Tool::Gradient,
@@ -363,7 +354,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("o"),
+        Some('o'),
         &[
             (Tool::Dodge, Message::ToolDodge {}, "dodge", Gate::Open),
             (Tool::Burn, Message::ToolBurn {}, "flame", Gate::Open),
@@ -371,7 +362,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("p"),
+        Some('p'),
         &[
             (Tool::Pen, Message::ToolPen {}, "pen-tool", Gate::Open),
             (
@@ -407,7 +398,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("t"),
+        Some('t'),
         &[
             (
                 Tool::HorizontalType,
@@ -436,7 +427,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("a"),
+        Some('a'),
         &[
             (
                 Tool::PathSelection,
@@ -453,7 +444,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("u"),
+        Some('u'),
         &[
             (
                 Tool::Rectangle,
@@ -484,7 +475,7 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("h"),
+        Some('h'),
         &[
             (Tool::Hand, Message::ToolHand {}, "hand", Gate::Open),
             (
@@ -496,115 +487,106 @@ const SLOTS: [Slot; 21] = [
         ],
     ),
     (
-        Some("z"),
+        Some('z'),
         &[(Tool::Zoom, Message::ToolZoom {}, "zoom-in", Gate::Open)],
     ),
 ];
 
-/// The tool strip as the user sees it.
+/// Published toolbox state rendered by the tool strip.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolsState {
-    /// The slots from the top.
+    /// Tool slots from top to bottom.
     pub slots: Vec<SlotEntry>,
-    /// The tool in use.
+    /// Currently active tool.
     pub active: Option<Tool>,
-    /// Marks a slot with more than one tool, for accessibility.
+    /// Accessible indicator label for multi-tool slots.
     pub more: Text,
-    /// What stands under the slots.
+    /// Controls anchored below the tool slots.
     pub foot: Foot,
 }
 
-/// What stands under the tools, as image editors have it: the foreground
-/// and background colors with a button to swap them and one to set them
-/// back to black and white, then quick mask and screen mode. None of them
-/// works yet, so each is shown in its place, unavailable.
+/// Lower tool-strip controls: color swatches, swap/reset, quick mask, and screen mode.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Foot {
-    /// The foreground color, in front.
+    /// Foreground color swatch.
     pub foreground: SwatchEntry,
-    /// The background color, behind it.
+    /// Background color swatch.
     pub background: SwatchEntry,
-    /// Swaps the two colors.
+    /// Swap foreground and background colors button.
     pub swap: ControlEntry,
-    /// Sets the colors to black and white.
+    /// Reset swatches to black/white button.
     pub reset: ControlEntry,
-    /// Edits the selection as a mask.
+    /// Quick mask mode toggle.
     pub quick_mask: ControlEntry,
-    /// Changes the screen mode.
+    /// Screen mode cycle button.
     pub screen_mode: ControlEntry,
 }
 
-/// A color the strip shows.
+/// Color swatch displayed in the tool strip footer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwatchEntry {
-    /// The color: red, green and blue, encoded sRGB.
+    /// Encoded sRGB color.
     pub srgb: [u8; 3],
-    /// What it is.
+    /// Localized accessible name.
     pub name: Text,
-    /// What its tooltip says.
+    /// Localized tooltip.
     pub tooltip: Text,
-    /// Whether it can be changed.
+    /// `true` if interactive.
     pub available: bool,
 }
 
-/// A button under the tools.
+/// Auxiliary icon control in the tool strip footer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlEntry {
-    /// Its name.
+    /// Localized accessible name.
     pub name: Text,
-    /// Its icon in the project's set.
+    /// Icon name from the project icon set.
     pub icon: String,
-    /// What its tooltip says.
+    /// Localized tooltip.
     pub tooltip: Text,
-    /// Whether it can be used.
+    /// `true` if interactive.
     pub available: bool,
 }
 
-/// One slot of the strip.
+/// One slot in the tool strip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SlotEntry {
-    /// Its tools, in order.
+    /// Tools stacked in this slot in display order.
     pub tools: Vec<ToolEntry>,
-    /// The tool the slot shows.
+    /// Currently visible tool in this slot.
     pub front: Tool,
 }
 
-/// One tool.
+/// Display metadata for a single tool.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolEntry {
-    /// The tool.
+    /// Tool identifier.
     pub tool: Tool,
-    /// Its name.
+    /// Localized tool name.
     pub name: Text,
-    /// Its icon in the project's set.
+    /// Icon name from the project icon set.
     pub icon: String,
-    /// Its key as shown, if it has one.
+    /// Uppercase shortcut letter, if assigned.
     pub key: Option<String>,
-    /// What its tooltip says: the name and key, or why it is unavailable.
+    /// Localized tooltip including shortcut or unavailability reason.
     pub tooltip: Text,
-    /// Whether it can be chosen.
+    /// `true` if the tool can be selected.
     pub available: bool,
 }
 
-/// Which tool is in use and which each slot shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Toolbox {
     active: Tool,
-    /// The tool each slot shows, by slot.
-    fronts: Vec<Tool>,
+    fronts: [Tool; SLOTS.len()],
 }
 
 impl Default for Toolbox {
-    /// The move tool in use; each slot showing its first tool that can be
-    /// chosen, so a gated tool never hides the others behind it.
     fn default() -> Self {
-        let fronts = SLOTS
-            .iter()
-            .filter_map(|(_, tools)| {
-                let open = tools.iter().find(|(.., gate)| *gate == Gate::Open);
-                open.or(tools.first()).map(|(tool, ..)| *tool)
-            })
-            .collect();
+        // Default each slot to its first open tool so gated entries don't mask usable tools.
+        let fronts = SLOTS.map(|(_, tools)| {
+            let open = tools.iter().find(|(.., gate)| *gate == Gate::Open);
+            open.unwrap_or(&tools[0]).0
+        });
         Self {
             active: Tool::Move,
             fronts,
@@ -613,7 +595,6 @@ impl Default for Toolbox {
 }
 
 impl Toolbox {
-    /// Puts `tool` in use and in front of its slot.
     pub(crate) fn select(&mut self, tool: Tool) -> Result<(), Rejection> {
         let (slot, gate) = SLOTS
             .iter()
@@ -629,72 +610,75 @@ impl Toolbox {
             return Err(Rejection::ToolUnavailable { tool });
         }
         self.active = tool;
-        if let Some(front) = self.fronts.get_mut(slot) {
-            *front = tool;
-        }
+        self.fronts[slot] = tool;
         Ok(())
     }
 
-    /// The tool that `pressed` puts in use instead of the current one: the
-    /// one its slot shows or, with Shift while that is in use, the slot's
-    /// next one that can be chosen. `None` when it changes nothing.
+    /// Resolves a key press to a new tool (plain key selects slot front; Shift cycles when active).
     pub(crate) fn chosen_by(&self, pressed: &KeyPress) -> Option<Tool> {
         let held = pressed.modifiers;
-        // a key held down would go round its slot's tools
+        // Ignore repeats so holding a key does not rapidly cycle tools.
         if pressed.repeated || held.primary || held.alt {
             return None;
         }
-        let key = pressed.letter()?.to_string();
+        let key = pressed.letter()?;
         let (slot, (_, tools)) = SLOTS
             .iter()
             .enumerate()
-            .find(|(_, (known, _))| *known == Some(key.as_str()))?;
-        let open: Vec<Tool> = tools
+            .find(|(_, (known, _))| *known == Some(key))?;
+        let front = self.fronts[slot];
+        let mut open = tools
             .iter()
             .filter(|(.., gate)| *gate == Gate::Open)
-            .map(|(tool, ..)| *tool)
-            .collect();
-        let front = self.fronts.get(slot)?;
-        let at = open.iter().position(|tool| tool == front)?;
-        let step = usize::from(held.shift && *front == self.active);
-        let tool = *open.get((at + step) % open.len())?;
+            .map(|(tool, ..)| *tool);
+        let first = open.next()?;
+        let tool = if held.shift && front == self.active {
+            std::iter::once(first)
+                .chain(open)
+                .skip_while(|tool| *tool != front)
+                .nth(1)
+                .unwrap_or(first)
+        } else {
+            front
+        };
         (tool != self.active).then_some(tool)
     }
 
-    /// The strip in the words of `catalog`.
     pub(crate) fn state(&self, catalog: &Catalog) -> ToolsState {
         let slots = SLOTS
             .iter()
-            .zip(&self.fronts)
-            .map(|((key, tools), front)| SlotEntry {
-                tools: tools
-                    .iter()
-                    .map(|(tool, name, icon, gate)| {
-                        let name = catalog.text(name);
-                        let key = key.map(str::to_uppercase);
-                        let tooltip = match (gate, &key) {
-                            (Gate::Gated, _) => Message::Unavailable {
-                                name: name.as_str().to_owned(),
-                            },
-                            (Gate::Open, Some(key)) => Message::ToolWithKey {
-                                name: name.as_str().to_owned(),
+            .zip(self.fronts)
+            .map(|((key, tools), front)| {
+                let key = key.map(|letter| letter.to_ascii_uppercase().to_string());
+                SlotEntry {
+                    tools: tools
+                        .iter()
+                        .map(|(tool, name, icon, gate)| {
+                            let name = catalog.text(name);
+                            let tooltip = match (gate, &key) {
+                                (Gate::Gated, _) => Message::Unavailable {
+                                    name: name.as_str().to_owned(),
+                                },
+                                (Gate::Open, Some(key)) => Message::ToolWithKey {
+                                    name: name.as_str().to_owned(),
+                                    key: key.clone(),
+                                },
+                                (Gate::Open, None) => Message::ToolPlain {
+                                    name: name.as_str().to_owned(),
+                                },
+                            };
+                            ToolEntry {
+                                tool: *tool,
+                                tooltip: catalog.text(&tooltip),
+                                name,
+                                icon: (*icon).to_owned(),
                                 key: key.clone(),
-                            },
-                            (Gate::Open, None) => Message::ToolPlain {
-                                name: name.as_str().to_owned(),
-                            },
-                        };
-                        ToolEntry {
-                            tool: *tool,
-                            tooltip: catalog.text(&tooltip),
-                            name,
-                            icon: (*icon).to_owned(),
-                            key,
-                            available: *gate == Gate::Open,
-                        }
-                    })
-                    .collect(),
-                front: *front,
+                                available: *gate == Gate::Open,
+                            }
+                        })
+                        .collect(),
+                    front,
+                }
             })
             .collect();
         ToolsState {
@@ -706,8 +690,7 @@ impl Toolbox {
     }
 }
 
-/// The strip's foot in the words of `catalog`. The colors are the usual
-/// defaults until colors can be chosen.
+/// The usual default colors until colors can be chosen.
 fn foot(catalog: &Catalog) -> Foot {
     let words = |name: &Message| {
         let name = catalog.text(name);
@@ -780,7 +763,7 @@ mod tests {
     #[test]
     fn a_key_chooses_its_slot_and_shift_goes_round_what_can_be_chosen() {
         for (key, tools) in &SLOTS {
-            let Some(key) = key else {
+            let Some(key) = key.map(String::from) else {
                 continue;
             };
             let open: Vec<Tool> = tools
@@ -789,7 +772,7 @@ mod tests {
                 .map(|(tool, ..)| *tool)
                 .collect();
             let mut toolbox = Toolbox::default();
-            if let Some(tool) = toolbox.chosen_by(&pressed(key, false)) {
+            if let Some(tool) = toolbox.chosen_by(&pressed(&key, false)) {
                 toolbox.select(tool).unwrap();
             }
             if open.is_empty() {
@@ -798,13 +781,13 @@ mod tests {
             }
             let mut seen = vec![toolbox.active];
             for _ in 1..open.len() {
-                let tool = toolbox.chosen_by(&pressed(key, true)).unwrap();
+                let tool = toolbox.chosen_by(&pressed(&key, true)).unwrap();
                 toolbox.select(tool).unwrap();
                 seen.push(tool);
             }
             assert_eq!(seen, open, "{key}");
             // and round again, unless there is only the one
-            let next = toolbox.chosen_by(&pressed(key, true));
+            let next = toolbox.chosen_by(&pressed(&key, true));
             assert_eq!(next, (open.len() > 1).then(|| open[0]), "{key}");
         }
     }

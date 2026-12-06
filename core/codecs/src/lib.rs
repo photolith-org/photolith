@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Other image formats behind one interface, one cargo feature each.
+//! Non-PSD image codecs behind one interface, gated by cargo feature.
 //!
-//! A file is recognized by its content. Opening it reads only the header, so
-//! that the caller can weigh the size of the image before any pixel is
-//! decoded.
+//! Formats are detected by content. [`open`] parses only the header so callers can check memory
+//! bounds before decoding pixels.
 
 use std::error::Error;
 use std::fmt;
@@ -15,48 +14,44 @@ use photolith_pixels::{AllocationError, Canvas, PixelFormat, TileGrid, Watch, Wr
 #[cfg(feature = "png")]
 mod png;
 
-/// What an image file holds, known from its header.
+/// Image metadata read from the file header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageInfo {
-    /// The number of pixel columns.
+    /// Width in pixels.
     pub width: u32,
-    /// The number of pixel rows.
+    /// Height in pixels.
     pub height: u32,
-    /// The format the pixels are decoded into.
+    /// Decoded pixel format.
     pub format: PixelFormat,
-    /// Whether the file stores more bits per channel than `format` keeps, so
-    /// that decoding rounds each channel to fewer bits.
+    /// `true` when source bit depth exceeds `format` and samples are rounded down.
     pub narrowed: bool,
-    /// The memory in bytes that decoding needs at its peak in addition to
-    /// the decoded pixels themselves.
+    /// Peak scratch memory in bytes required during decode, excluding the output [`TileGrid`].
     pub working_bytes: u64,
 }
 
-/// A decoded image.
+/// Decoded image pixels and metadata.
 #[derive(Clone, Debug)]
 pub struct Image {
-    /// What the header said.
+    /// Header metadata.
     pub info: ImageInfo,
-    /// The pixels, with the image's top-left pixel at the origin.
+    /// Decoded pixels placed at canvas origin `(0, 0)`.
     pub pixels: TileGrid<Canvas>,
-    /// The color profile embedded in the file, as the bytes of an ICC
-    /// profile, when there is one.
+    /// Embedded ICC profile bytes, if present.
     pub profile: Option<Vec<u8>>,
 }
 
-/// Why an image could not be opened or decoded.
+/// Image open or decode error.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodeError {
-    /// The content is not in any format this build reads.
+    /// Unrecognized file signature.
     Unrecognized,
-    /// The file is recognized but broken or cut short. The text describes the
-    /// problem for the log.
+    /// Corrupt or truncated file; payload is for diagnostics.
     Damaged(String),
-    /// Memory for the pixels could not be obtained.
+    /// Pixel buffer allocation failed.
     Memory(AllocationError),
-    /// The caller stopped the decode.
+    /// Decode stopped via the progress callback.
     Cancelled,
-    /// The decoder contradicted itself. The text describes how, for the log.
+    /// Internal decoder invariant violation; payload is for diagnostics.
     Defect(String),
 }
 
@@ -89,45 +84,38 @@ impl From<WriteError> for DecodeError {
     }
 }
 
-/// An image file whose header has been read.
+/// Image decoder with its header already parsed.
 pub trait Decode {
-    /// What the header said.
+    /// Parsed header metadata.
     fn info(&self) -> ImageInfo;
 
-    /// Decodes the pixels. `watch` is called as the work advances and can
-    /// stop it.
+    /// Decodes pixels into a [`TileGrid`], reporting progress and checking cancellation via `watch`.
     ///
     /// # Errors
     ///
-    /// Fails when the file is damaged, when memory runs out, or with
-    /// [`DecodeError::Cancelled`] when `watch` stopped the work.
+    /// Returns [`DecodeError::Damaged`], [`DecodeError::Memory`], [`DecodeError::Defect`], or
+    /// [`DecodeError::Cancelled`] if `watch` returns [`std::ops::ControlFlow::Break`].
     fn decode(self: Box<Self>, watch: &mut Watch<'_>) -> Result<Image, DecodeError>;
 }
 
-/// An image file with its header read, or the reason it could not be.
 type Opened<'a> = Result<Box<dyn Decode + 'a>, DecodeError>;
 
-/// One image format this build reads.
 struct Format {
-    /// Whether the content starts like a file of this format.
     recognizes: fn(&[u8]) -> bool,
-    /// Reads the header.
     open: for<'a> fn(&'a [u8]) -> Opened<'a>,
 }
 
-/// Every format this build reads. Adding a format means adding its entry.
 const FORMATS: &[Format] = &[
     #[cfg(feature = "png")]
     png::FORMAT,
 ];
 
-/// Recognizes the format of `bytes`, the whole content of an image file, and
-/// reads its header.
+/// Sniffs `bytes` and parses the matching format's header.
 ///
 /// # Errors
 ///
-/// Fails with [`DecodeError::Unrecognized`] when no format matches, and with
-/// [`DecodeError::Damaged`] when the header is broken.
+/// Returns [`DecodeError::Unrecognized`] if no format matches, or [`DecodeError::Damaged`] if the
+/// header is invalid.
 pub fn open(bytes: &[u8]) -> Result<Box<dyn Decode + '_>, DecodeError> {
     let format = FORMATS
         .iter()

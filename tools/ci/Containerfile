@@ -1,14 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The reference environment for `cargo xtask check`. CI runs the check in this
-# image; anyone may use it locally, nobody has to.
-#
-# Build from the repository root:
-#   podman build -f tools/ci/Containerfile -t photolith-ci .
-#
-# The tool versions below are the ones `cargo xtask setup` installs; a test in
-# xtask fails if the two disagree.
+# Reference container image for `cargo xtask check` (used by CI).
+# Build: podman build -f tools/ci/Containerfile -t photolith-ci .
+# Tool versions must match xtask/src/setup.rs (verified by unit test).
 
 FROM registry.fedoraproject.org/fedora:45@sha256:b174cd5906c712f59a675cc85ea2ca8ff3bcf3643f1a1f3bc4e14dc28bcf1872
 
@@ -20,7 +15,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
 
-# The checksum is the one published beside the installer:
+# Official rustup-init checksum:
 # https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init.sha256
 ARG RUSTUP_VERSION=1.29.3
 ARG RUSTUP_SHA256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
@@ -31,8 +26,7 @@ RUN curl -fsSL -o /tmp/rustup-init \
     && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none \
     && rm /tmp/rustup-init
 
-# The Rust version, components and targets come from the repository's own
-# toolchain file, so they are stated in one place.
+# Install the pinned toolchain, components, and targets from rust-toolchain.toml.
 WORKDIR /opt/toolchain
 COPY rust-toolchain.toml .
 RUN rustup install

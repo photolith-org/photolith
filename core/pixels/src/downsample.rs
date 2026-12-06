@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Halving an image, for the reduced copies a zoomed-out view is made from.
+//! 2x box downsampling for mip levels.
 
 use std::error::Error;
 use std::fmt;
@@ -10,17 +10,16 @@ use crate::buffer::{FormatMismatch, PixelBuffer};
 use crate::format::Depth;
 use crate::geometry::Space;
 
-/// The two buffers given to [`downsample_2x`] do not fit each other.
+/// Error returned by [`downsample_2x`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownsampleError {
-    /// The buffers are not in the same format.
+    /// Source and target formats differ.
     Format(FormatMismatch),
-    /// The source is not exactly twice as wide and twice as high as the
-    /// target.
+    /// Source dimensions are not exactly twice the target's.
     Size {
-        /// Width and height of the source in pixels.
+        /// Source `(width, height)` in pixels.
         source: (u32, u32),
-        /// Width and height of the target in pixels.
+        /// Target `(width, height)` in pixels.
         target: (u32, u32),
     },
 }
@@ -46,18 +45,15 @@ impl From<FormatMismatch> for DownsampleError {
     }
 }
 
-/// Writes into `target` the image in `source` at half the size: each target
-/// pixel is the mean of the two-by-two block of source pixels it replaces.
+/// Downsamples `source` by 2x into `target` using a 2x2 box mean.
 ///
-/// With an alpha channel the colors are weighted by their alpha, so a fully
-/// transparent pixel lends no color to its neighbors, and alpha itself is the
-/// plain mean. The positions of the two buffers are not compared; they may
-/// lie in different spaces.
+/// With straight alpha, color channels are alpha-weighted so transparent pixels do not bleed into
+/// neighbors, and alpha is averaged directly. Buffer origins and coordinate spaces are ignored.
 ///
 /// # Errors
 ///
-/// Fails, leaving `target` unchanged, when the formats differ or the source
-/// is not exactly twice the target's width and height.
+/// Fails (leaving `target` unchanged) if formats differ or `source` is not exactly twice `target`'s
+/// width and height.
 pub fn downsample_2x<A: Space, B: Space>(
     source: &PixelBuffer<A>,
     target: &mut PixelBuffer<B>,
@@ -91,10 +87,9 @@ pub fn downsample_2x<A: Space, B: Space>(
     Ok(())
 }
 
-/// The rounded mean of each two-by-two block, channel by channel.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "the rounded mean of four bytes is at most 255"
+    reason = "rounded mean of four u8 values fits in u8"
 )]
 fn mean_u8(upper: &[u8], lower: &[u8], out: &mut [u8], channels: usize) {
     let blocks = upper
@@ -111,11 +106,10 @@ fn mean_u8(upper: &[u8], lower: &[u8], out: &mut [u8], channels: usize) {
     }
 }
 
-/// As [`mean_u8`] for pixels whose last channel is straight alpha: each color
-/// is the mean weighted by alpha, and a block with no alpha at all is zero.
+/// Straight-alpha 2x2 box filter: color channels are alpha-weighted; fully transparent blocks output 0.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "a mean of bytes, weighted or not, is at most 255"
+    reason = "weighted mean of u8 values fits in u8"
 )]
 fn alpha_weighted_mean_u8(upper: &[u8], lower: &[u8], out: &mut [u8], channels: usize) {
     let alpha = channels - 1;

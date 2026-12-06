@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The message catalogs and the making of text from them.
+//! Compiled-in Fluent message catalogs and text formatting.
 
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
@@ -9,16 +9,12 @@ use unic_langid::LanguageIdentifier;
 
 use crate::text::{Bytes, Message, Text, Value};
 
-/// A language the app is translated into: its tag and its messages in
-/// Fluent syntax. The catalogs are part of the program, so that the core
-/// reads no file to show a text.
 struct Translation {
     tag: &'static str,
     messages: &'static str,
 }
 
-/// Every translation. The first is the one the others fall back on. Adding
-/// a language means adding its entry.
+/// First entry is the fallback locale.
 const TRANSLATIONS: &[Translation] = &[Translation {
     tag: "en",
     messages: include_str!("../../../locales/en/app.ftl"),
@@ -27,24 +23,19 @@ const TRANSLATIONS: &[Translation] = &[Translation {
 fn bundle(translation: &Translation) -> FluentBundle<FluentResource> {
     let language: LanguageIdentifier = translation.tag.parse().unwrap_or_default();
     let mut bundle = FluentBundle::new_concurrent(vec![language]);
-    // A catalog with a mistake in it still yields its sound messages. The
-    // tests fail on any mistake, so none reaches a build that is released.
+    // Keep valid messages if a catalog has syntax errors; tests reject any parse errors.
     let resource =
         FluentResource::try_new(translation.messages.to_owned()).unwrap_or_else(|(sound, _)| sound);
     bundle.add_resource_overriding(resource);
     bundle
 }
 
-/// The largest whole number of bytes shown as bytes; from there on a size is
-/// shown in a larger unit. Sizes use decimal units, a thousand to the next.
+/// Decimal SI units (1000-based) for file/memory sizes.
 const UNIT_STEP: u64 = 1000;
 
-/// The message that shows `size` and the amount it shows, in the largest
-/// unit that keeps the amount at one or more, with one digit after the
-/// decimal point.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "a size is shown to one decimal place, far coarser than the precision lost"
+    reason = "formatted to one decimal place, well below f64 precision loss"
 )]
 fn size_message(size: Bytes) -> (&'static str, f64) {
     const UNITS: [&str; 3] = ["size-kilobytes", "size-megabytes", "size-gigabytes"];
@@ -60,18 +51,15 @@ fn size_message(size: Bytes) -> (&'static str, f64) {
     (UNITS[unit], (amount * 10.0).round() / 10.0)
 }
 
-/// The messages of one language, with the first translation behind it for
-/// any message that language lacks.
+/// Active locale message catalog with English fallback.
 pub struct Catalog {
     chosen: FluentBundle<FluentResource>,
     fallback: FluentBundle<FluentResource>,
 }
 
 impl Catalog {
-    /// The catalog for the first of `preferred` that the app is translated
-    /// into. `preferred` holds language tags such as `de-AT`, the most
-    /// wanted first; a translation matches a tag when their languages are
-    /// the same.
+    /// Selects the first available translation matching `preferred` BCP-47 tags by language,
+    /// falling back to English.
     #[must_use]
     pub fn new(preferred: &[&str]) -> Self {
         let languages = preferred
@@ -91,7 +79,7 @@ impl Catalog {
         }
     }
 
-    /// The text of `message` in this catalog's language.
+    /// Formats `message` using the active catalog.
     #[must_use]
     pub fn text(&self, message: &Message) -> Text {
         let mut arguments = FluentArgs::new();
@@ -102,8 +90,7 @@ impl Catalog {
             }
         }
         let text = self.format(message.id(), &arguments);
-        // A message that no catalog holds shows as its identifier: wrong,
-        // but visible and traceable. The tests rule it out.
+        // Surface the message ID if missing from all catalogs; tests rule this out.
         Text::new(
             message.id(),
             text.unwrap_or_else(|| message.id().to_owned()),
@@ -118,8 +105,6 @@ impl Catalog {
             .unwrap_or_else(|| amount.to_string())
     }
 
-    /// The message `id` with `arguments` filled in, from the chosen language
-    /// or else from the fallback.
     fn format(&self, id: &str, arguments: &FluentArgs<'_>) -> Option<String> {
         [&self.chosen, &self.fallback]
             .into_iter()
@@ -144,8 +129,7 @@ mod tests {
     use super::{Catalog, TRANSLATIONS, bundle, size_message};
     use crate::text::{Bytes, Message};
 
-    /// The text without the marks that keep a value's writing direction
-    /// from mixing with the sentence around it.
+    /// Strip Fluent bidi isolation marks (FSI/PDI).
     fn plain(text: &str) -> String {
         text.replace(['\u{2068}', '\u{2069}'], "")
     }
@@ -159,10 +143,7 @@ mod tests {
         }
     }
 
-    /// The identifiers of the messages a catalog defines. In Fluent a
-    /// message starts at the beginning of a line with its identifier;
-    /// comments start with `#`, terms with `-`, and everything that belongs
-    /// to a message is indented.
+    /// Top-level Fluent message IDs start with an ASCII letter at column 0.
     fn defined(messages: &str) -> BTreeSet<String> {
         let starts_a_message =
             |line: &&str| line.starts_with(|first: char| first.is_ascii_alphabetic());

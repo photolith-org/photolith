@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A rectangle of pixels that carries its format and its position.
+//! Contiguous pixel buffers paired with format and bounds.
 
 use std::error::Error;
 use std::fmt;
@@ -10,12 +10,10 @@ use std::ops::ControlFlow;
 use crate::format::PixelFormat;
 use crate::geometry::{Rect, Space};
 
-/// Pixel memory could not be obtained: the size does not fit the address
-/// space, or the system refused it.
+/// Pixel memory allocation failure (exceeds address space or OOM).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AllocationError {
-    /// The number of bytes that were asked for, saturated at the largest
-    /// value the type holds.
+    /// Requested byte count, saturated at `u64::MAX`.
     pub bytes: u64,
 }
 
@@ -27,12 +25,12 @@ impl fmt::Display for AllocationError {
 
 impl Error for AllocationError {}
 
-/// Two blocks of pixels that must share a format do not.
+/// Error returned when two buffers do not share a [`PixelFormat`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormatMismatch {
-    /// The format the operation works in.
+    /// Expected format.
     pub expected: PixelFormat,
-    /// The format it was given.
+    /// Actual format.
     pub found: PixelFormat,
 }
 
@@ -49,7 +47,6 @@ impl fmt::Display for FormatMismatch {
 impl Error for FormatMismatch {}
 
 impl FormatMismatch {
-    /// Passes when `found` is `expected`.
     pub(crate) fn check(expected: PixelFormat, found: PixelFormat) -> Result<(), Self> {
         if expected == found {
             Ok(())
@@ -59,21 +56,19 @@ impl FormatMismatch {
     }
 }
 
-/// How far a long operation over pixels has come.
+/// Progress of a pixel operation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
-    /// Pixels finished so far.
+    /// Pixels completed.
     pub done: u64,
-    /// Pixels to do in all.
+    /// Total pixels.
     pub total: u64,
 }
 
-/// What a long operation calls as it advances. Returning
-/// [`ControlFlow::Break`] stops the operation.
+/// Progress and cancellation callback; returning [`ControlFlow::Break`] cancels.
 pub type Watch<'a> = dyn FnMut(Progress) -> ControlFlow<()> + 'a;
 
-/// `bytes` zeroed bytes. Sizes reach this from files and from user input, so
-/// a size that cannot be had is an error and never an abort.
+/// Sizes can come from untrusted files, so fail instead of aborting on OOM.
 pub(crate) fn zeroed(bytes: u64) -> Result<Vec<u8>, AllocationError> {
     let error = AllocationError { bytes };
     let len = usize::try_from(bytes).map_err(|_| error)?;
@@ -83,8 +78,7 @@ pub(crate) fn zeroed(bytes: u64) -> Result<Vec<u8>, AllocationError> {
     Ok(memory)
 }
 
-/// The pixels of one rectangle in the space `S`, row by row from the top,
-/// each row from the left, each pixel laid out as its format says.
+/// Contiguous row-major pixel buffer covering `rect` in space `S`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PixelBuffer<S: Space> {
     format: PixelFormat,
@@ -93,11 +87,11 @@ pub struct PixelBuffer<S: Space> {
 }
 
 impl<S: Space> PixelBuffer<S> {
-    /// A buffer covering `rect` with every channel of every pixel zero.
+    /// Allocates a zero-initialized buffer for `rect`.
     ///
     /// # Errors
     ///
-    /// Fails when the memory for it cannot be obtained.
+    /// Returns [`AllocationError`] if the byte size overflows `usize` or allocation fails.
     pub fn new(format: PixelFormat, rect: Rect<S>) -> Result<Self, AllocationError> {
         let per_pixel = u64::try_from(format.bytes_per_pixel()).unwrap_or(u64::MAX);
         let bytes = zeroed(rect.area().saturating_mul(per_pixel))?;
@@ -108,9 +102,7 @@ impl<S: Space> PixelBuffer<S> {
         })
     }
 
-    /// The same pixels declared to lie in the space `T`. An explicit
-    /// conversion for the places where two spaces coincide; it moves and
-    /// copies nothing.
+    /// Re-tags the buffer into space `T` without copying.
     #[must_use]
     pub fn retag<T: Space>(self) -> PixelBuffer<T> {
         PixelBuffer {
@@ -120,31 +112,31 @@ impl<S: Space> PixelBuffer<S> {
         }
     }
 
-    /// The layout of each pixel.
+    /// Pixel format.
     #[must_use]
     pub const fn format(&self) -> PixelFormat {
         self.format
     }
 
-    /// The rectangle the buffer covers.
+    /// Covered rectangle in space `S`.
     #[must_use]
     pub const fn rect(&self) -> Rect<S> {
         self.rect
     }
 
-    /// The number of bytes in one row.
+    /// Stride of one row in bytes.
     #[must_use]
     pub fn row_bytes(&self) -> usize {
         crate::index(self.rect.width()) * self.format.bytes_per_pixel()
     }
 
-    /// All pixels, `row_bytes` bytes per row.
+    /// Raw pixel bytes in row-major order (`row_bytes()` per row).
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// All pixels for writing, `row_bytes` bytes per row.
+    /// Mutable raw pixel bytes in row-major order (`row_bytes()` per row).
     #[must_use]
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The platform services kept in memory, for tests and for hosts that have
-//! nothing better: everything is lost when the app ends.
+//! In-memory implementations of host service traits for tests and headless runs.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, PoisonError};
@@ -11,13 +10,12 @@ use std::time::Duration;
 use crate::command::FileToken;
 use crate::services::{Clock, Files, LogSink, Place, Store};
 
-/// Files held in memory, named by their tokens. The name shown for a file
-/// is the part of its token after the last `/`.
+/// In-memory [`Files`] keyed by token string; display names use the substring after the last `/`.
 #[derive(Debug, Default)]
 pub struct MemoryFiles(Mutex<HashMap<String, Vec<u8>>>);
 
 impl MemoryFiles {
-    /// Stores `content` under `token`, replacing what was there.
+    /// Inserts or replaces file bytes for `token`.
     pub fn insert(&self, token: &str, content: Vec<u8>) {
         let mut files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         files.insert(token.to_owned(), content);
@@ -38,7 +36,7 @@ impl Files for MemoryFiles {
     }
 }
 
-/// The app's own files, held in memory.
+/// In-memory [`Store`] partitioned by [`Place`] and filename.
 #[derive(Debug, Default)]
 pub struct MemoryStore(Mutex<BTreeMap<(Place, String), Vec<u8>>>);
 
@@ -55,12 +53,12 @@ impl Store for MemoryStore {
     }
 }
 
-/// A clock that moves only when told to.
+/// Deterministic [`Clock`] advanced manually.
 #[derive(Debug, Default)]
 pub struct ManualClock(Mutex<Duration>);
 
 impl ManualClock {
-    /// Moves the clock forward by `step`.
+    /// Advances the clock by `step`.
     pub fn advance(&self, step: Duration) {
         let mut now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         *now += step;
@@ -73,12 +71,12 @@ impl Clock for ManualClock {
     }
 }
 
-/// Log lines kept in memory.
+/// In-memory [`LogSink`] capturing appended lines.
 #[derive(Debug, Default)]
 pub struct MemoryLog(Mutex<Vec<String>>);
 
 impl MemoryLog {
-    /// Every line so far.
+    /// Returns a snapshot of all recorded lines.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         self.0

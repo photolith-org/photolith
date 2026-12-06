@@ -1,20 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Measures the core with `tools/bench`, or the frames of the window on
-//! this machine's display with the app itself.
+//! Runs core benchmarks (`tools/bench`) or window pan-pacing measurements (`--window`).
 
 use std::fs;
 
 use crate::command::{self, Failure, Result};
 use crate::{sample, workspace};
 
-/// Where the app's settings are while it is measured, under the workspace
-/// root, so that the developer's own are neither read nor changed.
+/// Isolated XDG home under target/ so benchmarks do not touch user config.
 const SETTINGS: &str = "target/bench";
 
-/// Makes the large sample, so that it is always the current one, and
-/// measures with it what `options` ask for.
 pub(crate) fn run(options: &[String]) -> Result<()> {
     match options {
         [] => core(&sample::make("large-image")?),
@@ -29,7 +25,6 @@ fn core(image: &str) -> Result<()> {
     command::run(command::cargo(), &args)
 }
 
-/// Measures the window, which opens a copy of `image` beside it.
 fn window(image: &str) -> Result<()> {
     let build = ["build", "--release", "--locked"];
     let package = ["--package", "photolith-gtk", "--features", "devtools"];

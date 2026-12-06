@@ -1,78 +1,64 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Where the document is on screen: the zoom, the pan, and the grid of
-//! screen tiles that follows from them.
+//! Viewport projection: zoom, pan, margins, and screen-tile grids.
 
 use photolith_document::CanvasSize;
 use photolith_pixels::{Point, Rect, Space};
 
-/// Device pixels of the area the document is shown in, the origin at its
-/// top-left corner.
+use crate::glass::GLASS_MARGIN;
+
+/// Viewport device-pixel space: origin at top-left, +x right, +y down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Viewport {}
 
 impl Space for Viewport {}
 
-/// The canvas scaled to device pixels at one zoom, the origin at the
-/// canvas's top-left corner. Screen tiles are laid out in this space.
+/// Scaled canvas space in device pixels at a specific zoom: origin at canvas top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Zoomed {}
 
 impl Space for Zoomed {}
 
-/// The edge of a screen tile in device pixels. Provisional: no measurement
-/// has chosen it yet.
+/// Screen tile edge length in device pixels (provisional until benchmarked).
 pub const SCREEN_TILE: u32 = 256;
 
-/// The longest the zoomed canvas may be in device pixels: half the
-/// coordinate range, so that positions on it and around it stay
-/// coordinates. A canvas longer than 16,777,216 pixels therefore stops
-/// short of the largest zoom.
+/// Half the `i32` range, so positions on and around the zoomed canvas stay `i32`.
+/// A canvas longer than 16,777,216 px stops short of the largest zoom.
 const MAX_EXTENT: u32 = 1 << 30;
 
-/// The longest side of the base, the copy of the whole canvas at a low
-/// resolution that lies under every view while its own tiles are made, in
-/// device pixels: 2048, at most 16 MB of tiles, and half a 4K screen's
-/// width, so a canvas fitted to such a screen is shown at most twice
-/// enlarged until it is sharp. Chosen.
+/// Longest side of the low-resolution base in device pixels. Chosen: at most 16 MiB of
+/// tiles and half a 4K screen's width, so a fitted canvas is enlarged at most twice.
 pub const BASE_EXTENT: u32 = 2048;
 
-/// The longest side of the glass, the copy of the whole canvas that shows
-/// blurred through the chrome with transparency effects on, in its own
-/// pixels: 128. Chosen: on a large image at 100% one of its pixels spans
-/// tens of device pixels, so stretched it is a soft wash of the image's
-/// colors, and it is small enough to blur once for each document.
+/// Longest side of the glass in its own pixels. Chosen: a soft wash when stretched,
+/// and small enough to blur once per document.
 pub const GLASS_EXTENT: u32 = 128;
 
-/// How much of the canvas stays inside the viewport when the view is panned
-/// away, in device pixels.
+/// Minimum canvas overlap kept inside the clear viewport when panning, in device pixels.
 const KEPT_IN_VIEW: u32 = 32;
 
-/// The whole number in `value`. The conversion saturates at the ends of the
-/// range and turns a value that is not a number into zero.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "callers pass a value they have already rounded"
+    reason = "callers pass rounded values"
 )]
 fn whole(value: f64) -> i32 {
     value as i32
 }
 
-/// The magnification of the view: device pixels per document pixel.
+/// Viewport zoom factor in device pixels per document pixel.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct Zoom(f64);
 
 impl Zoom {
-    /// The smallest zoom, 1%.
+    /// Minimum zoom (1%).
     pub const MIN: Self = Self(0.01);
-    /// The largest zoom, 6400%.
+    /// Maximum zoom (6400%).
     pub const MAX: Self = Self(64.0);
-    /// 100%: one document pixel is one device pixel.
+    /// 100% zoom (1:1 device to document pixels).
     pub const ACTUAL: Self = Self(1.0);
 
-    /// The zooms that stepping moves through: the customary series of
-    /// professional image editors.
+    /// Standard zoom stop table.
     const STOPS: [f64; 25] = [
         0.01,
         0.02,
@@ -101,8 +87,7 @@ impl Zoom {
         64.0,
     ];
 
-    /// The zoom nearest to `factor` within the range, or `None` when
-    /// `factor` is not a finite number.
+    /// Clamps a finite `factor` to `[MIN, MAX]`; returns `None` for NaN or infinity.
     #[must_use]
     pub fn clamped(factor: f64) -> Option<Self> {
         factor
@@ -110,58 +95,58 @@ impl Zoom {
             .then(|| Self(factor.clamp(Self::MIN.0, Self::MAX.0)))
     }
 
-    /// Device pixels per document pixel.
+    /// Zoom factor in device pixels per document pixel.
     #[must_use]
     pub const fn factor(self) -> f64 {
         self.0
     }
 
-    /// The next stop above this zoom, or the largest zoom.
+    /// Next zoom stop above `self`, clamped at [`Self::MAX`].
     #[must_use]
     pub fn stepped_in(self) -> Self {
         let next = Self::STOPS.iter().find(|&&stop| stop > self.0);
         Self(next.copied().unwrap_or(Self::MAX.0))
     }
 
-    /// The next stop below this zoom, or the smallest zoom.
+    /// Next zoom stop below `self`, clamped at [`Self::MIN`].
     #[must_use]
     pub fn stepped_out(self) -> Self {
         let next = Self::STOPS.iter().rev().find(|&&stop| stop < self.0);
         Self(next.copied().unwrap_or(Self::MIN.0))
     }
 
-    /// This zoom, lowered where `canvas` is too long to be shown at it.
     fn limited_to(self, canvas: CanvasSize) -> Self {
         let longest = canvas.width().max(canvas.height());
         Self(self.0.min(f64::from(MAX_EXTENT) / f64::from(longest)))
     }
 }
 
-/// The size of the viewport in device pixels.
+/// Viewport dimensions in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewportSize {
-    /// The number of device-pixel columns.
+    /// Width in device pixels.
     pub width: u32,
-    /// The number of device-pixel rows.
+    /// Height in device pixels.
     pub height: u32,
 }
 
-/// Strips along the viewport's edges that something floats over, in device
-/// pixels. A fitted canvas keeps clear of them; panning does not.
+/// Edge insets occluded by floating UI in device pixels.
+///
+/// Fit and scrollbar calculations use the uncovered area; panning may move the canvas beneath margins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Margins {
-    /// Covered from the top edge down.
+    /// Top inset in device pixels.
     pub top: u32,
-    /// Covered from the bottom edge up.
+    /// Bottom inset in device pixels.
     pub bottom: u32,
-    /// Covered from the left edge in.
+    /// Left inset in device pixels.
     pub left: u32,
-    /// Covered from the right edge in.
+    /// Right inset in device pixels.
     pub right: u32,
 }
 
 impl Margins {
-    /// Nothing covered.
+    /// Zero insets on all edges.
     pub const NONE: Self = Self {
         top: 0,
         bottom: 0,
@@ -170,58 +155,51 @@ impl Margins {
     };
 }
 
-/// Where a view stands over its canvas along one axis, as a scroll bar
-/// shows it, in device pixels from the canvas's start edge at the view's
-/// zoom. The canvas and the stretch shown run together from `start` to
-/// `end`; the view shows `page` of that from `position`.
+/// Scrollbar axis metrics in zoomed device pixels relative to the canvas start edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Span {
-    /// Where the canvas or the stretch shown begins, whichever is first.
+    /// Start of the combined canvas and visible range.
     pub start: f64,
-    /// Where the canvas or the stretch shown ends, whichever is last.
+    /// End of the combined canvas and visible range.
     pub end: f64,
-    /// How much the view shows: the viewport's length.
+    /// Visible viewport extent along this axis.
     pub page: f64,
-    /// Where the stretch shown begins.
+    /// Start of the visible range.
     pub position: f64,
 }
 
-/// A position in the viewport in device pixels, which may lie between
-/// pixels: the pointer, or the center of a pinch.
+/// Sub-pixel viewport position in device pixels (pointer or pinch anchor).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
-    /// Distance from the left edge.
+    /// Distance from left edge in device pixels.
     pub x: f64,
-    /// Distance from the top edge.
+    /// Distance from top edge in device pixels.
     pub y: f64,
 }
 
-/// A rectangle in the viewport in device pixels whose edges may lie between
-/// pixels.
+/// Sub-pixel viewport rectangle in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Area {
-    /// The left edge.
+    /// Left edge in device pixels.
     pub x: f64,
-    /// The top edge.
+    /// Top edge in device pixels.
     pub y: f64,
-    /// The width.
+    /// Width in device pixels.
     pub width: f64,
-    /// The height.
+    /// Height in device pixels.
     pub height: f64,
 }
 
-/// The position of a screen tile in its grid, counted in tiles from the one
-/// at the canvas's top-left corner.
+/// Tile index in a [`ScreenGrid`], counted from the canvas top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScreenTileCoord {
-    /// Tiles from the left.
+    /// Column index.
     pub x: u32,
-    /// Tiles from the top.
+    /// Row index.
     pub y: u32,
 }
 
-/// The screen tiles of one canvas at one zoom. Panning moves the grid;
-/// another zoom is another grid.
+/// Screen-tile grid for one canvas at one zoom level.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScreenGrid {
     canvas: CanvasSize,
@@ -229,8 +207,7 @@ pub struct ScreenGrid {
 }
 
 impl ScreenGrid {
-    /// The grid for `canvas` at `zoom`, or at the largest zoom the canvas
-    /// can be shown at when that is lower.
+    /// Creates a grid for `canvas` at `zoom`, capped so extent stays within coordinate bounds.
     #[must_use]
     pub fn new(canvas: CanvasSize, zoom: Zoom) -> Self {
         Self {
@@ -239,28 +216,25 @@ impl ScreenGrid {
         }
     }
 
-    /// The grid of the base of `canvas`: the whole canvas no longer than
-    /// [`BASE_EXTENT`] each way, and never enlarged.
+    /// Low-resolution base grid fitting `canvas` inside [`BASE_EXTENT`] without upscaling.
     #[must_use]
     pub fn base(canvas: CanvasSize) -> Self {
         Self::fitted(canvas, BASE_EXTENT)
     }
 
-    /// The grid of the glass of `canvas`: the whole canvas no longer than
-    /// [`GLASS_EXTENT`] each way, and never enlarged, so one tile.
+    /// Single-tile glass grid fitting `canvas` inside [`GLASS_EXTENT`] without upscaling.
     #[must_use]
     pub fn glass(canvas: CanvasSize) -> Self {
         Self::fitted(canvas, GLASS_EXTENT)
     }
 
-    /// The whole canvas no longer than `extent` each way, never enlarged.
     fn fitted(canvas: CanvasSize, extent: u32) -> Self {
         let longest = canvas.width().max(canvas.height());
         let factor = (f64::from(extent) / f64::from(longest)).min(1.0);
         Self::new(canvas, Zoom::clamped(factor).unwrap_or(Zoom::MIN))
     }
 
-    /// Every tile of the grid, by rows from the top.
+    /// All tile coordinates in row-major order.
     #[must_use]
     pub fn every(&self) -> Vec<ScreenTileCoord> {
         let extent = self.extent();
@@ -271,20 +245,19 @@ impl ScreenGrid {
             .collect()
     }
 
-    /// The canvas the grid shows.
+    /// Underlying canvas size.
     #[must_use]
     pub const fn canvas(&self) -> CanvasSize {
         self.canvas
     }
 
-    /// The zoom of the grid.
+    /// Effective zoom level.
     #[must_use]
     pub const fn zoom(&self) -> Zoom {
         self.zoom
     }
 
-    /// The device pixels the canvas covers: those whose center falls on it,
-    /// and at least one each way.
+    /// Canvas bounds in zoomed device pixels (at least `1x1`, covering pixel centers inside canvas).
     #[must_use]
     pub fn extent(&self) -> Rect<Zoomed> {
         let length = |pixels: u32| {
@@ -299,8 +272,7 @@ impl ScreenGrid {
         )
     }
 
-    /// The device pixels of the tile at `coord`: a full tile, or less at the
-    /// right and bottom edges of the canvas, or nothing outside the grid.
+    /// Tile bounds in [`Zoomed`] space, clipped to [`Self::extent`] (empty if out of grid).
     #[must_use]
     pub fn tile_area(&self, coord: ScreenTileCoord) -> Rect<Zoomed> {
         let edge = |index: u32| {
@@ -316,35 +288,27 @@ impl ScreenGrid {
     }
 }
 
-/// One view of a document: its canvas, the viewport it is shown in and
-/// what floats over the viewport's edges, the zoom, and where the canvas
-/// sits. Every view this type can hold is valid: the zoom is in range and
-/// part of the canvas is in the part of the viewport left clear.
+/// Validated viewport state: zoom is in range and at least a strip of the canvas
+/// overlaps the uncovered viewport area.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     canvas: CanvasSize,
     viewport: ViewportSize,
-    /// What floats over the viewport's edges; fits, scrolling and the
-    /// canvas kept in sight count from the part it leaves clear.
     margins: Margins,
     zoom: Zoom,
-    /// Where the canvas's top-left corner is in the viewport, in device
-    /// pixels. Kept as a fraction so that small pans add up.
+    /// Canvas top-left in viewport device pixels; kept fractional so sub-pixel pans accumulate.
     x: f64,
     y: f64,
 }
 
 impl View {
-    /// The view that shows the whole of `canvas`, centered, as large as
-    /// `viewport` and the zoom range allow.
+    /// Fits and centers `canvas` inside `viewport`.
     #[must_use]
     pub fn fit(canvas: CanvasSize, viewport: ViewportSize) -> Self {
         Self::fit_clear_of(canvas, viewport, Margins::NONE)
     }
 
-    /// The view that shows the whole of `canvas` in the part of `viewport`
-    /// that `margins` leave clear, centered there, as large as that part
-    /// and the zoom range allow.
+    /// Fits and centers `canvas` inside the uncovered area of `viewport`.
     #[must_use]
     pub fn fit_clear_of(canvas: CanvasSize, viewport: ViewportSize, margins: Margins) -> Self {
         let clear = Clear::of(viewport, margins);
@@ -362,38 +326,37 @@ impl View {
         unplaced.centered_in(clear)
     }
 
-    /// The view with `margins` floating over its viewport's edges, the
-    /// canvas where it is as far as keeping part of it clear allows.
+    /// Updates occluded margins, clamping pan so part of the canvas remains visible.
     #[must_use]
     pub fn covered(self, margins: Margins) -> Self {
         Self { margins, ..self }.kept_in_view()
     }
 
-    /// The zoom of the view.
+    /// Current zoom level.
     #[must_use]
     pub const fn zoom(&self) -> Zoom {
         self.zoom
     }
 
-    /// The size of the viewport.
+    /// Current viewport dimensions in device pixels.
     #[must_use]
     pub const fn viewport(&self) -> ViewportSize {
         self.viewport
     }
 
-    /// The grid of screen tiles this view shows.
+    /// Screen-tile grid for the current canvas and zoom.
     #[must_use]
     pub fn grid(&self) -> ScreenGrid {
         ScreenGrid::new(self.canvas, self.zoom)
     }
 
-    /// The device pixel at which the canvas's top-left corner is drawn.
+    /// Rounded canvas top-left position in viewport device pixels.
     #[must_use]
     pub fn origin(&self) -> Point<Viewport> {
         Point::new(whole(self.x.round()), whole(self.y.round()))
     }
 
-    /// The middle of the part of the viewport left clear.
+    /// Center of the uncovered viewport area in device pixels.
     #[must_use]
     pub fn center(&self) -> Spot {
         let clear = self.clear();
@@ -403,8 +366,7 @@ impl View {
         }
     }
 
-    /// The view moved by `right` and `down` device pixels, as far as keeping
-    /// part of the canvas in view allows.
+    /// Translates the canvas by `(right, down)` device pixels, clamped to keep it reachable.
     #[must_use]
     pub fn panned(self, right: f64, down: f64) -> Self {
         let moved = Self {
@@ -415,8 +377,7 @@ impl View {
         moved.kept_in_view()
     }
 
-    /// The view at `zoom`, with the point of the document that is under
-    /// `anchor` staying under it.
+    /// Sets `zoom`, keeping the document point under `anchor` stationary.
     #[must_use]
     pub fn zoomed(self, zoom: Zoom, anchor: Spot) -> Self {
         let zoom = zoom.limited_to(self.canvas);
@@ -430,15 +391,13 @@ impl View {
         scaled.kept_in_view()
     }
 
-    /// The view in a viewport of another size. The canvas stays where it is
-    /// relative to the viewport's top-left corner.
+    /// Updates viewport dimensions, preserving canvas offset from top-left and clamping into view.
     #[must_use]
     pub fn resized(self, viewport: ViewportSize) -> Self {
         Self { viewport, ..self }.kept_in_view()
     }
 
-    /// Where the view stands across the canvas and down it, the part of
-    /// the viewport left clear being what it shows.
+    /// Horizontal and vertical scrollbar spans for the uncovered viewport area.
     #[must_use]
     pub fn spans(&self) -> [Span; 2] {
         let extent = self.grid().extent();
@@ -458,9 +417,7 @@ impl View {
         ]
     }
 
-    /// The view showing the canvas from `across` and `down`, positions as
-    /// [`View::spans`] gives them, as far as keeping part of the canvas in
-    /// view allows.
+    /// Sets scroll offsets `(across, down)` in [`View::spans`] coordinates, clamped into view.
     #[must_use]
     pub fn scrolled_to(self, across: f64, down: f64) -> Self {
         let clear = self.clear();
@@ -485,7 +442,6 @@ impl View {
         }
     }
 
-    /// The view with some of the canvas in the clear part of the viewport.
     fn kept_in_view(self) -> Self {
         let extent = self.grid().extent();
         let clear = self.clear();
@@ -500,15 +456,13 @@ impl View {
         }
     }
 
-    /// The tiles of the grid that the viewport shows at least one pixel of,
-    /// those nearest its center first.
+    /// Visible tiles in the current grid, ordered nearest to the viewport center first.
     #[must_use]
     pub fn visible(&self) -> Vec<ScreenTileCoord> {
         let origin = self.origin();
         let extent = self.grid().extent();
         let tile = i64::from(SCREEN_TILE);
-        // The stretch of the grid that one axis of the viewport shows, as
-        // the first tile, the tile past the last, and twice the center.
+        // Returns `(visible_tile_range, 2 * viewport_center_in_grid_px)`.
         let shown = |origin: i32, viewport: u32, extent: i32| {
             let first = i64::from(origin).saturating_neg();
             let past = first + i64::from(viewport);
@@ -525,8 +479,7 @@ impl View {
         let mut tiles: Vec<(i64, ScreenTileCoord)> = Vec::new();
         for y in rows {
             for x in columns.clone() {
-                // Twice the distance from the tile's center to the
-                // viewport's, so that halves stay whole numbers.
+                // Doubled center offsets keep squared-distance math in integers.
                 let across = (2 * x + 1) * tile - center_x;
                 let down = (2 * y + 1) * tile - center_y;
                 let coord = ScreenTileCoord {
@@ -540,8 +493,7 @@ impl View {
         tiles.into_iter().map(|(_, coord)| coord).collect()
     }
 
-    /// The device pixel of the viewport at which the top-left corner of the
-    /// tile at `coord` is drawn.
+    /// Top-left draw position of tile `coord` in viewport device pixels.
     #[must_use]
     pub fn position(&self, coord: ScreenTileCoord) -> Point<Viewport> {
         let origin = self.origin();
@@ -552,7 +504,7 @@ impl View {
         )
     }
 
-    /// The device pixels of the viewport the canvas covers.
+    /// Canvas bounding rectangle in viewport device pixels.
     #[must_use]
     pub fn canvas_area(&self) -> Area {
         let origin = self.origin();
@@ -565,9 +517,7 @@ impl View {
         }
     }
 
-    /// Where the tile at `coord` of `earlier`, a grid of the same canvas at
-    /// another zoom, is drawn stretched while this view's own tiles are
-    /// still being made.
+    /// Stretched draw rectangle in viewport device pixels for a tile from `earlier`.
     #[must_use]
     pub fn stale_area(&self, earlier: &ScreenGrid, coord: ScreenTileCoord) -> Area {
         let origin = self.origin();
@@ -580,10 +530,25 @@ impl View {
             height: f64::from(tile.height()) * stretch,
         }
     }
+
+    /// Stretched draw rectangle in viewport device pixels for the blurred glass texture,
+    /// including its [`GLASS_MARGIN`] bleed.
+    #[must_use]
+    pub fn glass_area(&self, glass: &ScreenGrid) -> Area {
+        let canvas = self.canvas_area();
+        let inner = glass.extent();
+        let margin = f64::from(GLASS_MARGIN);
+        let across = canvas.width / f64::from(inner.width()) * margin;
+        let down = canvas.height / f64::from(inner.height()) * margin;
+        Area {
+            x: canvas.x - across,
+            y: canvas.y - down,
+            width: canvas.width + 2.0 * across,
+            height: canvas.height + 2.0 * down,
+        }
+    }
 }
 
-/// The part of a viewport its margins leave clear, in device pixels; none
-/// when the margins cover it all.
 #[derive(Clone, Copy)]
 struct Clear {
     left: f64,
@@ -596,8 +561,7 @@ impl Clear {
     fn of(viewport: ViewportSize, margins: Margins) -> Self {
         let across = margins.left.saturating_add(margins.right);
         let down = margins.top.saturating_add(margins.bottom);
-        // margins that leave nothing clear are ignored, so a fit still shows
-        // the canvas
+        // Ignore margins on an axis if they leave no space, so fit stays usable.
         let (left, width) = match viewport.width.checked_sub(across) {
             Some(width) if width > 0 => (margins.left, width),
             _ => (0, viewport.width),
@@ -638,7 +602,6 @@ mod tests {
         ScreenTileCoord { x, y }
     }
 
-    /// A view of `canvas` at 100% whose top-left corner is at `x`, `y`.
     fn actual_size_at(canvas: CanvasSize, viewport: ViewportSize, x: f64, y: f64) -> View {
         let view = View::fit(canvas, viewport).zoomed(Zoom::ACTUAL, Spot { x: 0.0, y: 0.0 });
         let origin = view.origin();
@@ -764,7 +727,7 @@ mod tests {
 
     #[test]
     fn spans_cover_the_canvas_and_the_stretch_shown() {
-        // a 1000 × 800 canvas at 100%, its corner 200 pixels left of and
+        // a 1000x800 canvas at 100%, its corner 200 pixels left of and
         // 100 above the viewport's
         let view = actual_size_at(canvas(1000, 800), viewport(500, 400), -200.0, -100.0);
         let [across, down] = view.spans();
@@ -798,7 +761,7 @@ mod tests {
 
     #[test]
     fn with_margins_the_clear_part_is_what_scrolls_and_keeps_the_canvas() {
-        // 100 covered at the left, 50 at the top of a 500 × 400 viewport
+        // 100 covered at the left, 50 at the top of a 500x400 viewport
         let margins = Margins {
             top: 50,
             left: 100,
@@ -881,6 +844,23 @@ mod tests {
                 y: 20.0,
                 width: 88.0,
                 height: 512.0
+            }
+        );
+    }
+
+    #[test]
+    fn the_glass_covers_the_canvas_and_its_blur_margin() {
+        let size = canvas(640, 320);
+        let glass = ScreenGrid::glass(size);
+        let view = actual_size_at(size, viewport(1000, 1000), 100.0, 50.0);
+        // 640x320 maps to 128x64 (5x); 6px glass margin = 30 device px per side.
+        assert_eq!(
+            view.glass_area(&glass),
+            Area {
+                x: 70.0,
+                y: 20.0,
+                width: 700.0,
+                height: 380.0,
             }
         );
     }

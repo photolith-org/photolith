@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every user action as plain data with a stable identifier.
+//! Serializable user commands and identifiers.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,75 +11,71 @@ use crate::text::Message;
 use crate::toolbox::Tool;
 use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId, Lanes};
 
-/// Names an open document. Never reused while the app runs.
+/// Unique handle for an open document (never reused within a session).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct DocumentId(pub u64);
 
-/// Names a job. Never reused while the app runs.
+/// Unique handle for a background job (never reused within a session).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct JobId(pub u64);
 
-/// Names one sent command, so the sender can match a rejection to it.
+/// Correlation ID returned by [`crate::App::send`] to match rejections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Ticket(pub u64);
 
-/// A file the user chose, as the files service names it. Only that service
-/// knows what the token means.
+/// Opaque file reference interpreted by the host [`crate::Files`] service.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FileToken(pub String);
 
-/// A place in the view, in device pixels from its top-left corner.
+/// Viewport position in device pixels from the top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Position {
-    /// Distance from the left edge.
+    /// Horizontal offset in device pixels.
     pub x: f64,
-    /// Distance from the top edge.
+    /// Vertical offset in device pixels.
     pub y: f64,
 }
 
-/// Strips along a view's edges that floating bars cover, in device pixels.
+/// Viewport edge insets occluded by floating chrome, in device pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Covered {
-    /// From the top edge down.
+    /// Top inset in device pixels.
     pub top: u32,
-    /// From the bottom edge up.
+    /// Bottom inset in device pixels.
     pub bottom: u32,
-    /// From the left edge in.
+    /// Left inset in device pixels.
     pub left: u32,
-    /// From the right edge in.
+    /// Right inset in device pixels.
     pub right: u32,
 }
 
-/// How a zoom command changes the zoom.
+/// Requested zoom adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "kebab-case")]
 pub enum ZoomChange {
-    /// To the next stop above.
+    /// Next predefined zoom stop up.
     StepIn,
-    /// To the next stop below.
+    /// Next predefined zoom stop down.
     StepOut,
-    /// By a factor, as a pinch does: 2 doubles the zoom.
+    /// Multiplicative scale factor (e.g. `2.0` doubles zoom).
     Scale {
-        /// The factor; finite and above zero.
+        /// Finite positive multiplier.
         factor: f64,
     },
-    /// To a percentage, as typed into the zoom field: 100 shows one
-    /// document pixel per device pixel. Kept within the zoom range.
+    /// Explicit zoom percentage (`100.0` = 1:1 device pixels), clamped to valid range.
     To {
-        /// The percentage; finite and above zero.
+        /// Finite positive percentage.
         percent: f64,
     },
 }
 
 impl ZoomChange {
-    /// The change a percentage typed into a zoom field asks for: a number,
-    /// its decimal mark a point or a comma, a percent sign optional. None
-    /// for anything else, or for nothing above zero; the core keeps it
-    /// within the zoom range.
+    /// Parses a user-typed zoom percentage (dot or comma decimal separator, optional `%`).
+    /// Returns `None` if unparsable or non-positive.
     #[must_use]
     pub fn typed(text: &str) -> Option<Self> {
         let number = text.trim().trim_matches('%').trim().replace(',', ".");
@@ -88,220 +84,235 @@ impl ZoomChange {
     }
 }
 
-/// A command: what the user or a script asks the app to do.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "command")]
-pub enum Command {
-    /// Opens a file in a new tab, or switches to its tab when it is open.
-    #[serde(rename = "document.open")]
-    DocumentOpen {
-        /// The file to open.
-        file: FileToken,
-    },
-    /// Closes a document.
-    #[serde(rename = "document.close")]
-    DocumentClose {
-        /// The document to close.
-        document: DocumentId,
-    },
-    /// Shows a document's tab.
-    #[serde(rename = "document.activate")]
-    DocumentActivate {
-        /// The document to show.
-        document: DocumentId,
-    },
-    /// Zooms a document's view.
-    #[serde(rename = "view.zoom")]
-    ViewZoom {
-        /// The document whose view zooms.
-        document: DocumentId,
-        /// How the zoom changes.
-        change: ZoomChange,
-        /// The point that stays where it is; the middle of the view when
-        /// there is none.
-        anchor: Option<Position>,
-    },
-    /// Moves a document's view.
-    #[serde(rename = "view.pan")]
-    ViewPan {
-        /// The document whose view moves.
-        document: DocumentId,
-        /// Device pixels to move the image to the right; negative moves it
-        /// to the left.
-        right: f64,
-        /// Device pixels to move the image down; negative moves it up.
-        down: f64,
-    },
-    /// Shows a document's canvas from a scroll position.
-    #[serde(rename = "view.scroll")]
-    ViewScroll {
-        /// The document whose view moves.
-        document: DocumentId,
-        /// Where the stretch shown begins across, in the terms of the view
-        /// topic's spans.
-        across: f64,
-        /// Where it begins down.
-        down: f64,
-    },
-    /// Shows the whole canvas.
-    #[serde(rename = "view.fit")]
-    ViewFit {
-        /// The document whose view changes.
-        document: DocumentId,
-    },
-    /// Shows one document pixel per device pixel.
-    #[serde(rename = "view.actual-size")]
-    ViewActualSize {
-        /// The document whose view changes.
-        document: DocumentId,
-    },
-    /// Tells the core the size of the area a document is shown in.
-    #[serde(rename = "view.resize")]
-    ViewResize {
-        /// The document shown in the area.
-        document: DocumentId,
-        /// The width in device pixels.
-        width: u32,
-        /// The height in device pixels.
-        height: u32,
-    },
-    /// Tells the core what part of a document's view floating bars cover;
-    /// a fitted canvas keeps clear of it.
-    #[serde(rename = "view.cover")]
-    ViewCover {
-        /// The document shown in the view.
-        document: DocumentId,
-        /// What the bars cover.
-        covered: Covered,
-    },
-    /// Stops a job.
-    #[serde(rename = "job.cancel")]
-    JobCancel {
-        /// The job to stop.
-        job: JobId,
-    },
-    /// Changes a preference.
-    #[serde(rename = "preference.set")]
-    PreferenceSet {
-        /// The preference's key, such as `memory.limit`.
-        key: String,
-        /// Its new value.
-        value: PreferenceValue,
-    },
-    /// Tells the core the user's settings changed.
-    #[serde(rename = "environment.change")]
-    EnvironmentChange {
-        /// The settings now.
-        environment: Environment,
-    },
-    /// Brings a panel to the front of its group.
-    #[serde(rename = "dock.select")]
-    DockSelect {
-        /// The panel.
-        panel: Panel,
-    },
-    /// Collapses a group of panels to its tabs, or opens it.
-    #[serde(rename = "dock.collapse")]
-    DockCollapse {
-        /// The group.
-        group: GroupId,
-        /// Whether only its tabs show.
-        collapsed: bool,
-    },
-    /// Folds a panel column to icons, or opens it.
-    #[serde(rename = "dock.fold")]
-    DockFold {
-        /// The column.
-        column: ColumnId,
-        /// How it shows.
-        fold: Fold,
-    },
-    /// Stands the tools in one lane of buttons or two.
-    #[serde(rename = "dock.lanes")]
-    DockLanes {
-        /// How many.
-        lanes: Lanes,
-    },
-    /// Gives a panel column a size across: its width, or its height when
-    /// it lies across.
-    #[serde(rename = "dock.resize-column")]
-    DockResizeColumn {
-        /// The column.
-        column: ColumnId,
-        /// In device-independent pixels; kept within the layout's limits.
-        size: u32,
-    },
-    /// Gives a group of panels a size along its column.
-    #[serde(rename = "dock.resize-group")]
-    DockResizeGroup {
-        /// The group.
-        group: GroupId,
-        /// In device-independent pixels; kept within the layout's limits.
-        size: u32,
-    },
-    /// Moves a panel, a group or a column to another place in the dock.
-    #[serde(rename = "dock.move")]
-    DockMove {
-        /// What moves.
-        item: DockItem,
-        /// Where it goes.
-        to: DockPlace,
-    },
-    /// Takes a panel out of the dock.
-    #[serde(rename = "dock.close")]
-    DockClose {
-        /// The panel.
-        panel: Panel,
-    },
-    /// Takes a whole group of panels out of the dock.
-    #[serde(rename = "dock.close-group")]
-    DockCloseGroup {
-        /// The group.
-        group: GroupId,
-    },
-    /// Shows a panel, putting it in the dock if it is not there.
-    #[serde(rename = "dock.show")]
-    DockShow {
-        /// The panel.
-        panel: Panel,
-    },
-    /// Puts every panel back where it starts.
-    #[serde(rename = "dock.reset")]
-    DockReset,
-    /// Puts a tool in use.
-    #[serde(rename = "tool.select")]
-    ToolSelect {
-        /// The tool.
-        tool: Tool,
-    },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Needs {
+    Nothing,
+    Document,
+    CancellableJob,
 }
 
-/// Which way text runs in the user's language.
+/// Declares each command once: its variant, serde tag, `Command::id` arm and `COMMANDS` row.
+macro_rules! commands {
+    (
+        $(
+            $(#[$meta:meta])*
+            $variant:ident $( { $( $(#[$field_meta:meta])* $field:ident : $ty:ty ),* $(,)? } )?
+                => ($id:literal, $message:ident, $needs:ident),
+        )*
+    ) => {
+        /// Serializable command dispatched to the core.
+        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+        #[serde(tag = "command")]
+        pub enum Command {
+            $(
+                $(#[$meta])*
+                #[serde(rename = $id)]
+                $variant $( { $( $(#[$field_meta])* $field: $ty, )* } )?,
+            )*
+        }
+
+        pub(crate) const COMMANDS: &[(&str, Message, Needs)] = &[
+            $( ($id, Message::$message {}, Needs::$needs), )*
+        ];
+
+        impl Command {
+            /// Stable wire identifier (matches the `command` serde tag).
+            #[must_use]
+            pub const fn id(&self) -> &'static str {
+                match self {
+                    $( commands!(@pat $variant $( { $($field),* } )?) => $id, )*
+                }
+            }
+        }
+    };
+    (@pat $variant:ident { $($field:ident),* }) => {
+        Self::$variant { .. }
+    };
+    (@pat $variant:ident) => {
+        Self::$variant
+    };
+}
+
+commands! {
+    /// Opens a file in a new tab, or activates its existing tab.
+    DocumentOpen {
+        /// File token to open.
+        file: FileToken,
+    } => ("document.open", CommandDocumentOpen, Nothing),
+    /// Closes an open document.
+    DocumentClose {
+        /// Target document.
+        document: DocumentId,
+    } => ("document.close", CommandDocumentClose, Document),
+    /// Activates a document tab.
+    DocumentActivate {
+        /// Target document.
+        document: DocumentId,
+    } => ("document.activate", CommandDocumentActivate, Document),
+    /// Zooms a document view.
+    ViewZoom {
+        /// Target document.
+        document: DocumentId,
+        /// Zoom operation.
+        change: ZoomChange,
+        /// Stationary anchor in viewport device pixels; defaults to viewport center.
+        anchor: Option<Position>,
+    } => ("view.zoom", CommandViewZoom, Document),
+    /// Pans a document view by device-pixel deltas.
+    ViewPan {
+        /// Target document.
+        document: DocumentId,
+        /// Horizontal delta in device pixels (+right).
+        right: f64,
+        /// Vertical delta in device pixels (+down).
+        down: f64,
+    } => ("view.pan", CommandViewPan, Document),
+    /// Scrolls a document view to absolute span offsets.
+    ViewScroll {
+        /// Target document.
+        document: DocumentId,
+        /// Horizontal offset in view-span device pixels.
+        across: f64,
+        /// Vertical offset in view-span device pixels.
+        down: f64,
+    } => ("view.scroll", CommandViewScroll, Document),
+    /// Fits the canvas within the uncovered viewport.
+    ViewFit {
+        /// Target document.
+        document: DocumentId,
+    } => ("view.fit", CommandViewFit, Document),
+    /// Sets zoom to 100% (1:1 device pixels).
+    ViewActualSize {
+        /// Target document.
+        document: DocumentId,
+    } => ("view.actual-size", CommandViewActualSize, Document),
+    /// Updates a document's viewport size in device pixels.
+    ViewResize {
+        /// Target document.
+        document: DocumentId,
+        /// Width in device pixels.
+        width: u32,
+        /// Height in device pixels.
+        height: u32,
+    } => ("view.resize", CommandViewResize, Document),
+    /// Updates occluded viewport edge margins.
+    ViewCover {
+        /// Target document.
+        document: DocumentId,
+        /// Occluded edge insets in device pixels.
+        covered: Covered,
+    } => ("view.cover", CommandViewCover, Document),
+    /// Cancels a running job.
+    JobCancel {
+        /// Target job.
+        job: JobId,
+    } => ("job.cancel", CommandJobCancel, CancellableJob),
+    /// Updates a preference by key.
+    PreferenceSet {
+        /// Preference key (e.g. `memory.limit`).
+        key: String,
+        /// New preference value.
+        value: PreferenceValue,
+    } => ("preference.set", CommandPreferenceSet, Nothing),
+    /// Updates platform environment settings.
+    EnvironmentChange {
+        /// New environment snapshot.
+        environment: Environment,
+    } => ("environment.change", CommandEnvironmentChange, Nothing),
+    /// Selects a panel tab within its group.
+    DockSelect {
+        /// Panel to activate.
+        panel: Panel,
+    } => ("dock.select", CommandDockSelect, Nothing),
+    /// Collapses or expands a panel group.
+    DockCollapse {
+        /// Target group.
+        group: GroupId,
+        /// `true` to collapse to the tab strip.
+        collapsed: bool,
+    } => ("dock.collapse", CommandDockCollapse, Nothing),
+    /// Toggles a dock column between expanded and icon-strip modes.
+    DockFold {
+        /// Target column.
+        column: ColumnId,
+        /// Target fold state.
+        fold: Fold,
+    } => ("dock.fold", CommandDockFold, Nothing),
+    /// Sets the tool strip column count (one or two lanes).
+    DockLanes {
+        /// Target lane count.
+        lanes: Lanes,
+    } => ("dock.lanes", CommandDockLanes, Nothing),
+    /// Resizes a dock column's cross-axis extent.
+    DockResizeColumn {
+        /// Target column.
+        column: ColumnId,
+        /// Size in device-independent pixels, clamped to valid bounds.
+        size: u32,
+    } => ("dock.resize-column", CommandDockResizeColumn, Nothing),
+    /// Resizes a panel group along its column axis.
+    DockResizeGroup {
+        /// Target group.
+        group: GroupId,
+        /// Size in device-independent pixels, clamped to valid bounds.
+        size: u32,
+    } => ("dock.resize-group", CommandDockResizeGroup, Nothing),
+    /// Moves a panel, group, or column to a new dock destination.
+    DockMove {
+        /// Item to move.
+        item: DockItem,
+        /// Destination slot.
+        to: DockPlace,
+    } => ("dock.move", CommandDockMove, Nothing),
+    /// Removes a panel from the dock.
+    DockClose {
+        /// Panel to close.
+        panel: Panel,
+    } => ("dock.close", CommandDockClose, Nothing),
+    /// Removes a panel group from the dock.
+    DockCloseGroup {
+        /// Group to close.
+        group: GroupId,
+    } => ("dock.close-group", CommandDockCloseGroup, Nothing),
+    /// Opens or focuses a panel in the dock.
+    DockShow {
+        /// Panel to show.
+        panel: Panel,
+    } => ("dock.show", CommandDockShow, Nothing),
+    /// Resets the dock layout to defaults.
+    DockReset => ("dock.reset", CommandDockReset, Nothing),
+    /// Activates a tool.
+    ToolSelect {
+        /// Tool to activate.
+        tool: Tool,
+    } => ("tool.select", CommandToolSelect, Nothing),
+}
+
+/// Text reading direction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Direction {
-    /// From left to right.
+    /// Left-to-right text direction.
     #[default]
     LeftToRight,
-    /// From right to left.
+    /// Right-to-left text direction.
     RightToLeft,
 }
 
-/// The user's settings that the app follows: language, writing direction,
-/// light or dark, contrast, motion and text size.
+/// Platform environment settings observed by the UI.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Environment {
-    /// Language tags such as `de-AT`, the most wanted first.
+    /// Preferred BCP-47 language tags in priority order.
     pub languages: Vec<String>,
-    /// Which way text runs.
+    /// UI text direction.
     pub direction: Direction,
-    /// Whether the user prefers dark colors.
+    /// System dark color-scheme preference.
     pub dark: bool,
-    /// Whether the user asked for more contrast.
+    /// System high-contrast preference.
     pub high_contrast: bool,
-    /// Whether the user asked for less motion.
+    /// System reduced-motion preference.
     pub reduced_motion: bool,
-    /// How much larger than normal text is shown; 1 is normal.
+    /// System font scale factor (`1.0` = default).
     pub text_scale: f64,
 }
 
@@ -318,137 +329,6 @@ impl Default for Environment {
     }
 }
 
-/// When a command can be carried out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Needs {
-    /// Always.
-    Nothing,
-    /// While a document is shown.
-    Document,
-    /// While a job can be cancelled.
-    CancellableJob,
-}
-
-/// Every command: its identifier, its name for the user, and when it can be
-/// carried out. Adding a command means adding its variant to [`Command`],
-/// its entry here and its example to the tests' `every()`; a test fails
-/// while this table and the examples disagree, but a variant left out of
-/// both is caught by nothing.
-pub(crate) const COMMANDS: [(&str, Message, Needs); 25] = [
-    (
-        "document.open",
-        Message::CommandDocumentOpen {},
-        Needs::Nothing,
-    ),
-    (
-        "document.close",
-        Message::CommandDocumentClose {},
-        Needs::Document,
-    ),
-    (
-        "document.activate",
-        Message::CommandDocumentActivate {},
-        Needs::Document,
-    ),
-    ("view.zoom", Message::CommandViewZoom {}, Needs::Document),
-    ("view.pan", Message::CommandViewPan {}, Needs::Document),
-    (
-        "view.scroll",
-        Message::CommandViewScroll {},
-        Needs::Document,
-    ),
-    ("view.fit", Message::CommandViewFit {}, Needs::Document),
-    (
-        "view.actual-size",
-        Message::CommandViewActualSize {},
-        Needs::Document,
-    ),
-    (
-        "view.resize",
-        Message::CommandViewResize {},
-        Needs::Document,
-    ),
-    ("view.cover", Message::CommandViewCover {}, Needs::Document),
-    (
-        "job.cancel",
-        Message::CommandJobCancel {},
-        Needs::CancellableJob,
-    ),
-    (
-        "preference.set",
-        Message::CommandPreferenceSet {},
-        Needs::Nothing,
-    ),
-    (
-        "environment.change",
-        Message::CommandEnvironmentChange {},
-        Needs::Nothing,
-    ),
-    ("dock.select", Message::CommandDockSelect {}, Needs::Nothing),
-    (
-        "dock.collapse",
-        Message::CommandDockCollapse {},
-        Needs::Nothing,
-    ),
-    ("dock.fold", Message::CommandDockFold {}, Needs::Nothing),
-    ("dock.lanes", Message::CommandDockLanes {}, Needs::Nothing),
-    (
-        "dock.resize-column",
-        Message::CommandDockResizeColumn {},
-        Needs::Nothing,
-    ),
-    (
-        "dock.resize-group",
-        Message::CommandDockResizeGroup {},
-        Needs::Nothing,
-    ),
-    ("dock.move", Message::CommandDockMove {}, Needs::Nothing),
-    ("dock.close", Message::CommandDockClose {}, Needs::Nothing),
-    (
-        "dock.close-group",
-        Message::CommandDockCloseGroup {},
-        Needs::Nothing,
-    ),
-    ("dock.show", Message::CommandDockShow {}, Needs::Nothing),
-    ("dock.reset", Message::CommandDockReset {}, Needs::Nothing),
-    ("tool.select", Message::CommandToolSelect {}, Needs::Nothing),
-];
-
-impl Command {
-    /// The command's stable identifier, the same in every language and in
-    /// the serialized form.
-    #[must_use]
-    pub const fn id(&self) -> &'static str {
-        match self {
-            Self::DocumentOpen { .. } => "document.open",
-            Self::DocumentClose { .. } => "document.close",
-            Self::DocumentActivate { .. } => "document.activate",
-            Self::ViewZoom { .. } => "view.zoom",
-            Self::ViewPan { .. } => "view.pan",
-            Self::ViewScroll { .. } => "view.scroll",
-            Self::ViewFit { .. } => "view.fit",
-            Self::ViewActualSize { .. } => "view.actual-size",
-            Self::ViewResize { .. } => "view.resize",
-            Self::ViewCover { .. } => "view.cover",
-            Self::JobCancel { .. } => "job.cancel",
-            Self::PreferenceSet { .. } => "preference.set",
-            Self::EnvironmentChange { .. } => "environment.change",
-            Self::DockSelect { .. } => "dock.select",
-            Self::DockCollapse { .. } => "dock.collapse",
-            Self::DockFold { .. } => "dock.fold",
-            Self::DockLanes { .. } => "dock.lanes",
-            Self::DockResizeColumn { .. } => "dock.resize-column",
-            Self::DockResizeGroup { .. } => "dock.resize-group",
-            Self::DockMove { .. } => "dock.move",
-            Self::DockClose { .. } => "dock.close",
-            Self::DockCloseGroup { .. } => "dock.close-group",
-            Self::DockShow { .. } => "dock.show",
-            Self::DockReset => "dock.reset",
-            Self::ToolSelect { .. } => "tool.select",
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
@@ -456,7 +336,6 @@ pub(crate) mod tests {
         JobId, Lanes, Panel, Position, ZoomChange,
     };
 
-    /// One of every command.
     pub(crate) fn every() -> Vec<Command> {
         let document = DocumentId(3);
         vec![

@@ -1,14 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The check that crates depend on each other in one direction only.
+//! Enforces the acyclic crate dependency hierarchy across the workspace.
 
 use crate::command::{Failure, Result};
 use crate::workspace::{self, Member};
 
-/// Each crate outside the user interfaces, with the crates it sits directly on
-/// top of. A crate may depend on anything reachable from its row and on no
-/// other project crate. Adding a crate means adding a row.
+/// Non-UI crates and their direct allowed workspace dependencies (transitive closure allowed).
 const LAYERS: [(&str, &[&str]); 15] = [
     ("photolith-pixels", &[]),
     ("photolith-color", &["photolith-pixels"]),
@@ -29,22 +27,16 @@ const LAYERS: [(&str, &[&str]); 15] = [
         &["photolith-codecs", "photolith-psd-map", "photolith-tools"],
     ),
     (FACADE, &["photolith-app"]),
-    // Test support, used by the tests of the crates above it.
     ("photolith-golden", &[]),
-    // Pictures for measurements.
     ("photolith-sample", &[]),
-    // Headless scenarios through the facade, as another language would.
     ("photolith-scenario", &[FACADE, "photolith-golden"]),
-    // Measurements through the facade; its tests take their image from the
-    // scenarios.
     ("photolith-bench", &[FACADE, "photolith-scenario"]),
     ("xtask", &[]),
 ];
 
-/// The only project crate a user interface may depend on.
+/// Only workspace crate that UI crates may depend on.
 const FACADE: &str = "photolith";
 
-/// Fails if any workspace crate depends on a project crate it must not.
 pub(crate) fn check() -> Result<()> {
     let members = workspace::members()?;
     let broken = violations(&members);
@@ -88,7 +80,6 @@ fn violations(members: &[Member]) -> Vec<String> {
     broken
 }
 
-/// Every crate reachable from `name`'s row, or `None` if it has no row.
 fn below(name: &str) -> Option<Vec<&'static str>> {
     let mut reached = Vec::new();
     let mut pending = row(name)?.to_vec();

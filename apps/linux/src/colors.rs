@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The colors under the tools, as image editors stand them: the foreground
-//! swatch at the top left, the background swatch behind it toward the
-//! bottom right, the button that swaps them in the corner above and the one
-//! that resets them in the corner below, all in a square of one size,
-//! however the strip runs or however short it is.
+//! Foreground and background color swatches with swap and reset buttons.
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -32,8 +28,7 @@ mod imp {
     impl ObjectImpl for ColorsLayout {}
 
     impl LayoutManagerImpl for ColorsLayout {
-        /// Either way, two and a half corners: each swatch a corner and a
-        /// half, overlapping the other by half a corner.
+        /// Total side is 2.5x corner size: two 1.5x swatches overlapping by 0.5x.
         fn measure(
             &self,
             widget: &gtk::Widget,
@@ -56,7 +51,7 @@ mod imp {
                     child.size_allocate(&gtk::Allocation::new(x, y, size, size), -1);
                 }
             };
-            // in order: behind, in front, swap above, reset below
+            // Child order: background, foreground, swap (top-right), reset (bottom-left).
             place(x + corner, y + corner, swatch);
             place(x, y, swatch);
             place(x + swatch, y, corner);
@@ -68,8 +63,7 @@ mod imp {
         corner(widget) * 5 / 2
     }
 
-    /// The size of a corner: the larger of the two buttons there, either
-    /// way, as they are the third and fourth children.
+    /// Corner size is the largest dimension of the swap and reset buttons (children 3 and 4).
     fn corner(widget: &gtk::Widget) -> i32 {
         std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
             .skip(2)
@@ -83,13 +77,10 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// Lays out the colors: two swatches corner to corner, a small button
-    /// in each free corner.
     pub(crate) struct ColorsLayout(ObjectSubclass<imp::ColorsLayout>)
         @extends gtk::LayoutManager;
 }
 
-/// The colors of `foot`.
 pub(crate) fn colors(foot: &Foot) -> gtk::Widget {
     let layout: ColorsLayout = glib::Object::new();
     let colors = gtk::Box::builder().layout_manager(&layout).build();
@@ -103,8 +94,7 @@ pub(crate) fn colors(foot: &Foot) -> gtk::Widget {
     colors.upcast()
 }
 
-/// A block of the color `srgb`, framed so white and black both read on any
-/// palette, and clipped to the corners the style class `shape` rounds.
+/// 1x1 solid color picture framed for contrast and clipped by `shape`.
 pub(crate) fn block(srgb: [u8; 3], shape: &str) -> gtk::Picture {
     let texture = gdk::MemoryTexture::new(
         1,
@@ -122,7 +112,6 @@ pub(crate) fn block(srgb: [u8; 3], shape: &str) -> gtk::Picture {
         .build()
 }
 
-/// A swatch: a button filled with its color.
 fn swatch(entry: &SwatchEntry) -> gtk::Button {
     let button = gtk::Button::builder()
         .child(&block(entry.srgb, class::SWATCH))

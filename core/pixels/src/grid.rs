@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A sparse store of pixels, divided into square tiles.
+//! Sparse square-tile pixel store.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -15,12 +15,10 @@ use crate::format::PixelFormat;
 use crate::geometry::{Rect, Space};
 use crate::index;
 
-/// The edge of a tile in pixels. Provisional: no measurement has chosen it
-/// yet. A power of two, so that finding a pixel's tile is a shift.
+/// Tile edge in pixels (power of two; provisional until benchmarked).
 const TILE: i32 = 256;
 
-/// The position of a tile, counted in tiles from the tile whose top-left
-/// pixel is the origin. Ordered, so that walking the store is repeatable.
+/// Row-major ordering gives deterministic `BTreeMap` iteration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct TileCoord {
     y: i32,
@@ -28,19 +26,16 @@ struct TileCoord {
 }
 
 impl TileCoord {
-    /// The tiles that hold at least one pixel of `rect`, row by row.
     fn covering<S: Space>(rect: Rect<S>) -> impl Iterator<Item = Self> {
         let (columns, rows) = Self::spans(rect);
         rows.flat_map(move |y| columns.clone().map(move |x| Self { y, x }))
     }
 
-    /// The tile columns and rows `rect` touches.
     fn spans<S: Space>(rect: Rect<S>) -> (Range<i32>, Range<i32>) {
         if rect.is_empty() {
             return (0..0, 0..0);
         }
-        // floor division, or pixels left of and above the origin land in
-        // the wrong tile
+        // Floor division so negative coordinates map to the preceding tile.
         let first = |edge: i32| edge.div_euclid(TILE);
         let past = |edge: i32| (edge - 1).div_euclid(TILE) + 1;
         (
@@ -49,8 +44,6 @@ impl TileCoord {
         )
     }
 
-    /// The pixels of this tile. The far edges of the last tile stop at the
-    /// end of the coordinate range.
     fn rect<S: Space>(self) -> Rect<S> {
         let left = self.x.saturating_mul(TILE);
         let top = self.y.saturating_mul(TILE);
@@ -63,8 +56,7 @@ impl TileCoord {
     }
 }
 
-/// For each row that `tile` and `buffer` share: where that row's shared
-/// pixels sit in the tile's bytes and in the buffer's bytes.
+/// Yields matching `(tile_range, buffer_range)` byte slices for each overlapping row.
 fn shared_rows<S: Space>(
     tile: Rect<S>,
     buffer: Rect<S>,
@@ -84,18 +76,17 @@ fn shared_rows<S: Space>(
     })
 }
 
-/// Bytes of one tile.
 fn tile_bytes(format: PixelFormat) -> u64 {
     let pixel = u64::try_from(format.bytes_per_pixel()).unwrap_or(u64::MAX);
     u64::from(TILE.unsigned_abs()).pow(2).saturating_mul(pixel)
 }
 
-/// Writing into a grid failed.
+/// Error returned by [`TileGrid::write_from`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteError {
-    /// The pixels to write are not in the grid's format.
+    /// Source buffer format differs from the grid's format.
     Format(FormatMismatch),
-    /// Memory for a new tile could not be obtained.
+    /// Allocation failed for a new tile.
     Allocation(AllocationError),
 }
 
@@ -122,8 +113,7 @@ impl From<AllocationError> for WriteError {
     }
 }
 
-/// Pixels of one format over the whole of the space `S`, stored only where
-/// something was written. Every channel of a pixel never written is zero.
+/// Sparse pixel grid in space `S`. Unwritten pixels read as zero.
 #[derive(Clone, Debug)]
 pub struct TileGrid<S: Space> {
     format: PixelFormat,
@@ -132,7 +122,7 @@ pub struct TileGrid<S: Space> {
 }
 
 impl<S: Space> TileGrid<S> {
-    /// A grid with nothing written.
+    /// Creates an empty grid.
     #[must_use]
     pub const fn new(format: PixelFormat) -> Self {
         Self {
@@ -142,13 +132,13 @@ impl<S: Space> TileGrid<S> {
         }
     }
 
-    /// The layout of each pixel.
+    /// Pixel format.
     #[must_use]
     pub const fn format(&self) -> PixelFormat {
         self.format
     }
 
-    /// Bytes of pixel memory the grid holds now.
+    /// Total allocated pixel memory in bytes.
     #[must_use]
     pub fn bytes_held(&self) -> u64 {
         u64::try_from(self.tiles.len())
@@ -156,8 +146,7 @@ impl<S: Space> TileGrid<S> {
             .saturating_mul(tile_bytes(self.format))
     }
 
-    /// Bytes of pixel memory a grid of `format` holds once all of `rect` is
-    /// written. Storage is in whole tiles, so it's more than the pixels.
+    /// Bytes required to store all whole tiles covering `rect`.
     #[must_use]
     pub fn bytes_to_hold(format: PixelFormat, rect: Rect<S>) -> u64 {
         let (columns, rows) = TileCoord::spans(rect);
@@ -167,12 +156,11 @@ impl<S: Space> TileGrid<S> {
             .saturating_mul(tile_bytes(format))
     }
 
-    /// Fills `target` with the grid's pixels for the rectangle it covers.
+    /// Copies the grid's pixels for `target.rect()` into `target`, zeroing unwritten pixels.
     ///
     /// # Errors
     ///
-    /// Fails when `target` is not in the grid's format; `target` is then
-    /// unchanged.
+    /// Returns [`FormatMismatch`] if `target` has a different format, leaving `target` unchanged.
     pub fn read_into(&self, target: &mut PixelBuffer<S>) -> Result<(), FormatMismatch> {
         FormatMismatch::check(self.format, target.format())?;
         let rect = target.rect();
@@ -190,13 +178,12 @@ impl<S: Space> TileGrid<S> {
         Ok(())
     }
 
-    /// Replaces the grid's pixels in the rectangle `source` covers.
+    /// Overwrites the grid's pixels within `source.rect()`.
     ///
     /// # Errors
     ///
-    /// Fails when `source` is not in the grid's format, leaving the grid
-    /// unchanged, or when memory for a new tile cannot be obtained, in which
-    /// case the tiles before it have been written.
+    /// Returns [`WriteError::Format`] if formats differ (leaving the grid unchanged), or
+    /// [`WriteError::Allocation`] on tile allocation failure (earlier tiles remain written).
     pub fn write_from(&mut self, source: &PixelBuffer<S>) -> Result<(), WriteError> {
         FormatMismatch::check(self.format, source.format())?;
         let rect = source.rect();
@@ -237,8 +224,7 @@ mod tests {
         Rect::from_edges(left, top, right, bottom)
     }
 
-    /// A buffer whose every byte differs from its neighbors and is never
-    /// zero, so that a misplaced or missing byte shows.
+    /// Non-zero, non-repeating byte pattern to catch offset errors.
     fn patterned(format: PixelFormat, rect: Rect<Canvas>) -> PixelBuffer<Canvas> {
         let mut buffer = PixelBuffer::new(format, rect).unwrap();
         for (position, byte) in buffer.bytes_mut().iter_mut().enumerate() {
@@ -282,7 +268,7 @@ mod tests {
         let mut grid = TileGrid::new(RGBA);
         let written = patterned(RGBA, rect(-300, -7, 270, 301));
         grid.write_from(&written).unwrap();
-        // Four tile columns (-2 to 1) by three tile rows (-1 to 1).
+        // 4 tile columns (-2..=1) x 3 tile rows (-1..=1).
         assert_eq!(grid.tiles.len(), 12);
         assert_eq!(read(&grid, written.rect()), written);
     }

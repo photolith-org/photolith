@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reduced copies of a layer, each half the size of the one before, so that
-//! a zoomed-out view costs in proportion to the screen and not to the image.
+//! Mipmap pyramid for O(screen) zoomed-out rendering.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -15,18 +14,16 @@ use photolith_pixels::{
 use crate::RenderError;
 use crate::composite::Compositor;
 
-/// The coordinates of a reduced copy: document coordinates halved once per
-/// level. At level 0 they are document coordinates.
+/// Mip-level coordinate space (canvas pixels halved per level; level 0 matches [`Canvas`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mip {}
 
 impl Space for Mip {}
 
-/// How many rows of a reduced copy are made at a time. Chosen to keep the
-/// working memory small; nothing depends on the value.
+/// Rows per strip during mip generation, bounding scratch memory. Chosen; nothing
+/// depends on the value.
 const STRIP_ROWS: u32 = 128;
 
-/// One length of the canvas at `level`: halved once per level, rounding up.
 const fn level_length(length: u32, level: u32) -> u32 {
     if level >= u32::BITS {
         1
@@ -35,7 +32,7 @@ const fn level_length(length: u32, level: u32) -> u32 {
     }
 }
 
-/// Width and height in pixels of the copy of `canvas` at `level`.
+/// Dimensions `(width, height)` in pixels of `canvas` at mip `level`.
 #[must_use]
 pub const fn level_size(canvas: CanvasSize, level: u32) -> (u32, u32) {
     (
@@ -44,7 +41,6 @@ pub const fn level_size(canvas: CanvasSize, level: u32) -> (u32, u32) {
     )
 }
 
-/// The level at which `canvas` is one pixel.
 const fn top_level(canvas: CanvasSize) -> u32 {
     let longest = if canvas.width() > canvas.height() {
         canvas.width()
@@ -54,8 +50,7 @@ const fn top_level(canvas: CanvasSize) -> u32 {
     u32::BITS - (longest - 1).leading_zeros()
 }
 
-/// Bytes of pixel memory the reduced copies of a layer of `format` over
-/// `canvas` take; level 0 is the layer itself and not counted.
+/// Estimated tile memory in bytes for mip levels `1..=top_level` (excluding level 0).
 #[must_use]
 pub fn pyramid_bytes(canvas: CanvasSize, format: PixelFormat) -> u64 {
     (1..=top_level(canvas))
@@ -66,9 +61,7 @@ pub fn pyramid_bytes(canvas: CanvasSize, format: PixelFormat) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// The rectangle from the origin of a level to `width`, `height`, with its
-/// rows limited to `rows`. Lengths at any level are at most twice a canvas
-/// length, which the canvas size keeps inside the coordinate range.
+/// [`CanvasSize::MAX_LENGTH`] keeps level lengths inside `i32`.
 fn strip(width: u32, rows: std::ops::Range<u32>) -> Rect<Mip> {
     Rect::from_edges(
         0,
@@ -78,10 +71,8 @@ fn strip(width: u32, rows: std::ops::Range<u32>) -> Rect<Mip> {
     )
 }
 
-/// Where a level is one pixel short of twice the next one, `source` reaches
-/// one column or row past the level and holds nothing there. Repeats the
-/// last real column and row into that margin, so that the edge of the image
-/// keeps its color and its opacity at every level.
+/// For odd source dimensions, replicate the last valid column/row into the 1px padding so edges
+/// keep their color and opacity instead of blending with zero.
 fn repeat_edges(source: &mut PixelBuffer<Mip>, level_width: u32, level_height: u32) {
     let rect = source.rect();
     let pixel_bytes = source.format().bytes_per_pixel();
@@ -101,23 +92,21 @@ fn repeat_edges(source: &mut PixelBuffer<Mip>, level_width: u32, level_height: u
     }
 }
 
-/// A layer together with its reduced copies, down to a single pixel.
+/// Single pixel layer together with mip levels down to `1x1`.
 #[derive(Debug)]
 pub struct Pyramid {
     canvas: CanvasSize,
     base: Arc<PixelLayer>,
-    /// The copies at levels 1, 2, and so on.
+    /// Mip levels `1..=top_level`.
     reduced: Vec<TileGrid<Mip>>,
 }
 
 impl Pyramid {
-    /// Makes every reduced copy of `base`, a layer that covers `canvas`.
-    /// `watch` is called as the work advances and can stop it.
+    /// Builds all mip levels for `base` over `canvas`, checking cancellation via `watch`.
     ///
     /// # Errors
     ///
-    /// Fails when memory runs out, or with [`RenderError::Cancelled`] when
-    /// `watch` stopped the work.
+    /// Returns [`RenderError::Memory`] on OOM or [`RenderError::Cancelled`] if `watch` breaks.
     pub fn build(
         canvas: CanvasSize,
         base: Arc<PixelLayer>,
@@ -163,21 +152,20 @@ impl Pyramid {
         Ok(pyramid)
     }
 
-    /// The most reduced level, at which the image is a single pixel.
+    /// Highest mip level (`1x1` image).
     #[must_use]
     pub fn top_level(&self) -> u32 {
         u32::try_from(self.reduced.len()).unwrap_or(u32::MAX)
     }
 
-    /// The pixels of `region` at `level`. Pixels outside the image are zero.
+    /// Reads `region` at mip `level`. Pixels outside the image read as zero.
     ///
     /// # Errors
     ///
-    /// Fails when there is no such level or memory runs out.
+    /// Returns [`RenderError::Level`] for invalid levels or [`RenderError::Memory`] on OOM.
     pub fn read(&self, level: u32, region: Rect<Mip>) -> Result<PixelBuffer<Mip>, RenderError> {
         let format = self.base.pixels().format();
         let Some(above_base) = level.checked_sub(1) else {
-            // Level 0 is the layer itself, where the two spaces coincide.
             let mut pixels = PixelBuffer::<Canvas>::new(format, region.retag())?;
             self.base.pixels().read_into(&mut pixels)?;
             return Ok(pixels.retag());
@@ -195,8 +183,6 @@ impl Pyramid {
     }
 }
 
-/// With a single layer and nothing to blend, the composite of the document
-/// is that layer.
 impl Compositor for Pyramid {
     fn canvas(&self) -> CanvasSize {
         self.canvas

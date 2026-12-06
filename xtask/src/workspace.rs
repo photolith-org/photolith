@@ -1,48 +1,38 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The workspace as cargo sees it: its root, its crates and how they depend
-//! on each other.
+//! Workspace inspection helpers (root path, members, and direct workspace dependencies).
 
 use std::path::{Path, PathBuf};
 
 use crate::command::{self, Failure, Result};
 
-/// Targets the core is compile-checked for besides the host. They must also be
-/// listed in `rust-toolchain.toml` so `rustup` installs them.
+/// Non-host targets for portability checks; must also appear in `rust-toolchain.toml`.
 pub(crate) const PORTABILITY_TARGETS: [&str; 3] = [
     "aarch64-linux-android",
     "wasm32-unknown-unknown",
     "x86_64-pc-windows-msvc",
 ];
 
-/// The pinned toolchain description, compiled in so no command has to find it.
 pub(crate) const TOOLCHAIN_FILE: &str = include_str!("../../rust-toolchain.toml");
 
-/// One crate of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Member {
     pub(crate) name: String,
-    /// Directory relative to the workspace root, with forward slashes.
     pub(crate) dir: String,
-    /// Names of the workspace crates this one depends on directly, for any
-    /// target and any kind of dependency.
     pub(crate) uses: Vec<String>,
 }
 
 impl Member {
-    /// Whether this crate is part of the platform-independent core.
     pub(crate) fn is_core(&self) -> bool {
         self.dir.starts_with("core/")
     }
 
-    /// Whether this crate is a user interface.
     pub(crate) fn is_interface(&self) -> bool {
         self.dir.starts_with("apps/")
     }
 }
 
-/// The absolute path of the workspace root.
 pub(crate) fn root() -> Result<PathBuf> {
     let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
     xtask
@@ -51,8 +41,6 @@ pub(crate) fn root() -> Result<PathBuf> {
         .ok_or_else(|| Failure(format!("{} has no parent directory", xtask.display())))
 }
 
-/// Every crate of the workspace with its direct dependencies on other
-/// workspace crates.
 pub(crate) fn members() -> Result<Vec<Member>> {
     let listing = command::output(
         command::cargo(),
@@ -73,8 +61,7 @@ pub(crate) fn members() -> Result<Vec<Member>> {
     parse_tree(&listing, &root()?)
 }
 
-/// Reads `cargo tree --prefix depth --format {p}` output: a line starting with
-/// `0` names a workspace crate, the `1` lines after it its direct dependencies.
+/// Parses `cargo tree --prefix depth --format {p}`: depth-0 lines are members, depth-1 lines their direct deps.
 fn parse_tree(listing: &str, root: &Path) -> Result<Vec<Member>> {
     let mut members: Vec<Member> = Vec::new();
     let mut uses: Vec<Vec<String>> = Vec::new();
@@ -106,7 +93,6 @@ fn name(package: &str) -> &str {
     package.split(' ').next().unwrap_or(package)
 }
 
-/// The directory in `name v0.0.0 (/absolute/dir)`, relative to the root.
 fn relative_dir(package: &str, root: &Path) -> Result<String> {
     let unreadable = || Failure(format!("cannot read a crate directory from `{package}`"));
     let (_, rest) = package.split_once(" (").ok_or_else(unreadable)?;

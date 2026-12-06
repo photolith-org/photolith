@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compositor, mip pyramid and viewport producer.
+//! Compositor, mip pyramid, and viewport tile producer.
 //!
-//! This crate turns a document into what a presenter shows: square tiles of
-//! display-ready pixels and the positions to draw them at. All of the
-//! arithmetic of zooming and panning lives here.
+//! Produces display-ready screen tiles and viewport positions from an immutable document snapshot.
+//! All zoom, pan, and coordinate math lives here.
 
 mod composite;
 mod frame;
@@ -29,23 +28,23 @@ pub use view::{
     View, Viewport, ViewportSize, Zoom, Zoomed,
 };
 
-/// Why pixels could not be produced.
+/// Error produced while compositing or generating tiles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenderError {
-    /// Memory for the pixels could not be obtained.
+    /// Pixel allocation failed.
     Memory(AllocationError),
-    /// The caller stopped the work.
+    /// Cancelled via the progress callback.
     Cancelled,
-    /// A reduced copy was asked for that does not exist.
+    /// Requested mip level does not exist.
     Level {
-        /// The level asked for.
+        /// Requested level.
         asked: u32,
-        /// The most reduced level there is.
+        /// Highest valid level.
         top: u32,
     },
-    /// A screen tile was asked for that lies outside its grid.
+    /// Requested screen tile coordinate lies outside the grid.
     OutsideGrid,
-    /// The renderer contradicted itself. The text describes how, for the log.
+    /// Internal renderer invariant violation; payload is for diagnostics.
     Defect(String),
 }
 
@@ -118,7 +117,6 @@ pub(crate) mod testing {
         }
     }
 
-    /// The pyramid of an image given as its bytes, row by row.
     pub(crate) fn pyramid(format: PixelFormat, width: u32, height: u32, bytes: &[u8]) -> Pyramid {
         let canvas = CanvasSize::new(width, height).unwrap();
         let mut image = PixelBuffer::<Canvas>::new(format, canvas.rect()).unwrap();
@@ -132,7 +130,6 @@ pub(crate) mod testing {
         .unwrap()
     }
 
-    /// The whole of one level, row by row.
     pub(crate) fn level(pyramid: &Pyramid, level: u32, width: i32, height: i32) -> Vec<u8> {
         pyramid
             .read(level, Rect::from_edges(0, 0, width, height))

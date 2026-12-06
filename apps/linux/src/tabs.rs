@@ -1,12 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A panel group's tabs: one flat toggle per panel, its name whole while
-//! the group is wide enough, then cut short with an ellipsis down to a
-//! least width; past that, the tabs that do not fit leave the row for a
-//! drop-down at its end, which lists them. The tab in front always stays.
-//! A small layout manager decides, as GTK's notebook hides tabs that do
-//! not fit.
+//! Panel group tab strip with overflow dropdown driven by `photolith::fit_tabs`.
 
 use std::rc::Rc;
 
@@ -39,8 +34,6 @@ mod imp {
     impl ObjectImpl for TabsLayout {}
 
     impl LayoutManagerImpl for TabsLayout {
-        /// Across, at least the tab in front cut short, and the drop-down
-        /// when there are others to list; at best every tab whole.
         fn measure(
             &self,
             widget: &gtk::Widget,
@@ -67,7 +60,6 @@ mod imp {
                 return;
             };
             let widths = fit_tabs(&wants(tabs), front(tabs), natural(more), width);
-            // in order from the start of the line, mirrored right to left
             let rtl = widget.direction() == gtk::TextDirection::Rtl;
             let from_start = |x: i32, wide: i32| if rtl { width - x - wide } else { x };
             let mut x = 0;
@@ -89,9 +81,6 @@ mod imp {
         }
     }
 
-    /// What each tab asks of the row: whole, and the least it is cut down
-    /// to, which is the least width unless its name is shorter, and never
-    /// under what it can be drawn in.
     fn wants(tabs: &[gtk::Widget]) -> Vec<Want> {
         tabs.iter()
             .map(|tab| {
@@ -109,7 +98,6 @@ mod imp {
         std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).collect()
     }
 
-    /// The tab in front: the one toggled on.
     fn front(tabs: &[gtk::Widget]) -> usize {
         tabs.iter()
             .position(|tab| {
@@ -126,27 +114,22 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// Lays out a group's tabs and its drop-down.
     pub(crate) struct TabsLayout(ObjectSubclass<imp::TabsLayout>)
         @extends gtk::LayoutManager;
 }
 
-/// One tab.
 struct Tab {
     panel: Panel,
     name: String,
     button: gtk::ToggleButton,
 }
 
-/// A group's tabs.
 pub(crate) struct Tabs {
     widget: gtk::Box,
     tabs: Vec<Tab>,
 }
 
 impl Tabs {
-    /// Tabs for `panels`, `front` toggled on, cut down to a least width
-    /// before they leave the row for the drop-down named `more`.
     pub(crate) fn new(panels: &[PanelEntry], front: Panel, more: &str) -> Rc<Self> {
         let layout: TabsLayout = glib::Object::new();
         let widget = gtk::Box::builder()
@@ -188,8 +171,6 @@ impl Tabs {
         &self.widget
     }
 
-    /// The drop-down listing the tabs that left the row; choosing one
-    /// brings it to the front, and into the row.
     fn drop_down(self: &Rc<Self>, more: &str) -> gtk::MenuButton {
         let choose = gio::SimpleAction::new("choose", Some(glib::VariantTy::UINT32));
         let this = Rc::downgrade(self);
@@ -212,7 +193,7 @@ impl Tabs {
             .tooltip_text(more)
             .build();
         button.update_property(&[gtk::accessible::Property::Label(more)]);
-        // made as it opens, from the tabs not in the row just then
+        // Populated on open from whichever tabs are currently overflowed.
         let this = Rc::downgrade(self);
         button.set_create_popup_func(move |button| {
             let Some(this) = this.upgrade() else {
@@ -234,8 +215,6 @@ impl Tabs {
         button
     }
 
-    /// Calls `chosen` with the panel whose tab the user brings to the
-    /// front.
     pub(crate) fn connect_chosen(&self, chosen: impl Fn(Panel) + Clone + 'static) {
         for tab in &self.tabs {
             let (panel, chosen) = (tab.panel, chosen.clone());
@@ -247,7 +226,6 @@ impl Tabs {
         }
     }
 
-    /// Shows `panel` in front, its tab in the row.
     pub(crate) fn show_front(&self, panel: Panel) {
         if let Some(tab) = self.tabs.iter().find(|tab| tab.panel == panel) {
             tab.button.set_active(true);
@@ -255,12 +233,10 @@ impl Tabs {
         self.widget.queue_allocate();
     }
 
-    /// Whether `panel` has a tab here.
     pub(crate) fn holds(&self, panel: Panel) -> bool {
         self.tabs.iter().any(|tab| tab.panel == panel)
     }
 
-    /// The panel whose tab is at `x`, `y` in `within`.
     pub(crate) fn panel_at(&self, within: &gtk::Widget, x: f64, y: f64) -> Option<Panel> {
         let point = gtk::graphene::Point::new(narrow(x), narrow(y));
         self.tabs.iter().find_map(|tab| {
@@ -270,10 +246,7 @@ impl Tabs {
         })
     }
 
-    /// Where a tab dropped in the row would stand, in the row's pixels:
-    /// before each tab shown, and after the last, each with the index it
-    /// would take among the group's panels. A tab past the last shown goes
-    /// after the hidden ones too. Mirrored right to left.
+    /// Drop insertion edges before each visible tab and after the last (index = len), RTL-aware.
     pub(crate) fn gaps(&self) -> Vec<TabGap> {
         let rtl = self.widget.direction() == gtk::TextDirection::Rtl;
         let shown: Vec<(usize, gtk::graphene::Rect)> = self

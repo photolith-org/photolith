@@ -10,8 +10,9 @@ All text comes from the core, as messages. A user interface shows the `Text` it 
 ## Steps
 
 1. **Look for a message with the same meaning** in `core/app/src/text.rs`. Share a message only when the meaning is the same in every place. The same English words with two meanings are two messages, as other languages may tell them apart.
-2. **Declare it** in `messages!` in `core/app/src/text.rs`, with a comment that says where it appears or what it is for; translators rely on it. A value it shows is a named field: a `String` is shown as it is, and `Bytes` in the unit that suits it. Another kind of value needs its own `Value`.
+2. **Declare it** in `messages!` in `core/app/src/text.rs`; the variant needs no doc comment. A value it shows is a named field: a `String` is shown as it is, and `Bytes` in the unit that suits it. Another kind of value needs its own `Value`.
 3. **Write it** in `locales/en/app.ftl` under the same ID, in the section for its part of the app:
+   - Where the words alone do not say what it is for, a `#` comment right above it says so, and what each value is; translators read only this file.
    - A whole phrase or sentence, with named values in it, such as `{ $name }`. Never build one out of pieces: word order differs between languages.
    - Anything counted needs a selector for plurals; `size-bytes` has one.
    - The app's name is `{ -app-name }`.

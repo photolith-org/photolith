@@ -405,9 +405,12 @@ command-tool-select = Choose Tool
 
 dock-fold = Collapse to Icons
 dock-unfold = Expand Panels
+# a panel group, to its tabs
 dock-collapse = Collapse
+# a collapsed panel group
 dock-expand = Expand
 dock-menu = Panel Menu
+# the panel in front
 dock-close = Close
 dock-close-group = Close Tab Group
 dock-one-lane = Show Tools in One Column
@@ -421,6 +424,7 @@ dock-tab-later = Later in the Tabs
 dock-previous-group = To the Previous Tab Group
 dock-next-group = To the Next Tab Group
 dock-new-group = To a New Tab Group
+# a tab group, one place within its column; also Down, Left and Right
 dock-up = Up
 dock-down = Down
 dock-left = Left
@@ -433,6 +437,7 @@ dock-beside-left = Left of the Documents
 dock-beside-right = Right of the Documents
 dock-above = Above the Documents
 dock-below = Below the Documents
+# a column or a tab group; also Smaller
 dock-larger = Larger
 dock-smaller = Smaller
 dock-column-size = Column Size

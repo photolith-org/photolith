@@ -1,16 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Moving the dock's parts by dragging them: a panel by its tab or icon, a
-//! group by its head, a column by its bar. Each column is one drop target,
-//! and the documents' backdrop and tabs share one rule: each measures what
-//! the pointer is over and asks the core's layout where the part would
-//! land. One mark shows that place, and letting go sends the move; the chip
-//! under the pointer is the one the layout names. Targets never nest: GTK
-//! hands each move to every target from the widget under the pointer up,
-//! and an outer one would hide the inner one's mark and refuse its drop.
-//! The dock is not rebuilt while a drag is on, so what started it stays
-//! until GTK has finished with it.
+//! Drag-and-drop for dock items (panels, groups, and columns).
+//!
+//! Drop targets never nest because GTK delivers motion events to every ancestor
+//! target, which would hide inner drop marks. Dock rebuilds are deferred until
+//! drag end so the active drag source stays alive for GTK.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -27,19 +22,14 @@ use crate::icon;
 use crate::metrics::GAP;
 use crate::style::class;
 
-/// The drag in progress, the mark it shows, and what waits for its end.
 pub(super) struct Drag {
     carried: Cell<Option<DockItem>>,
     mark: Mark,
-    /// The layout the dock was built from, which names what a drag shows
-    /// and where it lands.
     layout: RefCell<Option<Arc<LayoutState>>>,
-    /// Called once a drag has ended.
     settled: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl Drag {
-    /// A drag that shows its places with `mark`.
     pub(super) fn new(mark: Mark) -> Self {
         Self {
             carried: Cell::new(None),
@@ -49,18 +39,14 @@ impl Drag {
         }
     }
 
-    /// Whether a drag is on.
     pub(super) fn active(&self) -> bool {
         self.carried.get().is_some()
     }
 
-    /// Calls `settled` after every drag, once GTK is done with it.
     pub(super) fn connect_settled(&self, settled: impl Fn() + 'static) {
         self.settled.replace(Some(Rc::new(settled)));
     }
 
-    /// Asks `layout`, which the dock was built from, what drags show and
-    /// where they land.
     pub(super) fn set_layout(&self, layout: Arc<LayoutState>) {
         self.layout.replace(Some(layout));
     }
@@ -73,8 +59,6 @@ impl Drag {
         }
     }
 
-    /// Where what is carried lands with the pointer at `x`, `y`, as `find`
-    /// asks the layout.
     fn landing(
         &self,
         find: &impl Fn(&LayoutState, DockItem, f64, f64) -> Option<Landing>,
@@ -86,8 +70,7 @@ impl Drag {
         Some((item, find(&layout, item, x, y)?))
     }
 
-    /// Lets a part land on `area` at the place `find` names for the pointer
-    /// there, measured in the pixels of `space`, which holds `area`.
+    /// Registers `area` as a drop target whose pointer coordinates are translated into `space`.
     pub(super) fn target(
         self: &Rc<Self>,
         area: &impl IsA<gtk::Widget>,
@@ -96,7 +79,7 @@ impl Drag {
     ) {
         let target =
             gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
-        // weakly: the target is `area`'s, which `space` holds
+        // Weak refs avoid reference cycles through controllers attached to `area`.
         let space = space.upcast_ref::<gtk::Widget>().downgrade();
         let find = {
             let (area, space) = (area.upcast_ref::<gtk::Widget>().downgrade(), space.clone());
@@ -141,8 +124,6 @@ impl Drag {
         area.add_controller(target);
     }
 
-    /// Lets `handle` be dragged, carrying what `picked` finds under the
-    /// press.
     pub(super) fn carry(
         self: &Rc<Self>,
         handle: &impl IsA<gtk::Widget>,
@@ -160,7 +141,7 @@ impl Drag {
             ))
         });
         let drag = Rc::clone(self);
-        // the default icon is a picture of the handle; the chip replaces it
+        // Replace GTK's default handle snapshot with a libadwaita-styled tab chip.
         source.connect_drag_begin(move |source, started| {
             source.set_icon(None::<&gdk::Paintable>, 0, 0);
             let layout = drag.layout.borrow().clone();
@@ -168,9 +149,7 @@ impl Drag {
             if let Some(Chip { icons, name }) = shown.and_then(|(item, layout)| layout.chip(item)) {
                 let chip = chip(&icons, name.as_str());
                 gtk::DragIcon::for_drag(started).set_child(Some(&chip));
-                // the pointer on the first icon, whatever the chip's length;
-                // measured in the drag icon, whose style gives the chip a
-                // margin for its shadow
+                // Anchor hotspot on the first icon (measured inside DragIcon to include shadow margins).
                 let middle = chip.measure(gtk::Orientation::Vertical, -1).1 / 2;
                 started.set_hotspot(middle, middle);
             }
@@ -181,10 +160,7 @@ impl Drag {
     }
 }
 
-/// The chip a drag shows: icons in the project's set and a name, in
-/// libadwaita's dragged tab, as a panel is dragged by its tab. Inside the
-/// drag icon a `tab` takes that look, its soft shadow and the room the
-/// shadow needs, from the platform's stylesheet.
+/// Styled with CSS name `tab` to reuse libadwaita's dragged-tab surface and shadow.
 fn chip(icons: &[String], name: &str) -> gtk::Box {
     let chip = gtk::Box::builder().css_name("tab").spacing(GAP).build();
     for name in icons {
@@ -203,7 +179,6 @@ mod imp {
 
     #[derive(Default)]
     pub(crate) struct Mark {
-        /// What it shows, in its own pixels.
         pub(super) shown: Cell<Option<Shown>>,
     }
 
@@ -224,16 +199,12 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// The one mark that shows where a dragged part would land, over
-    /// everything the dock and the documents hold.
     pub(crate) struct Mark(ObjectSubclass<imp::Mark>)
         @extends gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 impl Mark {
-    /// A mark in the accent as the stylesheet's `color`, letting the
-    /// pointer through.
     pub(crate) fn new() -> Self {
         let mark: Self = glib::Object::builder()
             .property("can-target", false)
@@ -242,7 +213,6 @@ impl Mark {
         mark
     }
 
-    /// Shows the place `shown` in the pixels of `from`, or nothing.
     fn show(&self, shown: Option<(Shown, gtk::Widget)>) {
         let here = shown.and_then(|(shown, from)| {
             let moved = |bounds: Bounds| {

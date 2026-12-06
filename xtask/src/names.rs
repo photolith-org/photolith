@@ -1,30 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The check that no file in the repository names a product on the banned
-//! list. The list itself is not public, so it arrives through the environment.
+//! Checks repository paths and contents against the environment-supplied banned-terms list.
 
 use std::io;
 
 use crate::command::{self, Failure, Result};
 use crate::workspace;
 
-/// Comma-separated names that must not appear. Required.
+/// Comma-separated environment variables: required banned terms, optional exact allowlist.
 const BANNED: &str = "PHOTOLITH_BANNED_TERMS";
-
-/// Comma-separated machine identifiers that contain a banned name and are
-/// approved to appear verbatim. Optional.
 const ALLOWED: &str = "PHOTOLITH_ALLOWED_IDENTIFIERS";
 
 pub(crate) struct Rules {
-    /// Lowercase.
+    /// Stored lowercased for case-insensitive matching.
     banned: Vec<String>,
     allowed: Vec<String>,
 }
 
 impl Rules {
-    /// Builds the rules from two comma-separated lists. `None` when no banned
-    /// name is given, because a check against nothing would always pass.
+    /// Returns `None` when `banned` is empty to avoid a vacuous pass.
     fn new(banned: &str, allowed: &str) -> Option<Self> {
         let items = |list: &str| -> Vec<String> {
             list.split(',')
@@ -43,8 +38,6 @@ impl Rules {
         })
     }
 
-    /// Whether `text` contains a banned name, in any letter case, outside the
-    /// approved identifiers.
     pub(crate) fn names_a_product(&self, text: &str) -> bool {
         let mut rest = text.to_owned();
         for identifier in &self.allowed {
@@ -55,8 +48,6 @@ impl Rules {
     }
 }
 
-/// Fails if a tracked file, or a new file git does not ignore, names a product
-/// on the banned list in its path or contents. Reports places, never the name.
 pub(crate) fn check() -> Result<()> {
     let rules = rules_from_environment()?;
     let listing = command::output(
@@ -81,7 +72,7 @@ pub(crate) fn check() -> Result<()> {
                 files += 1;
                 places.extend(places_in(&rules, path, &String::from_utf8_lossy(&bytes)));
             }
-            // Still in git's index but deleted from the working tree.
+            // Indexed file deleted from working tree.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(Failure(format!("cannot read {path}: {error}"))),
         }
@@ -92,7 +83,6 @@ pub(crate) fn check() -> Result<()> {
     report(&places)
 }
 
-/// The lines of `text` that name a product, as `label:line`.
 pub(crate) fn places_in(rules: &Rules, label: &str, text: &str) -> Vec<String> {
     text.lines()
         .enumerate()
@@ -101,8 +91,7 @@ pub(crate) fn places_in(rules: &Rules, label: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Passes when `places` is empty; otherwise lists them, never the name, and
-/// fails.
+/// Reports locations without echoing matched banned terms.
 pub(crate) fn report(places: &[String]) -> Result<()> {
     if places.is_empty() {
         return Ok(());
@@ -116,9 +105,6 @@ pub(crate) fn report(places: &[String]) -> Result<()> {
     )))
 }
 
-/// The rules from the environment, or `None` where the list is not set: a
-/// hook then leaves the check to CI rather than stopping a contributor who
-/// has no list.
 pub(crate) fn rules_if_set() -> Option<Rules> {
     let value = |variable: &str| {
         std::env::var_os(variable)

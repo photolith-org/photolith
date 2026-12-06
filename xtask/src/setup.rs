@@ -1,31 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Checks that this machine can build and check the project, installs the
-//! pinned cargo tools, turns on the project's git hooks, runs the
-//! contributor's own setup when there is one, and names the exact command
-//! for anything else.
+//! Verifies local toolchain/libraries, installs pinned cargo tools, enables
+//! `.githooks`, and runs optional `.agents/local/setup.sh`.
 
 use std::path::Path;
 
 use crate::command::{self, Failure, Result};
 use crate::workspace::{self, PORTABILITY_TARGETS, TOOLCHAIN_FILE};
 
-/// How a tool reaches a machine.
 enum Source {
-    /// Built from crates.io with `cargo install`. Setup installs it.
     Cargo { package: &'static str },
-    /// Published on the Python package index. The developer installs it;
-    /// setup says how.
     Pip { package: &'static str },
 }
 
-/// A program the project check calls.
+/// Versions must stay in sync with `tools/ci/Containerfile` (verified by unit test).
 struct Tool {
     name: &'static str,
-    /// The exact version the CI image installs.
     version: &'static str,
-    /// Command that prints the installed version.
     probe: &'static [&'static str],
     source: Source,
 }
@@ -55,22 +47,16 @@ const TOOLS: [Tool; 3] = [
     },
 ];
 
-/// Toolchain components the check and the editor need, each with a command
-/// that only works when the component is installed.
 const COMPONENTS: [(&str, &[&str]); 3] = [
     ("rustfmt", &["cargo", "fmt", "--version"]),
     ("clippy", &["cargo", "clippy", "--version"]),
     ("rust-analyzer", &["rust-analyzer", "--version"]),
 ];
 
-/// A system library the Linux interface builds against.
+/// Minimum versions must match the gtk4/libadwaita binding features in Cargo.toml.
 struct Library {
-    /// Name known to `pkg-config`.
     module: &'static str,
-    /// The oldest version the bindings' version features allow: the GNOME
-    /// runtime's.
     minimum: &'static str,
-    /// Fedora package that provides the development files.
     fedora: &'static str,
 }
 
@@ -87,11 +73,8 @@ const LIBRARIES: [Library; 2] = [
     },
 ];
 
-/// What was found, or what is wrong together with the command that fixes it.
 type Finding = std::result::Result<String, String>;
 
-/// Checks the machine and installs the cargo tools. Fails if anything is
-/// still missing afterwards.
 pub(crate) fn run() -> Result<()> {
     let mut missing = 0_usize;
     let mut report = |finding: Finding| match finding {
@@ -137,7 +120,6 @@ pub(crate) fn run() -> Result<()> {
     }
 }
 
-/// The Rust version `rust-toolchain.toml` pins.
 fn pinned_channel() -> Option<&'static str> {
     TOOLCHAIN_FILE
         .lines()
@@ -199,7 +181,6 @@ fn library_found(library: &Library) -> Finding {
     }
 }
 
-/// The program the GTK app's build runs to bundle its icons.
 fn resource_compiler_found() -> Finding {
     match command::output("glib-compile-resources", &["--version"]) {
         Ok(version) => Ok(format!("glib-compile-resources {}", version.trim())),
@@ -216,9 +197,7 @@ fn git_found() -> Finding {
     }
 }
 
-/// Points git at the hooks in `.githooks`. Every worktree of the clone
-/// shares the setting, so every commit and push runs their checks, whoever
-/// makes it.
+/// Shared git config applies `.githooks` across all linked worktrees of the clone.
 fn hooks_enabled() -> Finding {
     match command::output("git", &["config", "core.hooksPath", ".githooks"]) {
         Ok(_) => Ok("git hooks from .githooks".to_owned()),
@@ -226,9 +205,6 @@ fn hooks_enabled() -> Finding {
     }
 }
 
-/// Runs the contributor's own setup, `.agents/local/setup.sh`, when there is
-/// one (`AGENTS.md`, "Local notes"): it writes the settings their agents need
-/// in this checkout.
 fn local_setup() -> Finding {
     let script = workspace::root()
         .map_err(|failure| failure.0)?
@@ -269,7 +245,6 @@ fn tool_ready(tool: &Tool) -> Finding {
     }
 }
 
-/// Whether the tool's probe reports exactly the pinned version.
 fn installed(tool: &Tool) -> bool {
     probe_output(tool.probe)
         .is_some_and(|text| text.split_whitespace().any(|word| word == tool.version))

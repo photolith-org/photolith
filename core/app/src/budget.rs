@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The memory the app may use for documents, shared by the actor and the
-//! jobs. Work reserves before it allocates, so a too-large image is refused
-//! up front instead of running the system out of memory.
+//! Atomic memory budget shared by the actor and worker jobs to reject oversized images up front.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,14 +12,13 @@ pub(crate) struct Budget {
     used: AtomicU64,
 }
 
-/// Memory held against the budget; given back on drop.
+/// Releases reserved bytes on drop.
 #[derive(Debug)]
 pub(crate) struct Reservation {
     budget: Arc<Budget>,
     bytes: u64,
 }
 
-/// `percent` of `total` bytes.
 pub(crate) fn share(total: u64, percent: u32) -> u64 {
     let share = u128::from(total) * u128::from(percent) / 100;
     u64::try_from(share).unwrap_or(u64::MAX)
@@ -35,19 +32,18 @@ impl Budget {
         })
     }
 
-    /// A lower limit refuses new work only; what's reserved stays.
+    /// Only restricts future reservations; existing ones stay held.
     pub(crate) fn set_limit(&self, limit: u64) {
         self.limit.store(limit, Ordering::Release);
     }
 
-    /// Bytes still free.
     #[cfg(test)]
     fn available(&self) -> u64 {
         let limit = self.limit.load(Ordering::Acquire);
         limit.saturating_sub(self.used.load(Ordering::Acquire))
     }
 
-    /// Reserves `bytes`, or fails with what's available.
+    /// Reserves `bytes` or returns currently available bytes on failure.
     pub(crate) fn reserve(self: &Arc<Self>, bytes: u64) -> Result<Reservation, u64> {
         let limit = self.limit.load(Ordering::Acquire);
         self.used
@@ -63,7 +59,6 @@ impl Budget {
 }
 
 impl Reservation {
-    /// Gives back all but `bytes`, once the peak has passed.
     pub(crate) fn shrink_to(&mut self, bytes: u64) {
         let freed = self.bytes.saturating_sub(bytes);
         self.budget.used.fetch_sub(freed, Ordering::AcqRel);

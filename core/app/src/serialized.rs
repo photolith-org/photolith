@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The board in serialized form. Pixels stay out: a frame names its tiles
-//! by handle, and the pixels are fetched by handle.
+//! Serializable facade snapshots and handle-based frame descriptors.
+//!
+//! Pixel buffers are omitted from serialized frames; callers fetch them via [`Board::pixels`] using
+//! [`TileHandle`].
 
 use std::sync::Arc;
 
@@ -20,98 +22,95 @@ use crate::topics::{
     StatusState, Topic, ViewState,
 };
 
-/// One topic's state with its version.
+/// Versioned serialized snapshot of a single board topic.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
-    /// Grows with every change to the topic.
+    /// Monotonic topic revision.
     pub version: u64,
-    /// The state, tagged with its topic.
+    /// Tagged topic state payload.
     pub state: TopicState,
 }
 
-/// A topic's state.
+/// Tagged union of all topic state payloads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "topic", content = "state", rename_all = "kebab-case")]
 pub enum TopicState {
-    /// See [`Topic::Documents`].
+    /// [`Topic::Documents`] payload.
     Documents(DocumentsState),
-    /// See [`Topic::View`].
+    /// [`Topic::View`] payload.
     View(ViewState),
-    /// See [`Topic::Jobs`].
+    /// [`Topic::Jobs`] payload.
     Jobs(JobsState),
-    /// See [`Topic::Notices`].
+    /// [`Topic::Notices`] payload.
     Notices(NoticesState),
-    /// See [`Topic::Commands`].
+    /// [`Topic::Commands`] payload.
     Commands(CommandsState),
-    /// See [`Topic::Preferences`].
+    /// [`Topic::Preferences`] payload.
     Preferences(PreferencesState),
-    /// See [`Topic::Layout`].
+    /// [`Topic::Layout`] payload.
     Layout(Box<LayoutState>),
-    /// See [`Topic::Appearance`].
+    /// [`Topic::Appearance`] payload.
     Appearance(AppearanceState),
-    /// See [`Topic::Rejections`].
+    /// [`Topic::Rejections`] payload.
     Rejections(RejectionsState),
-    /// See [`Topic::Menu`].
+    /// [`Topic::Menu`] payload.
     Menu(MenuState),
-    /// See [`Topic::Status`].
+    /// [`Topic::Status`] payload.
     Status(StatusState),
-    /// See [`Topic::Tools`].
+    /// [`Topic::Tools`] payload.
     Tools(Box<ToolsState>),
 }
 
-/// Names the pixels of one screen tile.
+/// Opaque reference to a cached screen tile's pixel buffer on [`Board`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TileHandle {
-    /// The document whose view holds the tile.
+    /// Owning document ID.
     pub document: DocumentId,
-    /// The tile's grid.
+    /// Grid ID.
     pub grid: u64,
-    /// Tiles from the left of the grid.
+    /// Tile column index.
     pub x: u32,
-    /// Tiles from the top of the grid.
+    /// Tile row index.
     pub y: u32,
-    /// Counts changes to these pixels.
+    /// Tile pixel revision within `grid`.
     pub version: u64,
 }
 
-/// A frame without its pixels.
+/// Serializable frame descriptor referencing pixel buffers by [`TileHandle`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameData {
-    /// The grid the tiles belong to.
+    /// Current grid ID.
     pub grid: u64,
-    /// Tiles of the grid, drawn unscaled.
+    /// Current-grid tiles drawn 1:1.
     pub tiles: Vec<TileData>,
-    /// The whole canvas at a low resolution, drawn stretched first.
+    /// Low-resolution base fallback tiles stretched under `stale`.
     pub base: Vec<StaleData>,
-    /// Tiles of earlier grids, the oldest first, drawn stretched over the
-    /// base.
+    /// Previous-grid fallback tiles stretched oldest-first over `base`.
     pub stale: Vec<StaleData>,
-    /// Where the canvas is; the base and stale tiles are drawn within it.
+    /// Canvas clipping bounds in viewport device pixels.
     pub canvas: AreaData,
-    /// The whole canvas very small and blurred, for transparency effects
-    /// to show through the chrome; never drawn on the canvas.
+    /// Optional blurred glass texture for translucent chrome backdrops.
     pub glass: Option<StaleData>,
-    /// Whether every tile the view shows is in `tiles`.
+    /// `true` when all visible tiles of `grid` are present.
     pub complete: bool,
 }
 
-/// A tile drawn unscaled. Pixels are 8-bit RGBA, premultiplied, rows from
-/// the top.
+/// Current-grid tile placement (pixels are row-major premultiplied RGBA8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TileData {
-    /// Fetches the pixels.
+    /// Pixel buffer handle.
     pub tile: TileHandle,
-    /// Device pixel of the viewport for the tile's left edge.
+    /// Left edge in viewport device pixels.
     pub x: i32,
-    /// Device pixel of the viewport for the tile's top edge.
+    /// Top edge in viewport device pixels.
     pub y: i32,
-    /// Columns of pixels.
+    /// Width in device pixels.
     pub width: u32,
-    /// Rows of pixels.
+    /// Height in device pixels.
     pub height: u32,
 }
 
-/// Part of the viewport, in device pixels.
+/// Viewport rectangle in device pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AreaData {
     /// Left edge.
@@ -124,22 +123,22 @@ pub struct AreaData {
     pub down: f64,
 }
 
-/// A tile stretched over part of the viewport, in device pixels.
+/// Stretched fallback tile placement in viewport device pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StaleData {
-    /// Fetches the pixels.
+    /// Pixel buffer handle.
     pub tile: TileHandle,
-    /// Columns of pixels.
+    /// Source tile width in pixels.
     pub width: u32,
-    /// Rows of pixels.
+    /// Source tile height in pixels.
     pub height: u32,
-    /// Left edge of the area to cover.
+    /// Target left edge in viewport device pixels.
     pub left: f64,
-    /// Top edge of the area to cover.
+    /// Target top edge in viewport device pixels.
     pub top: f64,
-    /// Width of the area to cover.
+    /// Target width in viewport device pixels.
     pub across: f64,
-    /// Height of the area to cover.
+    /// Target height in viewport device pixels.
     pub down: f64,
 }
 
@@ -154,7 +153,7 @@ fn handle(document: DocumentId, grid: u64, coord: ScreenTileCoord, version: u64)
 }
 
 impl Board {
-    /// The state of `topic` in serialized form.
+    /// Returns a cloned serializable [`Snapshot`] of `topic`.
     #[must_use]
     pub fn snapshot(&self, topic: Topic) -> Snapshot {
         macro_rules! snapshot {
@@ -182,7 +181,7 @@ impl Board {
         }
     }
 
-    /// The latest frame of `document`'s view, its tiles as handles.
+    /// Returns the latest frame descriptor for `document` with tiles represented as handles.
     #[must_use]
     pub fn frame_data(&self, document: DocumentId) -> Option<FrameData> {
         let frame = self.frame(document)?;
@@ -224,7 +223,7 @@ impl Board {
         })
     }
 
-    /// The pixels `tile` names, shared, while its frame is the latest.
+    /// Resolves shared pixel bytes for `tile` if it is still referenced by the latest frame.
     #[must_use]
     pub fn pixels(&self, tile: &TileHandle) -> Option<Arc<[u8]>> {
         let frame: Arc<Frame> = self.frame(tile.document)?;

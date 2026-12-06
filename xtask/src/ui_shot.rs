@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Takes a screenshot of the app without a display: the app runs under a
-//! headless display server in a container, which reaches nothing of the
-//! desktop. `tools/ui-shot` has the container's recipe and what runs in it.
+//! Captures headless GTK app screenshots inside an isolated rootless Podman container.
 
 use std::fs;
 use std::io;
@@ -12,29 +10,15 @@ use std::path::{Path, PathBuf};
 use crate::command::{self, Failure, Result};
 use crate::workspace;
 
-/// The container's recipe, and the folder it is built from.
 const RECIPE: &str = "tools/ui-shot/Containerfile";
 const CONTEXT: &str = "tools/ui-shot";
-
-/// What runs in the container.
 const SCRIPT: &str = "tools/ui-shot/shoot.sh";
-
-/// The image's name, on this machine only.
 const IMAGE: &str = "localhost/photolith-ui-shot";
-
-/// What goes into the container and what comes out of it, under the
-/// workspace root.
 const FOLDER: &str = "target/ui-shot";
-
-/// The app's name in the container.
 const APP: &str = "photolith-gtk";
-
-/// The screenshot's name.
 const PICTURE: &str = "screenshot.png";
 
-/// What the container may do: nothing on the network, nothing to its own
-/// files, and none of what a container is otherwise allowed. It ends after
-/// two minutes, whatever it does.
+/// Hardened rootless Podman flags: no network, read-only rootfs, all caps dropped, 2-minute timeout.
 const LIMITS: [&str; 10] = [
     "--rm",
     "--pull=never",
@@ -48,16 +32,11 @@ const LIMITS: [&str; 10] = [
     "--timeout=120",
 ];
 
-/// The screenshot asked for.
 #[derive(Debug, PartialEq)]
 struct Shot {
-    /// The app to show; without one, it is built first.
     app: Option<PathBuf>,
-    /// Display pixels for each pixel of the app's own measure.
     scale: f64,
-    /// The file to open.
     open: Option<PathBuf>,
-    /// Options for the app, as they are.
     passed: Vec<String>,
 }
 
@@ -94,7 +73,6 @@ impl Shot {
         Ok(shot)
     }
 
-    /// Where the file to open is in the container, if there is one.
     fn opened(&self) -> Result<Option<String>> {
         let Some(open) = &self.open else {
             return Ok(None);
@@ -104,8 +82,6 @@ impl Shot {
         Ok(Some(format!("/in/open/{name}")))
     }
 
-    /// Podman's arguments: the app may read `inside` and write to `out`,
-    /// and reaches no other folder of this machine.
     fn arguments(&self, inside: &Path, out: &Path) -> Result<Vec<String>> {
         let mut arguments = vec!["run".to_owned()];
         arguments.extend(LIMITS.map(str::to_owned));
@@ -126,13 +102,11 @@ impl Shot {
     }
 }
 
-/// Takes the screenshot `options` ask for and says where it is.
 pub(crate) fn run(options: &[String]) -> Result<()> {
     println!("{}", take(options)?.display());
     Ok(())
 }
 
-/// Takes the screenshot `options` ask for and gives its path.
 pub(crate) fn take(options: &[String]) -> Result<PathBuf> {
     let shot = Shot::from_options(options)?;
     let opened = shot.opened()?;
@@ -155,7 +129,7 @@ pub(crate) fn take(options: &[String]) -> Result<PathBuf> {
         copy(open, &folder)?;
     }
 
-    // only a change to the recipe, or a first run, uses the network
+    // Cached layers avoid network access unless the Containerfile changed.
     command::run(
         "podman",
         &[
@@ -173,7 +147,6 @@ pub(crate) fn take(options: &[String]) -> Result<PathBuf> {
     Ok(picture)
 }
 
-/// Builds the app with its screenshot option, and gives its path.
 fn build(root: &Path) -> Result<PathBuf> {
     let package = ["build", "--locked", "--package", "photolith-gtk"];
     let features = ["--features", "devtools"];
@@ -181,7 +154,6 @@ fn build(root: &Path) -> Result<PathBuf> {
     Ok(root.join("target/debug/photolith-gtk"))
 }
 
-/// Fails unless Podman is here and runs without administrator rights.
 fn require_podman() -> Result<()> {
     let rootless = command::output(
         "podman",
@@ -197,7 +169,6 @@ fn require_podman() -> Result<()> {
     }
 }
 
-/// Leaves `folder` there and empty.
 fn clear(folder: &Path) -> io::Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -206,7 +177,6 @@ fn clear(folder: &Path) -> io::Result<()> {
     fs::create_dir_all(folder)
 }
 
-/// Copies `file` into `folder` under its own name.
 fn copy(file: &Path, folder: &Path) -> Result<()> {
     let name = file.file_name().unwrap_or_default();
     fs::copy(file, folder.join(name))
@@ -303,7 +273,7 @@ mod tests {
 
     #[test]
     fn the_script_checks_for_the_container_before_it_starts_a_bus() {
-        // read, never run: without the check it would start one right here
+        // Static inspection only; executing shoot.sh outside a container must never start dbus.
         let script = include_str!("../../tools/ui-shot/shoot.sh");
         assert_eq!(script.matches("dbus-run-session").count(), 1);
         let main = script.split_once("\nmain() {\n").unwrap().1;

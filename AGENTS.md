@@ -129,12 +129,11 @@ Function design:
 
 Comments and prose:
 
-- Comment the reason, never the action. No history in comments: nothing about what changed, what was asked for, or what the old version did.
-- Write as the code's author, not as an assistant answering a request: no "as requested", "per the user", "(updated)", "(new)", "now does", "improved" in code, comments, docs or commit messages. Git keeps the history.
-- No filler words ("robust", "seamless", "comprehensive", "leverage"), and no sentence that restates what the code plainly does.
-- Keep comments short and plain; a fragment is fine. Spelling follows the locale in `typos.toml`.
-- Public items get one or two sentences stating the contract: units, coordinate space, alpha convention, errors.
-- No banners, no emoji, no commented-out code, no `TODO` without an issue reference.
+- A comment is a note from the code's author to the next maintainer: the reason, or a fact the code cannot show (a unit, a source, a limit). Never the action, never history: nothing about what changed, what was asked for, or what the old version did. Git keeps the history.
+- No conversation in code, comments or docs: they address no one and answer no one. No "we", "you", "let's", "note that", "here we"; no questions and answers; no hedging ("probably", "seems", "hopefully"); no thanks or apologies. No "as requested", "per the user", "(updated)", "(new)", "now does", "improved", here or in commit messages. For example `// freed outside the lock, so readers never wait on it`, not `// Now we drop the old state after unlocking, as discussed.`
+- One line by default, a fragment is fine; a second line only when the reason needs it. No filler words ("robust", "seamless", "comprehensive", "leverage", "simply"), no abbreviations the reader must decode, and no sentence that restates what the code plainly does. Spelling follows the locale in `typos.toml`.
+- Item documentation uses `///`, private items included; `//` is for notes inside a body. Public items get one or two sentences stating the contract: units, coordinate space, alpha convention, errors.
+- Plain ASCII in comments (no emoji or special symbols); no banners, no commented-out code, no `TODO` without an issue reference.
 - Do not create README, summary or notes files that were not asked for.
 
 Do not write:

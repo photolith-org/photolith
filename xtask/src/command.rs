@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Running other programs from the workspace root.
+//! Subprocess helpers anchored at the workspace root.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::process::Command;
 
 use crate::workspace;
 
-/// Why a project command did not succeed, worded for the developer who ran it.
 #[derive(Debug)]
 pub(crate) struct Failure(pub(crate) String);
 
@@ -20,15 +20,19 @@ impl fmt::Display for Failure {
     }
 }
 
+impl Failure {
+    pub(crate) fn at(path: &Path, error: &dyn fmt::Display) -> Self {
+        Self(format!("{}: {error}", path.display()))
+    }
+}
+
 pub(crate) type Result<T> = std::result::Result<T, Failure>;
 
-/// The cargo that started this program, so nested calls use the same toolchain.
+/// Prefer the invoking `$CARGO` so nested invocations use the same toolchain.
 pub(crate) fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"))
 }
 
-/// Runs `program` in the workspace root with its output shown as it comes.
-/// Fails unless the program exits successfully.
 pub(crate) fn run(program: impl Into<OsString>, args: &[&str]) -> Result<()> {
     let program = program.into();
     let shown = shown(&program, args);
@@ -45,8 +49,6 @@ pub(crate) fn run(program: impl Into<OsString>, args: &[&str]) -> Result<()> {
     }
 }
 
-/// Runs `program` in the workspace root and returns what it wrote to standard
-/// output. Fails unless the program exits successfully.
 pub(crate) fn output(program: impl Into<OsString>, args: &[&str]) -> Result<String> {
     let program = program.into();
     let shown = shown(&program, args);

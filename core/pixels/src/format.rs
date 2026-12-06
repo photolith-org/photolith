@@ -1,19 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The description that travels with every block of pixels.
+//! Pixel formats and channel layouts.
 
-/// What the color channels of a pixel mean.
+/// Color channel interpretation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorModel {
-    /// One channel of lightness.
+    /// Single luminance channel.
     Gray,
-    /// Red, green and blue, in that order.
+    /// Red, green, blue channel order.
     Rgb,
 }
 
 impl ColorModel {
-    /// The number of color channels, not counting alpha.
+    /// Number of color channels, excluding alpha.
     #[must_use]
     pub const fn color_channels(self) -> usize {
         match self {
@@ -23,15 +23,15 @@ impl ColorModel {
     }
 }
 
-/// How one channel of one pixel is stored.
+/// Storage type of a single channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Depth {
-    /// An unsigned byte; 255 is full intensity.
+    /// Unsigned 8-bit integer (`255` is full intensity).
     U8,
 }
 
 impl Depth {
-    /// The number of bytes one channel occupies.
+    /// Size of one channel in bytes.
     #[must_use]
     pub const fn bytes(self) -> usize {
         match self {
@@ -40,26 +40,25 @@ impl Depth {
     }
 }
 
-/// The layout of one pixel: the color channels first, then alpha when there
-/// is one. Stored alpha is always straight, never premultiplied.
+/// Interleaved pixel layout: color channels followed by optional straight alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PixelFormat {
-    /// The meaning of the color channels.
+    /// Color channel model.
     pub model: ColorModel,
-    /// The storage of each channel.
+    /// Per-channel storage depth.
     pub depth: Depth,
-    /// Whether a straight alpha channel follows the color channels.
+    /// Trailing straight alpha channel present when true.
     pub alpha: bool,
 }
 
 impl PixelFormat {
-    /// The number of channels in one pixel, alpha included.
+    /// Total channel count, including alpha if present.
     #[must_use]
     pub const fn channels(self) -> usize {
         self.model.color_channels() + if self.alpha { 1 } else { 0 }
     }
 
-    /// The number of bytes one pixel occupies.
+    /// Size of one pixel in bytes.
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         self.channels() * self.depth.bytes()

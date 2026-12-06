@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Where the published state is kept for anyone to read, each topic with a
-//! version that grows with every change.
+//! Versioned state board published by the actor for lock-light UI reads.
 
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -19,25 +18,25 @@ use crate::topics::{
     StatusState, Topic, ViewState,
 };
 
-/// What changed on the board.
+/// Change notification delivered through [`Signal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// A topic has a new version.
+    /// A topic snapshot was replaced.
     Topic(Topic),
-    /// A document's view has a newer frame to draw.
+    /// A document's display frame was updated or removed.
     Frame(DocumentId),
 }
 
-/// Told of every change, on whichever thread made it. It must return
-/// quickly and must not call back into the core.
+/// Callback notified on state updates from the publishing thread.
+/// Must return quickly and must not re-enter the core.
 pub type Signal = Arc<dyn Fn(Change) + Send + Sync>;
 
-/// One version of a topic's state. Cloning shares the state.
+/// Versioned snapshot of a single topic; cloning shares the `Arc`.
 #[derive(Debug)]
 pub struct Published<T> {
-    /// Grows by one with every change; 0 before the first.
+    /// Monotonic revision starting at `0` before the first publish.
     pub version: u64,
-    /// The state.
+    /// Immutable topic payload.
     pub state: Arc<T>,
 }
 
@@ -59,8 +58,7 @@ impl<T: Default> Default for Published<T> {
     }
 }
 
-/// A topic's slot. Writers replace the whole state, so a lock poisoned by a
-/// panic elsewhere still holds a sound value.
+/// Writes replace the entire Arc, so recovering a poisoned lock still reads a consistent snapshot.
 #[derive(Default)]
 struct Slot<T>(RwLock<Published<T>>);
 
@@ -75,11 +73,14 @@ impl<T> Slot<T> {
     fn write(&self, state: T) {
         let mut slot = self.0.write().unwrap_or_else(PoisonError::into_inner);
         slot.version += 1;
-        slot.state = Arc::new(state);
+        let old = std::mem::replace(&mut slot.state, Arc::new(state));
+        // freed outside the lock, so readers never wait on it
+        drop(slot);
+        drop(old);
     }
 }
 
-/// The published state of the app.
+/// Published read-only application state across all topics and document frames.
 pub struct Board {
     documents: Slot<DocumentsState>,
     view: Slot<ViewState>,
@@ -117,79 +118,79 @@ impl Board {
         }
     }
 
-    /// The open documents.
+    /// Open documents and active tab.
     #[must_use]
     pub fn documents(&self) -> Published<DocumentsState> {
         self.documents.read()
     }
 
-    /// How each document is viewed.
+    /// Per-document viewport state (zoom and scroll spans).
     #[must_use]
     pub fn view(&self) -> Published<ViewState> {
         self.view.read()
     }
 
-    /// The work in progress.
+    /// Active and recent background jobs.
     #[must_use]
     pub fn jobs(&self) -> Published<JobsState> {
         self.jobs.read()
     }
 
-    /// What the user must be told.
+    /// User-facing notices and errors.
     #[must_use]
     pub fn notices(&self) -> Published<NoticesState> {
         self.notices.read()
     }
 
-    /// The commands.
+    /// Command registry and availability.
     #[must_use]
     pub fn commands(&self) -> Published<CommandsState> {
         self.commands.read()
     }
 
-    /// The preferences.
+    /// Current preference values and schema metadata.
     #[must_use]
     pub fn preferences(&self) -> Published<PreferencesState> {
         self.preferences.read()
     }
 
-    /// Where everything is in the window.
+    /// Workspace layout, docks, columns, and panels.
     #[must_use]
     pub fn layout(&self) -> Published<LayoutState> {
         self.layout.read()
     }
 
-    /// The look of the app.
+    /// Active theme, mode, and resolved design tokens.
     #[must_use]
     pub fn appearance(&self) -> Published<AppearanceState> {
         self.appearance.read()
     }
 
-    /// The commands turned down most recently.
+    /// Recent rejected commands by ticket.
     #[must_use]
     pub fn rejections(&self) -> Published<RejectionsState> {
         self.rejections.read()
     }
 
-    /// The menu and its shortcuts.
+    /// Application menu tree and keyboard shortcuts.
     #[must_use]
     pub fn menu(&self) -> Published<MenuState> {
         self.menu.read()
     }
 
-    /// The status bar's texts.
+    /// Status bar readout state.
     #[must_use]
     pub fn status(&self) -> Published<StatusState> {
         self.status.read()
     }
 
-    /// The tool strip.
+    /// Toolbox slots, active tool, and color swatches.
     #[must_use]
     pub fn tools(&self) -> Published<ToolsState> {
         self.tools.read()
     }
 
-    /// The latest frame of a document's view, when one has been made.
+    /// Latest rendered [`Frame`] for `document`, if available.
     #[must_use]
     pub fn frame(&self, document: DocumentId) -> Option<Arc<Frame>> {
         let frames = self.frames.read().unwrap_or_else(PoisonError::into_inner);
@@ -256,14 +257,15 @@ impl Board {
         (self.signal)(Change::Topic(Topic::Tools));
     }
 
-    /// Replaces a document's frame, or removes it when there is none.
     pub(crate) fn publish_frame(&self, document: DocumentId, frame: Option<Frame>) {
         let mut frames = self.frames.write().unwrap_or_else(PoisonError::into_inner);
-        match frame {
+        let old = match frame {
             Some(frame) => frames.insert(document, Arc::new(frame)),
             None => frames.remove(&document),
         };
+        // freed outside the lock, so readers never wait on it
         drop(frames);
+        drop(old);
         (self.signal)(Change::Frame(document));
     }
 }

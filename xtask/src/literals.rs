@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The check that UI code in Rust takes its colors, fonts and sizes from
-//! the design tokens or the toolkit. It reads what is written out where it
-//! is used; a value that comes through a constant or a variable is for
-//! review to find.
+//! Static check rejecting literal colors, fonts, and pixel sizes in `apps/` Rust UI code.
 
 use std::io;
 use std::path::Path;
@@ -12,23 +9,14 @@ use std::path::Path;
 use crate::command::{self, Failure, Result};
 use crate::workspace;
 
-/// Where the user interfaces are, under the workspace root.
 const INTERFACES: &str = "apps";
-
-/// Where a file's tests start. They are its last item, as Clippy's
-/// `items_after_test_module` requires, and their values are made up.
+/// Splits off trailing `#[cfg(test)]` modules (enforced by Clippy `items_after_test_module`).
 const TESTS: &str = "\n#[cfg(test)]\n";
-
-/// Units of a length in a stylesheet. A percentage is not one: it is a
-/// share of something, and half of a square's side makes it a circle.
+/// CSS length units; percentages are relative shares (e.g. `border-radius: 50%`).
 const UNITS: [&str; 4] = ["px", "pt", "em", "rem"];
-
-/// Stylesheet functions that make a color from numbers.
 const COLOR_FUNCTIONS: [&str; 9] = [
     "rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "lab(", "lch(", "oklab(", "oklch(",
 ];
-
-/// Words that a stylesheet takes for a color and that name none.
 const NO_COLORS: [&str; 6] = [
     "currentcolor",
     "inherit",
@@ -37,11 +25,7 @@ const NO_COLORS: [&str; 6] = [
     "transparent",
     "unset",
 ];
-
-/// Stylesheet properties that choose a font or its size.
 const FONT_PROPERTIES: [&str; 3] = ["font:", "font-family:", "font-size:"];
-
-/// Code that names a color outright.
 const COLOR_CODE: [&str; 6] = [
     "RGBA::BLACK",
     "RGBA::BLUE",
@@ -50,14 +34,9 @@ const COLOR_CODE: [&str; 6] = [
     "RGBA::WHITE",
     "RGBA::parse",
 ];
-
-/// Code that chooses a font or its size.
 const FONT_CODE: [&str; 3] = ["AttrFontDesc", "AttrSize", "FontDescription"];
-
-/// Calls that take sizes in pixels, as builders name them; a setter has
-/// `set_` before the name. Widths in characters follow the font, so they
-/// are not among them, nor are names that other code has too, such as
-/// `width`.
+/// GTK builder/setter methods (checked with or without `set_`) taking pixel sizes.
+/// Character-based widths and generic names like `width` are intentionally excluded.
 const SIZE_CALLS: [&str; 34] = [
     "bottom_margin",
     "child_spacing",
@@ -95,7 +74,6 @@ const SIZE_CALLS: [&str; 34] = [
     "ypad",
 ];
 
-/// What was written out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Literal {
     Color,
@@ -113,7 +91,6 @@ impl Literal {
     }
 }
 
-/// Fails if UI code in Rust writes out a color, a font or a size.
 pub(crate) fn check() -> Result<()> {
     let listing = command::output(
         "git",
@@ -140,7 +117,7 @@ pub(crate) fn check() -> Result<()> {
                         .map(|(line, literal)| format!("{path}:{line}: a {}", literal.name())),
                 );
             }
-            // still in git's index but deleted from the working tree
+            // Indexed file deleted from working tree.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(Failure(format!("cannot read {path}: {error}"))),
         }
@@ -167,8 +144,6 @@ fn is_rust(path: &str) -> bool {
         .is_some_and(|ending| ending == "rs")
 }
 
-/// The literals in `source` outside its tests, each with its line, in
-/// order.
 fn literals(source: &str) -> Vec<(usize, Literal)> {
     let source = source.split(TESTS).next().unwrap_or_default();
     let Parts { code, strings } = Parts::of(source);
@@ -183,16 +158,13 @@ fn literals(source: &str) -> Vec<(usize, Literal)> {
     found
 }
 
-/// Rust source in two: its code, and what its strings say. Each has spaces
-/// in place of everything else, so a line keeps its number. Comments and
-/// character literals are in neither.
+/// Source split into code-only and string-only masks, preserving newlines for line numbers.
 #[derive(Default)]
 struct Parts {
     code: String,
     strings: String,
 }
 
-/// What a piece of source is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Code,
@@ -225,7 +197,6 @@ impl Parts {
     }
 }
 
-/// What starts at `at`, and how long it is: at least one character.
 fn piece(chars: &[char], at: usize) -> (Kind, usize) {
     let rest = &chars[at..];
     match rest {
@@ -235,18 +206,16 @@ fn piece(chars: &[char], at: usize) -> (Kind, usize) {
         }
         ['/', '*', ..] => (Kind::Neither, block_comment(rest)),
         ['"', ..] => (Kind::String, string(rest, raw_hashes(&chars[..at]))),
-        // an escape is at least one character after the backslash
         ['\'', '\\', _, tail @ ..] => {
             let escape = tail.iter().take_while(|char| **char != '\'');
             (Kind::Neither, 4 + escape.count())
         }
-        // a lifetime has no second quote
+        // Distinguish char literals from lifetimes, which have no closing quote.
         ['\'', _, '\'', ..] => (Kind::Neither, 3),
         _ => (Kind::Code, 1),
     }
 }
 
-/// How long the block comment is that `rest` starts with; they nest.
 fn block_comment(rest: &[char]) -> usize {
     let (mut depth, mut at) = (0_usize, 0);
     while at < rest.len() {
@@ -268,15 +237,11 @@ fn block_comment(rest: &[char]) -> usize {
     at
 }
 
-/// The number of `#` before the quote that follows `before`, if it starts a
-/// raw string.
 fn raw_hashes(before: &[char]) -> Option<usize> {
     let hashes = before.iter().rev().take_while(|char| **char == '#').count();
     (before.iter().rev().nth(hashes) == Some(&'r')).then_some(hashes)
 }
 
-/// How long the string is that `rest` starts with, its quotes included; a
-/// raw one ends at a quote with `raw` times `#` after it.
 fn string(rest: &[char], raw: Option<usize>) -> usize {
     let mut at = 1;
     while let Some(char) = rest.get(at) {
@@ -296,7 +261,6 @@ fn string(rest: &[char], raw: Option<usize>) -> usize {
     rest.len()
 }
 
-/// What a line of code names outright.
 fn in_code(line: &str) -> impl Iterator<Item = Literal> {
     let names = |words: &[&str]| words.iter().any(|word| line.contains(word));
     let color = names(&COLOR_CODE).then_some(Literal::Color);
@@ -304,8 +268,6 @@ fn in_code(line: &str) -> impl Iterator<Item = Literal> {
     color.into_iter().chain(font)
 }
 
-/// The calls in `code` that are given a size or a color as numbers, each
-/// with its line.
 fn in_calls(code: &str) -> Vec<(usize, Literal)> {
     let mut found = Vec::new();
     for (open, _) in code.match_indices('(') {
@@ -331,7 +293,6 @@ fn in_calls(code: &str) -> Vec<(usize, Literal)> {
     found
 }
 
-/// The arguments of a call, from what follows its opening parenthesis.
 fn arguments(after: &str) -> Vec<&str> {
     let mut arguments = Vec::new();
     let (mut depth, mut start) = (0_usize, 0);
@@ -353,14 +314,11 @@ fn arguments(after: &str) -> Vec<&str> {
     arguments
 }
 
-/// Whether `argument` is a number that sets a size. Zero sets none, and
-/// GTK takes -1 to leave it unset.
+/// 0 clears spacing and -1 leaves a GTK size request unset.
 fn is_size(argument: &str) -> bool {
     argument.trim() != "-1" && number(argument).is_some_and(is_positive)
 }
 
-/// The digits of `argument` when it is a number alone, without its sign and
-/// type.
 fn number(argument: &str) -> Option<&str> {
     let number = argument.trim().trim_start_matches('-');
     let alone = number.chars().all(|char| is_word(char) || char == '.');
@@ -370,7 +328,6 @@ fn number(argument: &str) -> Option<&str> {
     (alone && number.starts_with(|char: char| char.is_ascii_digit())).then_some(digits)
 }
 
-/// What a line of a string writes out in a stylesheet's terms.
 fn in_string(line: &str) -> impl Iterator<Item = Literal> {
     let color = has_hex_color(line) || has_color_function(line) || has_named_color(line);
     let color = color.then_some(Literal::Color);
@@ -379,7 +336,6 @@ fn in_string(line: &str) -> impl Iterator<Item = Literal> {
     color.into_iter().chain(font).chain(size)
 }
 
-/// Whether `text` has a color such as `#1d1d1d`.
 fn has_hex_color(text: &str) -> bool {
     text.match_indices('#').any(|(at, _)| {
         let after = &text[at + 1..];
@@ -388,8 +344,6 @@ fn has_hex_color(text: &str) -> bool {
     })
 }
 
-/// Whether `text` makes a color from numbers; one made from values put into
-/// the string is not written out.
 fn has_color_function(text: &str) -> bool {
     COLOR_FUNCTIONS.iter().any(|function| {
         values(text, function)
@@ -397,17 +351,15 @@ fn has_color_function(text: &str) -> bool {
     })
 }
 
-/// Whether `text` gives a property a color by its name, such as `red`.
 fn has_named_color(text: &str) -> bool {
     values(text, "color:").any(|value| {
         let rest = value.trim_start_matches(|char: char| char.is_ascii_alphabetic());
         let word = value[..value.len() - rest.len()].to_ascii_lowercase();
-        // `var(` and `color-mix(` go on after the word
+        // Exclude CSS functions such as `var(` and `color-mix(`.
         !word.is_empty() && !rest.starts_with(['(', '-']) && !NO_COLORS.contains(&word.as_str())
     })
 }
 
-/// Whether `text` chooses a font, its size, or its weight by a number.
 fn has_font(text: &str) -> bool {
     let chosen = FONT_PROPERTIES.iter().any(|property| {
         values(text, property)
@@ -416,7 +368,6 @@ fn has_font(text: &str) -> bool {
     chosen || values(text, "font-weight:").any(|value| value.starts_with(is_digit))
 }
 
-/// Whether `text` has a length such as `12px`, other than nothing.
 fn has_length(text: &str) -> bool {
     UNITS.iter().any(|unit| {
         text.match_indices(unit).any(|(at, _)| {
@@ -429,13 +380,11 @@ fn has_length(text: &str) -> bool {
     })
 }
 
-/// What follows each `key` in `text`.
 fn values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
     text.match_indices(key)
         .map(move |(at, _)| text[at + key.len()..].trim_start())
 }
 
-/// Whether a number written with `digits` is more than zero.
 fn is_positive(digits: &str) -> bool {
     digits.contains(|char: char| ('1'..='9').contains(&char))
 }
@@ -453,7 +402,6 @@ mod tests {
     use super::Literal::{Color, Font, Size};
     use super::{Literal, Parts, literals};
 
-    /// What is found in `source`, without the lines.
     fn kinds(source: &str) -> Vec<Literal> {
         let found = literals(source);
         found.into_iter().map(|(_, literal)| literal).collect()
@@ -542,7 +490,6 @@ mod tests {
 }
 ";
         assert_eq!(literals(source), []);
-        // a comment's marks inside a string start none
         assert_eq!(kinds("(\"// /*\", \"12px\")"), [Size]);
     }
 
@@ -569,7 +516,6 @@ fn style<'a>(quote: char, name: &'a str) -> String {
         let Parts { code, strings } = Parts::of("a(r#\"b\"c\"#, 'd')\n// e\n\"f\\\"g\" h");
         assert_eq!(code, "a(r#     #,    )\n    \n       h");
         assert_eq!(strings, "    \"b\"c\"       \n    \n\"f\\\"g\"  ");
-        // cut short anywhere, it still ends
         for source in [
             "\"", "\"\\", "r#\"a\"", "/*", "/* /* */", "'", "'\\", "'\\n",
         ] {

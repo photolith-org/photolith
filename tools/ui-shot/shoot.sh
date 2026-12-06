@@ -2,14 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Shows the app at a display scale without a display, and passes it its
-# options, which have it take a screenshot. Only for the container that
-# `cargo xtask ui-shot` starts.
+# Runs photolith-gtk under headless mutter at a given display scale inside the
+# `cargo xtask ui-shot` container.
 # Usage: shoot.sh <scale> <app option>...
 
 set -euo pipefail
 
-# 1, 1.25, 1.5 and 2 all divide both sides, as a display's scale must.
+# Divisible by 1, 1.25, 1.5, and 2 (required by mutter fractional scales).
 readonly MONITOR='3000x2400'
 readonly SOCKET='photolith'
 readonly SERVER_LOG='/tmp/server.log'
@@ -19,8 +18,8 @@ fail() {
   exit 1
 }
 
-# On a desktop, the services of a second session bus take over folders that
-# the first one's serve, and unmount them when they end.
+# Guard against running on a host desktop, where a second session bus
+# hijacks and unmounts the host document portal on exit.
 require_container() {
   if [[ ! -e /run/.containerenv ]]; then
     fail 'this runs only in a container; use: cargo xtask ui-shot'
@@ -35,9 +34,9 @@ prepare() {
     "${XDG_STATE_HOME}"; do
     mkdir -m 700 "${folder}"
   done
-  # drawn by the processor, so every machine draws the same
+  # Software Cairo renderer keeps screenshots deterministic across machines.
   export GSK_RENDERER='cairo' GDK_BACKEND='wayland'
-  # there is no accessibility service to talk to
+  # no accessibility service to talk to
   export GTK_A11Y='none'
 }
 
@@ -49,7 +48,6 @@ wait_for_server() {
     fi
     sleep 0.25
   done
-  # what else fails says why itself
   tail -n 20 "${SERVER_LOG}" >&2
   fail 'the display server did not start within 15 seconds'
 }
@@ -69,7 +67,7 @@ set_scale() {
     || fail 'the display server does not say what it shows'
   serial="$(sed -E 's/^\(uint32 ([0-9]+).*/\1/' <<< "${state}")"
   mode="$(grep -oE -m 1 "${MONITOR}@[0-9.]+" <<< "${state}" | head -n 1)"
-  # 1: until the server ends
+  # Method 1 = temporary (valid until mutter exits).
   display_config ApplyMonitorsConfig "${serial}" 1 \
     "[(0, 0, ${scale}, 0, true, [('Meta-0', '${mode}', {})])]" '{}' \
     > /dev/null || fail "the display server cannot show at scale ${scale}"

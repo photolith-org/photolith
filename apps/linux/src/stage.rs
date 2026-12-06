@@ -1,19 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The stage: the documents across the whole window, under its header, and
-//! the panels over them: the dock's columns and the document tabs. The
-//! middle left clear shows the canvas, the tabs heading it as a bar heads a
-//! panel. Around it lies the window's tone; with transparency effects the
-//! backdrop draws the ground and the panels' surfaces, the image blurred
-//! through them (`backdrop.rs`).
+//! Window stage layout: full-window document backdrop underneath top/bottom
+//! bars, dock columns, document tabs, and the drag drop mark.
 //!
-//! The header is the toolbar view's; the stage keeps clear of it by its
-//! height. The options and status bars lie on the ground, across the
-//! window under the header and along its foot. One gap parts every panel
-//! from its neighbors and the window's edges; beside a bar its own padding
-//! makes that gap. An open column's resize handle lies in the gap. The
-//! core gives every side in screen order, so nothing here mirrors.
+//! Dock sides arrive from the core in screen order, so nothing here mirrors.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,8 +17,7 @@ use crate::backdrop::{Backdrop, Glass};
 use crate::canvas::Canvas;
 use crate::style::class;
 
-/// What the chrome covers of the documents, in logical pixels from the
-/// stage's edges: the strips around the clear part.
+/// Logical-pixel chrome insets from the stage edges around the clear canvas area.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Covers {
     pub(crate) top: i32,
@@ -36,33 +26,23 @@ pub(crate) struct Covers {
     pub(crate) right: i32,
 }
 
-/// The stage's lasting pieces.
 pub(crate) struct Pieces {
-    /// Under everything: the documents' canvases or the empty page.
     pub(crate) documents: gtk::Widget,
-    /// The document tabs, the head of the clear part.
     pub(crate) tabs: gtk::Widget,
-    /// Over everything: what shows where a dragged part would land.
     pub(crate) mark: gtk::Widget,
 }
 
-/// The bars on the ground across the whole window: at the top from the
-/// header down, at the foot from the work area down to the window's edge.
 #[derive(Default)]
 pub(crate) struct Bars {
     pub(crate) top: Vec<gtk::Widget>,
     pub(crate) bottom: Vec<gtk::Widget>,
 }
 
-/// A dock column, and the handle that resizes it if it is open, which the
-/// stage lays in the gap on its documents side.
 pub(crate) struct Column {
     pub(crate) widget: gtk::Widget,
     pub(crate) handle: Option<gtk::Widget>,
 }
 
-/// The dock's columns at each side of the documents, in screen order: left
-/// to right, top to bottom.
 #[derive(Default)]
 pub(crate) struct Docks {
     pub(crate) left: Vec<Column>,
@@ -72,7 +52,6 @@ pub(crate) struct Docks {
 }
 
 impl Docks {
-    /// The columns of every side and their handles.
     fn widgets(&self) -> impl Iterator<Item = &gtk::Widget> {
         self.left
             .iter()
@@ -83,12 +62,8 @@ impl Docks {
     }
 }
 
-/// What the stage draws itself, under the chrome.
 struct Ground {
-    /// The documents, blurred under the chrome when transparency effects
-    /// are on.
     backdrop: Backdrop,
-    /// Over the clear part, tinting everything around it.
     surround: gtk::Widget,
 }
 
@@ -100,13 +75,11 @@ mod imp {
     use adw::subclass::prelude::*;
     use gtk::glib;
 
-    /// Told the covers after they change, outside the allocation.
     pub(super) type Listener = Rc<dyn Fn(Covers)>;
 
     #[derive(Default)]
     pub(crate) struct StageLayout {
         pub(super) pieces: RefCell<Option<(Pieces, Ground)>>,
-        /// How far the header reaches down over the stage.
         pub(super) header: Cell<i32>,
         pub(super) bars: RefCell<Bars>,
         pub(super) docks: RefCell<Docks>,
@@ -154,13 +127,11 @@ mod imp {
                 place(bar, 0, foot, width, high);
             }
             let (start, end) = (top + beside(&bars.top), foot - beside(&bars.bottom));
-            // where each panel stands, for the backdrop to draw its surface
             let mut panels = Vec::new();
             let [left, right, mut upper, lower] =
                 place_docks(&docks, width, (start, end), &mut panels);
             let wide = (right - left).max(0);
-            // the clear part rounds as a panel does, and with the tabs as its
-            // head only its foot
+            // Document tabs supply the top rounded corners when visible.
             let corner = CARD_RADIUS;
             let mut top = corner;
             if pieces.tabs.should_layout() {
@@ -202,8 +173,6 @@ mod imp {
     }
 
     impl StageLayout {
-        /// The least the stage can be: the bars, the sides and what lies
-        /// between them, with the gaps.
         fn least(&self, orientation: gtk::Orientation) -> i32 {
             let pieces = self.pieces.borrow();
             let Some((pieces, _)) = pieces.as_ref() else {
@@ -215,7 +184,6 @@ mod imp {
             let sides = columns(&docks.left)
                 .chain(columns(&docks.right))
                 .map(|column| &column.widget);
-            // what lies between the sides, a gap after each but the tabs
             let gapped = columns(&docks.top)
                 .chain(columns(&docks.bottom))
                 .map(|column| &column.widget);
@@ -235,9 +203,7 @@ mod imp {
             }
         }
 
-        /// Keeps `covers` and tells the listener when they changed, once
-        /// the allocation is over: what it changes must not resize anything
-        /// during one.
+        /// Notify via idle callback so listeners do not mutate layout during `size_allocate`.
         fn tell(&self, covers: Covers) {
             if self.covers.replace(covers) == covers {
                 return;
@@ -248,12 +214,7 @@ mod imp {
         }
     }
 
-    /// Stands the dock's columns from `start` to `end` down a stage `width`
-    /// wide, adding each to `panels`. The sides run between the bars, a gap
-    /// from a bare edge; across, a column takes its least size, which is
-    /// what it was given or what its content cannot do without. The columns
-    /// above and below the documents run between the sides. What they leave:
-    /// its left, right, top and foot.
+    /// Allocates side then top/bottom dock columns; returns remaining `[left, right, top, bottom]`.
     fn place_docks(
         docks: &Docks,
         width: i32,
@@ -311,8 +272,7 @@ mod imp {
         pieces.iter().filter(|piece| piece.should_layout())
     }
 
-    /// The space the stage leaves between the panels and `bars`: none, as
-    /// a bar's own padding makes the gap, or the gap at a bare edge.
+    /// Bars supply their own padding; bare window edges need an explicit GAP.
     fn beside(bars: &[gtk::Widget]) -> i32 {
         if shown(bars).next().is_some() { 0 } else { GAP }
     }
@@ -324,7 +284,6 @@ mod imp {
     }
 
     impl Column {
-        /// Lays the handle, if any, in the gap at `x`, `y`.
         fn place_handle(&self, x: i32, y: i32, width: i32, height: i32) {
             if let Some(handle) = &self.handle {
                 place(handle, x, y, width, height);
@@ -349,19 +308,16 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// Lays out the stage: documents under, chrome over.
     pub(crate) struct StageLayout(ObjectSubclass<imp::StageLayout>)
         @extends gtk::LayoutManager;
 }
 
-/// The documents with the chrome over them.
 pub(crate) struct Stage {
     widget: gtk::Box,
     layout: StageLayout,
 }
 
 impl Stage {
-    /// A stage of `pieces`, the documents under the rest.
     pub(crate) fn new(pieces: Pieces) -> Self {
         let layout: StageLayout = glib::Object::new();
         let widget = gtk::Box::builder()
@@ -377,7 +333,6 @@ impl Stage {
         widget.append(&ground.surround);
         widget.append(&pieces.tabs);
         widget.append(&pieces.mark);
-        // with the tabs as its head, the clear part rounds only its foot
         let surround = ground.surround.clone();
         let joined = move |tabs: &gtk::Widget| {
             if tabs.is_visible() {
@@ -396,9 +351,7 @@ impl Stage {
         &self.widget
     }
 
-    /// What a drag can be over on the stage outside the columns and their
-    /// handles: the backdrop, which lies under everything, and the
-    /// documents' tabs. Neither holds a dock column.
+    /// Non-column stage targets for dock drops (neither contains any dock column).
     pub(crate) fn under_pointer(&self) -> Vec<gtk::Widget> {
         let pieces = self.layout.imp().pieces.borrow();
         let Some((pieces, ground)) = pieces.as_ref() else {
@@ -407,12 +360,10 @@ impl Stage {
         vec![ground.backdrop.clone().upcast(), pieces.tabs.clone()]
     }
 
-    /// All of the documents, their tabs and the canvas's clear part, in
-    /// the stage's pixels.
+    /// Bounds of the document region (tabs + clear canvas) in stage pixels.
     pub(crate) fn documents(&self) -> gtk::graphene::Rect {
         let covers = self.covers();
         let (width, height) = (self.widget.width(), self.widget.height());
-        // the tabs head the clear part
         let head = self
             .layout
             .imp()
@@ -431,39 +382,32 @@ impl Stage {
         )
     }
 
-    /// Calls `listener` with what the chrome covers whenever that changes.
     pub(crate) fn connect_covers(&self, listener: impl Fn(Covers) + 'static) {
         self.layout.imp().listener.replace(Some(Rc::new(listener)));
     }
 
-    /// What the chrome covers now.
     pub(crate) fn covers(&self) -> Covers {
         self.layout.imp().covers.get()
     }
 
-    /// Shows the image through the chrome as `glass` says, or keeps the
-    /// chrome opaque.
     pub(crate) fn set_glass(&self, glass: Option<Glass>) {
         if let Some((_, ground)) = self.layout.imp().pieces.borrow().as_ref() {
             ground.backdrop.set_glass(glass);
         }
     }
 
-    /// Shows the image of `canvas` through the chrome.
     pub(crate) fn set_canvas(&self, canvas: Option<&Canvas>) {
         if let Some((_, ground)) = self.layout.imp().pieces.borrow().as_ref() {
             ground.backdrop.set_canvas(canvas);
         }
     }
 
-    /// Keeps clear of the header, `height` pixels high over the stage.
     pub(crate) fn set_header(&self, height: i32) {
         if self.layout.imp().header.replace(height) != height {
             self.layout.layout_changed();
         }
     }
 
-    /// Stands `bars` across the window on the ground.
     pub(crate) fn set_bars(&self, bars: Bars) {
         let imp = self.layout.imp();
         let old = imp.bars.take();
@@ -478,7 +422,6 @@ impl Stage {
         self.layout.layout_changed();
     }
 
-    /// Stands the dock's columns around the documents.
     pub(crate) fn set_docks(&self, docks: Docks) {
         let imp = self.layout.imp();
         let old = imp.docks.take();
@@ -493,9 +436,7 @@ impl Stage {
         self.layout.layout_changed();
     }
 
-    /// Orders the children as they are read and drawn: the documents and
-    /// their ground, then from the top down the bars, the tabs and the
-    /// panels, and the mark over everything.
+    /// Z-order and focus order: backdrop/surround, top bars, tabs, docks, bottom bars, drop mark.
     fn restack(&self) {
         let imp = self.layout.imp();
         let (pieces, bars, docks) = (imp.pieces.borrow(), imp.bars.borrow(), imp.docks.borrow());
@@ -523,7 +464,6 @@ impl Stage {
     }
 }
 
-/// A piece the stylesheet draws, which the pointer passes through.
 fn drawn(style: &str) -> gtk::Widget {
     gtk::Box::builder()
         .css_classes([style])

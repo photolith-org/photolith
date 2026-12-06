@@ -1,15 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The application's state and what each input does to it. Everything here
-//! runs on the actor; anything slow is handed to the pool.
+//! Actor state machine owning mutable application state; slow work runs on the pool.
 
 mod dock;
 mod documents;
 mod preferences;
 mod views;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
@@ -45,74 +44,66 @@ use crate::topics::{
 };
 use crate::workspace::{self, Workspace};
 
-/// How many notices stay on the board. Chosen; nothing depends on it.
+/// Notices kept on the board. Chosen; nothing depends on it.
 const NOTICES_KEPT: usize = 8;
 
-/// What the actor is sent.
 pub(crate) enum Input {
-    /// A command from outside the core.
-    Command { ticket: Ticket, command: Command },
-    /// Input on a document's view.
+    Command {
+        ticket: Ticket,
+        command: Command,
+    },
     View {
         document: DocumentId,
         events: Vec<InputEvent>,
     },
-    /// A key was pressed.
     Key(KeyPress),
-    /// An open job reached a stage or advanced within it.
     JobAdvanced {
         job: JobId,
         stage: Stage,
         progress: Option<f64>,
     },
-    /// An open job ended.
-    Opened { job: JobId, ending: Ending },
-    /// A screen tile was made, or could not be.
+    Opened {
+        job: JobId,
+        ending: Ending,
+    },
     TileMade {
         document: DocumentId,
         grid: GridId,
         coord: ScreenTileCoord,
         tile: Result<ScreenTile, RenderError>,
     },
-    /// A settings file could not be written.
-    NotSaved { detail: String },
-    /// The app is closing.
+    NotSaved {
+        detail: String,
+    },
     Stop,
 }
 
-/// A number field that is not finite or is out of range.
 fn bad(field: &str) -> Rejection {
     Rejection::BadNumber {
         field: field.to_owned(),
     }
 }
 
-/// How many rejections stay on the board.
 const REJECTIONS_KEPT: usize = 16;
 
-/// What a view does when its viewport changes size.
+/// Viewport resize policy: Fit re-fits the canvas; Free preserves the user's zoom/pan.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hold {
-    /// Keeps the whole canvas in view: a new document, or after Fit.
     Fit,
-    /// Stays where the user put it.
     Free,
 }
 
-/// The screen tiles of one grid that the actor knows about.
 struct Screen {
     id: GridId,
     shape: ScreenGrid,
     made: BTreeMap<ScreenTileCoord, ScreenTile>,
-    asked: Vec<ScreenTileCoord>,
+    asked: BTreeSet<ScreenTileCoord>,
 }
 
-/// One open document and its tab.
 struct Open {
-    /// The grid now shown, read by queued tile tasks so that they skip
-    /// their work once it is no longer wanted.
+    /// Active grid ID polled by queued tile workers to skip superseded renders.
     shown: Arc<AtomicU64>,
-    /// Given back to the budget when the document is freed.
+    /// Releases memory budget on drop.
     _memory: Reservation,
     id: DocumentId,
     file: FileToken,
@@ -121,34 +112,28 @@ struct Open {
     pyramid: Arc<Pyramid>,
     view: View,
     screen: Screen,
-    /// The whole canvas at a low resolution, made once, under every view.
+    /// Low-res full-canvas fallback rendered once per document.
     base: Screen,
-    /// The whole canvas very small and blurred, made once, which shows
-    /// through the chrome with transparency effects on.
+    /// Pre-blurred small texture for translucent chrome.
     glass: Screen,
-    /// Grids of earlier zooms that showed something, the oldest first,
-    /// shown stretched until the current one covers the view.
+    /// Earlier zoom grids (oldest first) stretched behind incomplete active tiles.
     stale: Vec<Screen>,
-    /// What the view does when its viewport changes size.
     hold: Hold,
-    /// Where the current drag was last, and the pinch's scale so far.
     dragged: Option<Position>,
     pinched: Option<f64>,
-    /// Wheel notches not yet a whole step; fine wheels send fractions.
+    /// Accumulated fractional mouse-wheel detents.
     notches: f64,
 }
 
 struct Job {
     entry: JobEntry,
-    /// The messages behind the entry's texts, to say them again in another
-    /// language: the label, and the stage or the reason for failing.
+    /// Retained message keys so live jobs can be re-localized on language change.
     label: Message,
     said: Option<Message>,
     file: FileToken,
     cancel: Arc<AtomicBool>,
 }
 
-/// The parts of the core the application is connected to.
 pub(crate) struct Wiring {
     pub(crate) board: Arc<Board>,
     pub(crate) pool: Arc<Pool>,
@@ -164,45 +149,31 @@ pub(crate) struct Application {
     preferences: Preferences,
     preferences_saver: Saver,
     tokens: Tokens,
-    /// The machine's memory in bytes.
     memory: u64,
     budget: Arc<Budget>,
     catalog: Catalog,
-    /// The languages the catalog was chosen for.
     languages: Vec<String>,
-    /// Which way the user's text runs.
     direction: Direction,
-    /// Where the panels are.
     workspace: Workspace,
-    /// The workspace file: where the panels are, and keys this build does
-    /// not know.
     places: Table,
     places_saver: Saver,
-    /// The state file: the dock's sizes, and keys this build does not know.
     state: Table,
     state_saver: Saver,
-    /// Which tool is in use.
     toolbox: Toolbox,
-    /// The system's own mode; matters under the system theme only.
     platform_dark: bool,
     log: String,
     next_id: u64,
     documents: Vec<Open>,
     active: Option<DocumentId>,
     jobs: Vec<Job>,
-    /// The notices on the board, each with the message behind its text.
     notices: VecDeque<(NoticeEntry, Message)>,
     rejections: VecDeque<RejectionEntry>,
-    /// The size of the last view the user interface reported, for the next
-    /// document to fit into.
     viewport: ViewportSize,
-    /// What floating bars cover in the views; a fit keeps clear of it.
     covered: Margins,
 }
 
 impl Application {
-    /// Reads the settings from the store on the calling thread: small
-    /// files, read once, before anything else happens.
+    /// Loads small config/state TOML files once on startup before the actor loop runs.
     pub(crate) fn new(wiring: Wiring, setup: Setup) -> Self {
         let direction = setup.environment.direction;
         let platform_dark = setup.environment.dark;
@@ -268,8 +239,6 @@ impl Application {
         application
     }
 
-    /// Does `save`, if there is one, on a worker, which reports back when
-    /// it fails.
     fn write(&self, save: Option<Save>) {
         let Some(save) = save else {
             return;
@@ -500,11 +469,9 @@ impl Machine for Application {
         }
     }
 
-    /// Pans of one view add up, a later size of one view replaces an
-    /// earlier one, and pinch steps about one point multiply. Nothing else
-    /// is merged: every other input means something on its own.
+    /// Coalesce adjacent high-frequency view commands; invalid numbers stay separate so each rejects
+    /// under its own ticket.
     fn merge(earlier: &mut Input, later: Input) -> Option<Input> {
-        // input on one view joins up, in order
         if let (Input::View { document, events }, Input::View { document: same, .. }) =
             (&mut *earlier, &later)
             && document == same
@@ -523,7 +490,6 @@ impl Machine for Application {
         else {
             return Some(later);
         };
-        // a bad value is rejected on its own, under its own ticket
         let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
         match (first, second) {
             (
@@ -543,6 +509,22 @@ impl Machine for Application {
                 None
             }
             (
+                Command::ViewScroll {
+                    document,
+                    across,
+                    down,
+                },
+                Command::ViewScroll {
+                    document: same,
+                    across: new_across,
+                    down: new_down,
+                },
+            ) if document == same && finite(&[*across, *down, *new_across, *new_down]) => {
+                *across = *new_across;
+                *down = *new_down;
+                None
+            }
+            (
                 Command::ViewResize {
                     document,
                     width,
@@ -556,6 +538,16 @@ impl Machine for Application {
             ) if document == same => {
                 *width = *new_width;
                 *height = *new_height;
+                None
+            }
+            (
+                Command::ViewCover { document, covered },
+                Command::ViewCover {
+                    document: same,
+                    covered: new_covered,
+                },
+            ) if document == same => {
+                *covered = *new_covered;
                 None
             }
             (

@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Where the tools and panels are: the user's arrangement of the dock,
-//! changed only by commands. Columns stand at either side of the documents
-//! or lie across above or below them; one holds the tools, the others
-//! groups of panel tabs. A group can collapse to its tabs, a panel column
-//! fold to icons, and the tools stand in one lane of buttons or two.
+//! Dock workspace arrangement model: edges, columns, panel groups, and mutations.
 
 pub(crate) mod file;
 
@@ -14,104 +10,97 @@ use serde::{Deserialize, Serialize};
 use crate::layout::{DOCK, Fold, Panel};
 use crate::topics::Rejection;
 
-/// Names a group of tabs while the app runs.
+/// Runtime handle for a docked panel group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct GroupId(pub u64);
 
-/// Names a dock column while the app runs.
+/// Runtime handle for a dock column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ColumnId(pub u64);
 
-/// A side of the documents. Start and end follow the writing direction:
-/// the start is where a line of text begins, the left in left-to-right
-/// languages. A column at the top or bottom lies across.
+/// Logical side of the document stage (`Start`/`End` mirror with text direction; `Top`/`Bottom`
+/// hold horizontal rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Edge {
-    /// Where lines of text begin.
+    /// Leading edge (left in LTR, right in RTL).
     Start,
-    /// Where they end.
+    /// Trailing edge (right in LTR, left in RTL).
     End,
-    /// Above the documents.
+    /// Above the document stage.
     Top,
-    /// Below them.
+    /// Below the document stage.
     Bottom,
 }
 
 impl Edge {
-    /// Its place among the workspace's edges.
     const fn slot(self) -> usize {
         self as usize
     }
 }
 
-/// How many lanes of buttons the tools stand in.
+/// Tool strip button column count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Lanes {
-    /// One, the thinnest.
+    /// Single vertical column.
     One,
-    /// Two side by side, half as long.
+    /// Two columns side by side.
     Two,
 }
 
-/// What a drag in the dock carries.
+/// Dock item targeted by a move or drag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "kebab-case")]
 pub enum DockItem {
-    /// One panel, by its tab or its icon.
+    /// Single panel.
     Panel {
-        /// The panel.
+        /// Target panel.
         panel: Panel,
     },
-    /// A whole group of tabs, by its header.
+    /// Entire panel group.
     Group {
-        /// The group.
+        /// Target group.
         group: GroupId,
     },
-    /// A whole column, by the bar at its start.
+    /// Entire dock column.
     Column {
-        /// The column.
+        /// Target column.
         column: ColumnId,
     },
 }
 
-/// Where a moved item goes. Indexes count the places as they were before
-/// the move.
+/// Target slot for [`crate::Command::DockMove`]; indices refer to pre-move positions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "into", rename_all = "kebab-case")]
 pub enum DockPlace {
-    /// Into a group, as its tabs at `index`; past the end means last.
+    /// Tab position within a group (clamped to end).
     Tab {
-        /// The group.
+        /// Target group.
         group: GroupId,
-        /// Where among its tabs.
+        /// Target tab index.
         index: usize,
     },
-    /// As a group at `index` in a panel column, from its start (its top,
-    /// or its left when it lies across); past the end means last.
+    /// Group position within a panel column (clamped to end).
     Group {
-        /// The column.
+        /// Target column.
         column: ColumnId,
-        /// Where among its groups.
+        /// Target group index.
         index: usize,
     },
-    /// As a column at `index` beside the documents on `edge`, counted from
-    /// them outward; past the end means outermost.
+    /// Column position along `edge`, counted outward from the documents (clamped to end).
     Column {
-        /// The side of the documents.
+        /// Target stage edge.
         edge: Edge,
-        /// Where among the columns there.
+        /// Target column index.
         index: usize,
     },
 }
 
-/// How the panels stand at first, and after a reset: the reference's
-/// default without its online panels, beside the documents at their end
-/// edge. Columns from the documents outward, each folded or open, with its
-/// groups of tabs from the top. The tools stand alone at the start edge.
+/// Panels at first and after a reset: image editors' usual default without online
+/// panels, on the End edge outward from the documents. The tools stand alone at Start.
 const DEFAULT_PANELS: [(Fold, &[&[Panel]]); 2] = [
     (Fold::Icons, &[&[Panel::History]]),
     (
@@ -129,51 +118,41 @@ const DEFAULT_PANELS: [(Fold, &[&[Panel]]); 2] = [
     ),
 ];
 
-/// The dock's arrangement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Workspace {
-    /// The columns at each edge of the documents, by [`Edge::slot`], each
-    /// from the documents outward.
+    /// Columns per edge (indexed by `Edge::slot`), ordered stage-outward.
     edges: [Vec<Column>; 4],
     next_id: u64,
 }
 
-/// One column of the dock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Column {
     pub(crate) id: ColumnId,
     pub(crate) holds: Holding,
 }
 
-/// What a column holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Holding {
-    /// The tools.
-    Tools { lanes: Lanes },
-    /// Groups of panels, from its start.
+    Tools {
+        lanes: Lanes,
+    },
     Panels {
         fold: Fold,
-        /// The size across the user gave it, if any.
         size: Option<u32>,
         groups: Vec<Group>,
     },
 }
 
-/// Panels that share a place, one in front.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Group {
     pub(crate) id: GroupId,
     pub(crate) panels: Vec<Panel>,
     pub(crate) front: Panel,
-    /// Showing only its tabs.
     pub(crate) collapsed: bool,
-    /// The size along its column the user gave it, if any.
     pub(crate) size: Option<u32>,
 }
 
-/// What a move took out of the dock, on its way to its new place.
 enum Taken {
-    /// A panel, and the group and tab it left.
     Panel {
         panel: Panel,
         from: GroupId,
@@ -214,17 +193,14 @@ impl Default for Workspace {
 }
 
 impl Workspace {
-    /// The columns at `edge`, from the documents outward.
     pub(crate) fn columns(&self, edge: Edge) -> &[Column] {
         &self.edges[edge.slot()]
     }
 
-    /// Whether `panel` has a place in the dock.
     pub(crate) fn holds(&self, panel: Panel) -> bool {
         self.locate(panel).is_some()
     }
 
-    /// Brings `panel` to the front of its group.
     pub(crate) fn select(&mut self, panel: Panel) -> Result<(), Rejection> {
         let (group, _) = self.locate(panel).ok_or(Rejection::NotDocked { panel })?;
         if let Some(found) = self.group_mut(group) {
@@ -233,7 +209,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Collapses a group to its tabs, or opens it again.
     pub(crate) fn collapse(&mut self, group: GroupId, collapsed: bool) -> Result<(), Rejection> {
         self.group_mut(group)
             .ok_or(Rejection::UnknownGroup { group })?
@@ -241,7 +216,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Folds a panel column to icons, or opens it.
     pub(crate) fn fold(&mut self, column: ColumnId, fold: Fold) -> Result<(), Rejection> {
         match self.column_mut(column) {
             Some(Column {
@@ -256,7 +230,6 @@ impl Workspace {
         }
     }
 
-    /// Stands the tools in `lanes`.
     pub(crate) fn arrange_tools(&mut self, lanes: Lanes) {
         for column in self.edges.iter_mut().flatten() {
             if let Holding::Tools { lanes: current } = &mut column.holds {
@@ -265,7 +238,6 @@ impl Workspace {
         }
     }
 
-    /// Gives a panel column `size` across, kept within the dock's sizes.
     pub(crate) fn resize_column(&mut self, column: ColumnId, size: u32) -> Result<(), Rejection> {
         match self.column_mut(column) {
             Some(Column {
@@ -280,7 +252,6 @@ impl Workspace {
         }
     }
 
-    /// Gives a group `size` along its column, kept within the dock's sizes.
     pub(crate) fn resize_group(&mut self, group: GroupId, size: u32) -> Result<(), Rejection> {
         self.group_mut(group)
             .ok_or(Rejection::UnknownGroup { group })?
@@ -288,7 +259,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Takes `panel` out of the dock; the Window menu brings it back.
     pub(crate) fn close(&mut self, panel: Panel) -> Result<(), Rejection> {
         self.check(DockItem::Panel { panel })?;
         self.take(DockItem::Panel { panel });
@@ -296,7 +266,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Takes a whole group out of the dock.
     pub(crate) fn close_group(&mut self, group: GroupId) -> Result<(), Rejection> {
         self.check(DockItem::Group { group })?;
         self.take(DockItem::Group { group });
@@ -304,9 +273,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Shows `panel`: in front of its group, opened if collapsed; one not
-    /// in the dock joins the first folded column, or a new one next to
-    /// the documents at their end edge.
     pub(crate) fn show(&mut self, panel: Panel) {
         if let Some((group, _)) = self.locate(panel) {
             if let Some(found) = self.group_mut(group) {
@@ -318,7 +284,7 @@ impl Workspace {
         let Some(group) = self.group(&[panel]) else {
             return;
         };
-        // the folded column nearest the panels' own side first
+        // Prefer an existing folded icon column on the End edge first, else create one.
         let folded = [Edge::End, Edge::Start, Edge::Top, Edge::Bottom]
             .into_iter()
             .find_map(|edge| {
@@ -359,7 +325,6 @@ impl Workspace {
         }
     }
 
-    /// Moves `item` to `to`. Nothing moves unless both are valid together.
     pub(crate) fn place(&mut self, item: DockItem, to: DockPlace) -> Result<(), Rejection> {
         self.check(item)?;
         match to {
@@ -367,7 +332,7 @@ impl Workspace {
                 self.group_ref(group)
                     .ok_or(Rejection::UnknownGroup { group })?;
                 match item {
-                    // a group, or a column, into itself stays as it is
+                    // Dropping a group or column into itself is a no-op.
                     DockItem::Group { group: moved } if moved == group => return Ok(()),
                     DockItem::Column { column } if self.column_of(group) == Some(column) => {
                         return Ok(());
@@ -397,15 +362,13 @@ impl Workspace {
             }
             DockPlace::Column { .. } => {}
         }
-        // what leaves keeps its place empty until the end, so the indexes
-        // of the target still count as the sender saw them
+        // Leave empty placeholder holes during `take` so pre-move target indices stay valid until `tidy`.
         let taken = self.take(item);
         self.put(taken, to);
         self.tidy();
         Ok(())
     }
 
-    /// The column `group` stands in.
     fn column_of(&self, group: GroupId) -> Option<ColumnId> {
         self.edges
             .iter()
@@ -418,7 +381,6 @@ impl Workspace {
             })
     }
 
-    /// Whether `column` holds panels, not the tools.
     fn holds_panels(&self, column: ColumnId) -> bool {
         matches!(
             self.column_ref(column),
@@ -429,7 +391,6 @@ impl Workspace {
         )
     }
 
-    /// Whether `item` is in the dock.
     fn check(&self, item: DockItem) -> Result<(), Rejection> {
         match item {
             DockItem::Panel { panel } if !self.holds(panel) => Err(Rejection::NotDocked { panel }),
@@ -443,8 +404,6 @@ impl Workspace {
         }
     }
 
-    /// Takes `item` out, leaving an empty group or column where it was.
-    /// The item must be in the dock.
     fn take(&mut self, item: DockItem) -> Option<Taken> {
         match item {
             DockItem::Panel { panel } => {
@@ -474,7 +433,6 @@ impl Workspace {
         }
     }
 
-    /// Puts what was taken at `to`, which was checked to take it.
     fn put(&mut self, taken: Option<Taken>, to: DockPlace) {
         let Some(taken) = taken else {
             return;
@@ -482,7 +440,7 @@ impl Workspace {
         match (taken, to) {
             (Taken::Panel { panel, from, index }, DockPlace::Tab { group, index: to }) => {
                 if let Some(found) = self.group_mut(group) {
-                    // the panel no longer counts in its own group
+                    // Shift target left by 1 when moving forward within the same group.
                     let to = if group == from && index < to {
                         to - 1
                     } else {
@@ -502,7 +460,6 @@ impl Workspace {
                 }
             }
             (Taken::Column(moved), DockPlace::Tab { group, index }) => {
-                // every panel of a column joins the group, the first front
                 let Holding::Panels { groups: moved, .. } = moved.holds else {
                     return;
                 };
@@ -519,7 +476,6 @@ impl Workspace {
                 let moved = match taken {
                     Taken::Panel { panel, .. } => self.group(&[panel]).into_iter().collect(),
                     Taken::Group(group) => vec![group],
-                    // a column's groups stand there in their order
                     Taken::Column(Column {
                         holds: Holding::Panels { groups, .. },
                         ..
@@ -551,7 +507,6 @@ impl Workspace {
         }
     }
 
-    /// Drops empty groups and the panel columns they leave empty.
     fn tidy(&mut self) {
         for columns in &mut self.edges {
             for column in columns.iter_mut() {
@@ -566,7 +521,6 @@ impl Workspace {
         }
     }
 
-    /// The group holding `panel`, and its tab there.
     fn locate(&self, panel: Panel) -> Option<(GroupId, usize)> {
         self.groups().find_map(|group| {
             group
@@ -616,7 +570,6 @@ impl Workspace {
             .find(|column| column.id == id)
     }
 
-    /// A new open column holding `group`.
     fn open(&mut self, group: Group) -> Column {
         Column {
             id: ColumnId(self.new_id()),
@@ -628,7 +581,6 @@ impl Workspace {
         }
     }
 
-    /// A new group of `panels`, the first in front; `None` without any.
     fn group(&mut self, panels: &[Panel]) -> Option<Group> {
         let front = *panels.first()?;
         Some(Group {
@@ -648,7 +600,6 @@ impl Workspace {
 }
 
 impl Group {
-    /// The empty group a moved group leaves until the move is done.
     fn hole() -> Self {
         Self {
             id: GroupId(0),
@@ -661,7 +612,6 @@ impl Group {
 }
 
 impl Column {
-    /// The empty column a moved column leaves until the move is done.
     fn hole() -> Self {
         Self {
             id: ColumnId(0),
@@ -682,8 +632,6 @@ mod tests {
     use crate::layout::DOCK;
     use crate::topics::Rejection;
 
-    /// What each column at `edge` holds: the panels of each group, or
-    /// nothing for the tools.
     fn shape(workspace: &Workspace, edge: Edge) -> Vec<Vec<Vec<Panel>>> {
         workspace
             .columns(edge)

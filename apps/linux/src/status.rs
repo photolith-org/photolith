@@ -1,12 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The status bar across the window's foot, a toolbar: at its start the
-//! zoom of the document shown, a field a percentage can be typed into
-//! joined with its menu, and the document's size; at its end a row per job
-//! in progress with its stage, how far it is and a cancel button. Always a
-//! control high, empty or not, so nothing above it moves as these come and
-//! go.
+//! Bottom status bar: active document zoom control, canvas dimensions, and
+//! running job indicators.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,34 +17,26 @@ use crate::style::class;
 
 pub(crate) struct StatusBar {
     bar: gtk::Box,
-    /// The zoom's field and menu, joined.
     zoom_control: gtk::Box,
-    /// Says the zoom; a percentage typed there sets it.
     field: gtk::Entry,
-    /// Offers the zoom items through the app's actions, which the main
-    /// menu made.
+    /// Reuses `app.*` zoom actions registered by `Menu`.
     menu: gtk::MenuButton,
     zoom_model: gio::Menu,
-    /// The ids and names the zoom menu was built from.
     zoom_items: RefCell<Vec<(String, String)>>,
-    /// The zoom as last published, with the document it is of.
     zoom: Rc<RefCell<Option<(DocumentId, String)>>>,
-    /// Set while the field is typed in, so a newer zoom waits.
+    /// Prevents published zoom updates from clobbering in-progress edits.
     typing: Rc<Cell<bool>>,
     size: gtk::Label,
     work: gtk::Box,
     rows: RefCell<Vec<WorkRow>>,
 }
 
-/// One job's widgets, kept while the job runs so that focus stays put as
-/// its progress changes.
+/// Reused across progress updates so focus stays intact while a job runs.
 struct WorkRow {
     job: JobId,
     label: gtk::Label,
     stage: gtk::Label,
-    /// Shown while the job can say how far it is.
     bar: gtk::ProgressBar,
-    /// Shown while it cannot.
     spinner: adw::Spinner,
     cancel: gtk::Button,
 }
@@ -66,14 +54,12 @@ impl StatusBar {
             .menu_model(&zoom_model)
             .direction(gtk::ArrowType::Up)
             .build();
-        // one control, as libadwaita joins a field and its button
         let zoom_control = gtk::Box::builder().css_classes(["linked"]).build();
         zoom_control.append(&field);
         zoom_control.append(&menu);
         let size = gtk::Label::builder()
             .css_classes(["numeric", "dimmed"])
             .build();
-        // a job's parts as far apart as the bar's own
         let work = gtk::Box::builder()
             .spacing(GAP)
             .halign(gtk::Align::End)
@@ -102,8 +88,6 @@ impl StatusBar {
         this
     }
 
-    /// Sends a percentage typed into the field; shows the zoom again when
-    /// the field is left.
     fn listen(&self) {
         let (zoom, typing) = (Rc::clone(&self.zoom), Rc::clone(&self.typing));
         self.field.connect_activate(move |field| {
@@ -111,7 +95,7 @@ impl StatusBar {
                 return;
             };
             if let Some(change) = ZoomChange::typed(&field.text()) {
-                // the core's answer replaces what was typed
+                // Allow the core's reply to overwrite the typed text.
                 typing.set(false);
                 bridge::send(Command::ViewZoom {
                     document,
@@ -124,7 +108,6 @@ impl StatusBar {
                 field.select_region(0, -1);
             }
         });
-        // the field weakly, as these are its handlers
         let focus = gtk::EventControllerFocus::new();
         let (field, typing) = (self.field.downgrade(), Rc::clone(&self.typing));
         focus.connect_enter(move |_| {
@@ -197,7 +180,7 @@ impl StatusBar {
             .iter()
             .map(|item| (item.id.clone(), item.name.as_str().to_owned()))
             .collect();
-        // rebuilt only when it changed, so an open menu stays open
+        // Skip unchanged updates so an open zoom menu stays open.
         if *self.zoom_items.borrow() == items {
             return;
         }
@@ -259,7 +242,7 @@ impl WorkRow {
         self.cancel.set_visible(entry.cancel.is_some());
         if let Some(cancel) = &entry.cancel {
             self.cancel.set_label(cancel.as_str());
-            // several jobs may each have a cancel button
+            // Disambiguate cancel buttons when multiple jobs run concurrently.
             self.cancel
                 .update_property(&[gtk::accessible::Property::Description(label)]);
         }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Writing the log: every record becomes one line in the host's log sink.
+//! Single-line log formatter forwarding `log` records to [`LogSink`].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,9 +16,7 @@ struct Logger {
     level: LevelFilter,
 }
 
-/// One log line: seconds since the clock's start, the level, where the
-/// record comes from, and its message. A message that spans lines, such as
-/// a backtrace, is kept on one line with its line breaks written as `\n`.
+/// Escape newlines so multi-line records (e.g. backtraces) stay on one log line.
 fn line(at: Duration, level: log::Level, target: &str, message: &str) -> String {
     let message = message.replace('\n', "\\n");
     format!("{:>10.3} {level:<5} {target}: {message}", at.as_secs_f64())
@@ -40,12 +38,11 @@ impl Log for Logger {
     fn flush(&self) {}
 }
 
-/// Sends the log to `sink` from now on: records at `level` and above, each
-/// stamped with the time on `clock`.
+/// Installs the global `log` backend writing timestamped records up to `level` into `sink`.
 ///
 /// # Errors
 ///
-/// Fails when the process already has a logger; the log can be set up once.
+/// Returns [`log::SetLoggerError`] if a global logger is already installed.
 pub fn log_to(
     sink: Arc<dyn LogSink>,
     clock: Arc<dyn Clock>,

@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Popovers that open on request: by a secondary click or the menu keys.
+//! Context menu popover helper (secondary click and Menu/Shift+F10).
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
 
-/// The keys that ask for a context menu.
 const KEYS: &str = "Menu|<Shift>F10";
 
-/// Opens `popover` at `from` on a secondary click anywhere in `area`, and
-/// by the menu keys while the focus is in `from`. The popover lives as long
-/// as `from`.
+/// Parents `popover` to `from`, opening on secondary click in `area` or menu keys on `from`.
 pub(crate) fn opens(
     popover: &impl IsA<gtk::Popover>,
     from: &impl IsA<gtk::Widget>,
@@ -22,12 +19,18 @@ pub(crate) fn opens(
     let click = gtk::GestureClick::builder()
         .button(gdk::BUTTON_SECONDARY)
         .build();
-    let shown = popover.clone();
-    click.connect_pressed(move |_, _, _, _| shown.popup());
+    let shown = popover.downgrade();
+    click.connect_pressed(move |_, _, _, _| {
+        if let Some(popover) = shown.upgrade() {
+            popover.popup();
+        }
+    });
     area.add_controller(click);
-    let shown = popover.clone();
+    let shown = popover.downgrade();
     let open = gtk::CallbackAction::new(move |_, _| {
-        shown.popup();
+        if let Some(popover) = shown.upgrade() {
+            popover.popup();
+        }
         glib::Propagation::Stop
     });
     let keys = gtk::ShortcutController::new();
@@ -36,6 +39,6 @@ pub(crate) fn opens(
     from.add_controller(keys);
     from.upcast_ref::<gtk::Widget>()
         .update_property(&[gtk::accessible::Property::HasPopup(true)]);
-    // the popover is a child only for its place
+    // Unparent on destroy so GTK does not warn about leftover children.
     from.connect_destroy(move |_| popover.unparent());
 }

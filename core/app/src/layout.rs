@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Where everything is in the window. One layout per interface design,
-//! defined here as data; every user interface shows it as it is.
+//! Workspace layout data model published to UIs.
 
 mod landing;
 mod menus;
@@ -25,41 +24,41 @@ use crate::menu::MenuNode;
 use crate::text::{Message, Text};
 use crate::workspace::{Column, ColumnId, DockPlace, Edge, GroupId, Holding, Lanes, Workspace};
 
-/// One of the interface designs. Which one is shown follows the window's
-/// size, never the platform. Only the desktop design exists so far.
+/// Interface design selected by window size rather than platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Design {
-    /// Laid out as the reference desktop editor's default workspace: the
-    /// options bar across the top, the tools at one side of the documents
-    /// and the panels at the other, the status bar across the foot.
+    /// Desktop layout: options bar on top, tools on start side, panels on end side, status bar at bottom.
     Desktop,
 }
 
-/// An edge of the window a bar runs along.
+/// Window edge occupied by a full-width bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Side {
-    /// The top edge.
+    /// Top edge.
     Top,
-    /// The bottom edge.
+    /// Bottom edge.
     Bottom,
 }
 
-/// What a bar of the window holds.
+/// Content of a full-width window bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Region {
-    /// The options of the current tool.
+    /// Active tool options bar.
     Options,
-    /// The status bar.
+    /// Status bar.
     Status,
 }
 
-/// A panel.
+/// Dockable panel identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-#[expect(missing_docs, reason = "each panel's name says what it is")]
+#[expect(
+    missing_docs,
+    reason = "variant names are self-explanatory panel names"
+)]
 pub enum Panel {
     Color,
     Swatches,
@@ -92,8 +91,7 @@ pub enum Panel {
     ToolPresets,
 }
 
-/// Every panel with its stable name, its name for the user and its icon in
-/// the project's set, in the order the enum declares them.
+/// Ordered identically to `Panel` discriminants (verified by unit test).
 static PANELS: [(Panel, &str, Message, &str); 29] = [
     (Panel::Color, "color", Message::PanelColor {}, "palette"),
     (
@@ -221,99 +219,88 @@ static PANELS: [(Panel, &str, Message, &str); 29] = [
     ),
 ];
 
-/// The desktop design's bars, each across the whole window: the options
-/// bar under the header, the status bar along the foot.
 const DESKTOP: [(Region, Side); 2] = [(Region::Options, Side::Top), (Region::Status, Side::Bottom)];
 
-/// Whether a dock column shows its panels or only their icons.
+/// Display mode of a panel dock column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Fold {
-    /// The groups are open, each showing its front panel under its tabs.
+    /// Expanded panel groups showing their front panel below tabs.
     Open,
-    /// Only the panels' icons show; each opens its panel beside the column.
+    /// Icon strip; each icon opens its panel beside the column.
     Icons,
 }
 
-/// The stable name of `panel`.
+/// Direct index relies on `PANELS` matching `Panel` declaration order (verified by unit test).
 pub(crate) fn panel_id(panel: Panel) -> &'static str {
-    // the table follows the declaration order, which a test checks
     PANELS[panel as usize].1
 }
 
-/// Every panel: its stable name and its name for the user.
 pub(crate) fn panels() -> impl Iterator<Item = (Panel, &'static str, &'static Message)> {
     PANELS
         .iter()
         .map(|(panel, id, name, _)| (*panel, *id, name))
 }
 
-/// The layout to show.
+/// Published window and dock layout state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LayoutState {
-    /// The design it belongs to.
+    /// Active interface design.
     pub design: Design,
-    /// The bars, each along an edge of the whole window: the options bar
-    /// and the status bar.
+    /// Full-width top and bottom bars.
     pub regions: Vec<RegionEntry>,
-    /// The dock's columns at the window's left, from its edge to the
-    /// documents.
+    /// Left dock columns, screen left-to-right.
     pub left: Vec<ColumnEntry>,
-    /// At its right, from the documents to its edge.
+    /// Right dock columns, screen left-to-right.
     pub right: Vec<ColumnEntry>,
-    /// Lying across above the documents, from the window's top down to
-    /// them.
+    /// Top dock rows, screen top-to-bottom.
     pub top: Vec<ColumnEntry>,
-    /// Lying across below them, from the documents down to the window's
-    /// foot.
+    /// Bottom dock rows, screen top-to-bottom.
     pub bottom: Vec<ColumnEntry>,
-    /// Where a column dropped against each side of the documents goes.
+    /// Drop targets immediately adjacent to the document stage.
     pub around: Around,
-    /// The sizes of the dock's parts: what each starts at and can be
-    /// given.
+    /// Dock size limits and keyboard step increment.
     pub sizes: DockSizes,
-    /// The dock's own words.
+    /// Localized labels for dock chrome.
     pub words: DockWords,
 }
 
-/// The places against the documents' four sides.
+/// Drop destinations along the four sides of the document stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Around {
-    /// Against their left side.
+    /// Left of documents.
     pub left: DockPlace,
-    /// Against their right side.
+    /// Right of documents.
     pub right: DockPlace,
-    /// Against their top.
+    /// Above documents.
     pub top: DockPlace,
-    /// Against their foot.
+    /// Below documents.
     pub bottom: DockPlace,
 }
 
-/// The places against a column's two long sides, in screen order: its left
-/// and right at a side of the documents, above and below it when it lies
-/// across.
+/// Drop destinations flanking a column in screen order (left/right or top/bottom).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flanks {
-    /// Against its left side, or its top.
+    /// Before the column (left or top).
     pub before: DockPlace,
-    /// Against its right side, or its foot.
+    /// After the column (right or bottom).
     pub after: DockPlace,
 }
 
-/// What the dock's own controls say.
+/// Localized labels for shared dock controls.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DockWords {
-    /// Said in a panel that is not built yet.
+    /// Placeholder text inside unimplemented panels.
     pub unavailable: Text,
-    /// Names a panel's menu.
+    /// Accessible name for panel group menus.
     pub menu: Text,
-    /// Names the list of a group's panels whose tabs do not fit.
+    /// Accessible name for tab overflow menus.
     pub more: Text,
-    /// Names a group's row of tabs, for accessibility.
+    /// Accessible name for panel tab lists.
     pub tabs: Text,
-    /// Names the handle that resizes a column.
+    /// Accessible name for column resize handles.
     pub column_size: Text,
-    /// Names the handle that resizes a group.
+    /// Accessible name for group resize handles.
     pub group_size: Text,
 }
 
@@ -342,112 +329,101 @@ impl Default for LayoutState {
     }
 }
 
-/// One bar of the window.
+/// Full-width window bar entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegionEntry {
-    /// What it holds.
+    /// Bar type.
     pub region: Region,
-    /// Its name, for accessibility.
+    /// Accessible name.
     pub name: Text,
-    /// The side it sits at.
+    /// Window edge.
     pub side: Side,
 }
 
-/// One column of the dock.
+/// Dock column display state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnEntry {
-    /// The column, for the dock commands.
+    /// Column handle.
     pub id: ColumnId,
-    /// Its name, for accessibility.
+    /// Accessible name.
     pub name: Text,
-    /// What it holds.
+    /// Column contents (tools or panel groups).
     pub holds: Holds,
-    /// Where a column dropped against its long sides goes.
+    /// Adjacent column drop destinations in screen order.
     pub flanks: Flanks,
-    /// Its menu: sections of moves.
+    /// Column context menu sections.
     pub menu: Vec<Vec<MenuNode>>,
-    /// The button at its bar's outer end.
+    /// Fold/lane toggle button in the column header.
     pub toggle: Toggle,
-    /// The menu of the handle that resizes it while it is open, with the
-    /// keys that step it; empty otherwise.
+    /// Column resize handle menu and keyboard shortcuts (empty unless open panels).
     pub resize: Vec<Vec<MenuNode>>,
 }
 
-/// The button at a column bar's outer end, which folds or opens the
-/// column, or stands the tools in one lane or two: its chevrons point the
-/// way the column will change.
+/// Column header toggle button (fold/unfold panels or 1/2 tool lanes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Toggle {
-    /// Its icon in the project's set.
+    /// Icon name from the project icon set.
     pub icon: String,
-    /// What it does, for its tooltip and accessibility.
+    /// Accessible name and tooltip.
     pub name: Text,
-    /// What it sends.
+    /// Command sent on activation.
     pub command: Command,
 }
 
-/// What a dock column holds.
+/// Contents of a dock column.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "holds", rename_all = "kebab-case")]
 pub enum Holds {
-    /// The tools, standing in `lanes`.
+    /// Tool strip.
     Tools {
-        /// One lane of buttons or two.
+        /// One or two button lanes.
         lanes: Lanes,
     },
-    /// Groups of panels.
+    /// Panel groups.
     Panels {
-        /// Whether it shows its panels or only their icons.
+        /// Expanded or icon-strip mode.
         fold: Fold,
-        /// Its size across, in device-independent pixels: the one the user
-        /// gave it, or the one it starts at.
+        /// Cross-axis size in device-independent pixels.
         size: u32,
-        /// Its groups of tabs, from its start.
+        /// Panel groups in display order.
         groups: Vec<GroupEntry>,
     },
 }
 
-/// Panels that share a place, one shown at a time under their tabs.
+/// Tabbed panel group within a dock column.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroupEntry {
-    /// The group, for the dock commands.
+    /// Group handle.
     pub id: GroupId,
-    /// The tabs, in order.
+    /// Panels in tab order.
     pub panels: Vec<PanelEntry>,
-    /// The panel shown.
+    /// Active panel in this group.
     pub front: Panel,
-    /// Whether only its tabs show.
+    /// `true` when collapsed to its tab header.
     pub collapsed: bool,
-    /// Its size along its column, in device-independent pixels: the one
-    /// the user gave it, or the one it starts at. An open column lays it
-    /// out unless the group fills or is collapsed.
+    /// Requested main-axis size in device-independent pixels.
     pub size: u32,
-    /// Whether it takes what its open column has left: the last group that
-    /// is not collapsed does.
+    /// `true` for the last uncollapsed group, which absorbs remaining column length.
     pub fills: bool,
-    /// The menu of the separator after it in an open column, which resizes
-    /// it, with the keys that step it; empty in a folded one.
+    /// Separator resize handle menu and shortcuts (empty when column is folded).
     pub resize: Vec<Vec<MenuNode>>,
 }
 
-/// One panel.
+/// Single panel entry within a [`GroupEntry`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PanelEntry {
-    /// The panel.
+    /// Panel identifier.
     pub panel: Panel,
-    /// Its name.
+    /// Localized title.
     pub name: Text,
-    /// Its icon in the project's set.
+    /// Icon name from the project icon set.
     pub icon: String,
-    /// Whether it works yet; one that does not says
-    /// [`DockWords::unavailable`].
+    /// `true` if implemented; `false` renders [`DockWords::unavailable`].
     pub available: bool,
-    /// Its menu, for it and the group it is in.
+    /// Panel/group context menu sections.
     pub menu: Vec<Vec<MenuNode>>,
 }
 
-/// The desktop layout with the dock as `workspace` has it, for text that
-/// runs in `direction`, in the words of `catalog`.
 pub(crate) fn desktop(
     workspace: &Workspace,
     direction: Direction,
@@ -464,7 +440,6 @@ pub(crate) fn desktop(
             side,
         })
         .collect();
-    // the edge whose columns stand at the window's left
     let (left, right) = match direction {
         Direction::LeftToRight => (Edge::Start, Edge::End),
         Direction::RightToLeft => (Edge::End, Edge::Start),
@@ -509,27 +484,22 @@ pub(crate) fn desktop(
     }
 }
 
-/// Which way, in screen order, an edge's columns run from the documents
-/// outward: toward the left or the top, or toward the right or the foot.
+/// Direction from the document stage outward in screen coordinates.
 #[derive(Clone, Copy)]
 enum Outward {
     Before,
     After,
 }
 
-/// The columns at `edge` in screen order, each with its place from the
-/// documents outward.
 fn on_screen(workspace: &Workspace, edge: Edge, outward: Outward) -> Vec<(usize, &Column)> {
     let mut columns: Vec<(usize, &Column)> = workspace.columns(edge).iter().enumerate().collect();
-    // kept from the documents outward, shown from the screen's start
+    // Workspace stores columns stage-outward; reverse for left/top edges to get screen order.
     if let Outward::Before = outward {
         columns.reverse();
     }
     columns
 }
 
-/// The columns at `edge` in screen order, with the places against their
-/// long sides and their `menus`.
 fn columns(
     workspace: &Workspace,
     edge: Edge,
@@ -567,9 +537,6 @@ fn columns(
         .collect()
 }
 
-/// Where a column stands: its spot among its edge's columns, the places
-/// against its long sides, the way it runs, and which way the window's
-/// edge lies from it.
 #[derive(Clone, Copy)]
 struct Standing {
     spot: Spot,
@@ -579,8 +546,7 @@ struct Standing {
 }
 
 impl Standing {
-    /// The chevrons pointing toward the documents, then toward the
-    /// window's edge.
+    /// Returns `[inward_icon, outward_icon]` relative to the document stage.
     const fn chevrons(self) -> [&'static str; 2] {
         match (self.runs_down, self.outward) {
             (true, Outward::Before) => ["chevrons-right", "chevrons-left"],
@@ -590,8 +556,7 @@ impl Standing {
         }
     }
 
-    /// The arrow keys that move a column's handle toward the documents,
-    /// making it larger, then back; each points the way the handle moves.
+    /// Returns `[larger_key, smaller_key]` matching the direction the column edge moves.
     const fn column_keys(self) -> [&'static str; 2] {
         match (self.runs_down, self.outward) {
             (true, Outward::Before) => ["Right", "Left"],
@@ -601,8 +566,6 @@ impl Standing {
         }
     }
 
-    /// The arrow keys that move the separator after a group along its
-    /// column, making the group larger, then smaller.
     const fn group_keys(self) -> [&'static str; 2] {
         if self.runs_down {
             ["Down", "Up"]
@@ -680,7 +643,7 @@ fn column_entry(
             } else {
                 toggle(inward, Message::DockUnfold {}, fold_to(Fold::Open))
             };
-            // lying across, a column starts as high as a group is long
+            // Horizontal top/bottom columns default to group height rather than vertical column width.
             let start = if standing.runs_down {
                 DOCK.column.start
             } else {
@@ -715,13 +678,13 @@ fn column_entry(
 }
 
 fn entry(panel: Panel, menu: Vec<Vec<MenuNode>>, catalog: &Catalog) -> PanelEntry {
-    // the table follows the declaration order, which a test checks
+    // Indexed by `Panel` declaration order (verified by unit test).
     let (_, _, name, icon) = &PANELS[panel as usize];
     PanelEntry {
         panel,
         name: catalog.text(name),
         icon: (*icon).to_owned(),
-        // none works yet; each says so until its phase builds it
+        // no panel is built yet; each says so
         available: false,
         menu,
     }
@@ -738,8 +701,6 @@ mod tests {
         desktop(&Workspace::default(), direction, &Catalog::new(&[]))
     }
 
-    /// What each column holds, left to right: "tools", or its groups' tab
-    /// names with its fold.
     fn row(columns: &[super::ColumnEntry]) -> Vec<(Option<Fold>, Vec<Vec<&str>>)> {
         columns
             .iter()
@@ -756,7 +717,6 @@ mod tests {
             .collect()
     }
 
-    /// Each item's key and what it asks.
     fn steps(menu: &[Vec<crate::menu::MenuNode>]) -> Vec<(String, Option<crate::menu::Ask>)> {
         menu.iter()
             .flatten()

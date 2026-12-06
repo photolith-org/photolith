@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bad input for every command: each is turned down with a typed reason
-//! under its ticket, and nothing changes.
+//! Command rejection tests covering invalid inputs across every command.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -29,7 +25,6 @@ fn png() -> Vec<u8> {
     bytes
 }
 
-/// A core with one small document open.
 fn core() -> (App, Stepper, DocumentId) {
     let files = MemoryFiles::default();
     files.insert("/a.png", png());
@@ -57,7 +52,6 @@ fn number(field: &str) -> Rejection {
     }
 }
 
-/// Every command with a bad value, and the reason it must be turned down.
 fn bad_commands(document: DocumentId) -> Vec<(Command, Rejection)> {
     let mut cases = unknown_targets();
     cases.splice(2..2, bad_numbers(document));
@@ -66,8 +60,6 @@ fn bad_commands(document: DocumentId) -> Vec<(Command, Rejection)> {
     cases
 }
 
-/// Dock commands naming a panel not in the dock, or a group or column that
-/// does not exist.
 fn bad_dock() -> Vec<(Command, Rejection)> {
     let missing = Panel::Info;
     let not_docked = || Rejection::NotDocked { panel: missing };
@@ -122,7 +114,6 @@ fn bad_dock() -> Vec<(Command, Rejection)> {
     ]
 }
 
-/// Commands naming a document or job that does not exist.
 fn unknown_targets() -> Vec<(Command, Rejection)> {
     let missing = DocumentId(999);
     let unknown = || Rejection::UnknownDocument { document: missing };
@@ -153,7 +144,6 @@ fn unknown_targets() -> Vec<(Command, Rejection)> {
     ]
 }
 
-/// View commands with a number that is not finite or out of range.
 fn bad_numbers(document: DocumentId) -> Vec<(Command, Rejection)> {
     let scale = |factor| Command::ViewZoom {
         document,
@@ -198,7 +188,6 @@ fn bad_numbers(document: DocumentId) -> Vec<(Command, Rejection)> {
     ]
 }
 
-/// Preferences and settings the core does not take.
 fn bad_settings() -> Vec<(Command, Rejection)> {
     let set = |key: &str, value| Command::PreferenceSet {
         key: key.to_owned(),
@@ -237,8 +226,7 @@ fn every_bad_command_is_turned_down_with_its_reason_and_changes_nothing() {
         .map(|topic| app.board().snapshot(*topic).version)
         .collect();
 
-    // one at a time, so no two pans or pinches are merged, each checked as
-    // it arrives since the board keeps only the latest
+    // Send sequentially to avoid coalescing and check each before ring-buffer eviction.
     for (command, rejection) in bad_commands(document) {
         let id = command.id().to_owned();
         let ticket = app.send(command).unwrap();
@@ -265,8 +253,7 @@ fn every_bad_command_is_turned_down_with_its_reason_and_changes_nothing() {
     assert_eq!(after, before);
 }
 
-/// Commands with nothing that can be wrong: any file token names a job's
-/// work, every panel can be shown, and a reset always works.
+/// Commands whose inputs are always valid at dispatch time.
 const ALWAYS_TAKEN: [&str; 4] = ["dock.lanes", "dock.reset", "dock.show", "document.open"];
 
 #[test]
@@ -304,7 +291,7 @@ fn a_file_that_cannot_be_opened_fails_its_job_instead() {
 }
 
 #[test]
-fn a_bad_pan_is_not_merged_into_a_good_one() {
+fn a_bad_pan_or_scroll_is_not_merged_into_a_good_one() {
     let (app, mut stepper, document) = core();
     let pan = |right| Command::ViewPan {
         document,
@@ -312,9 +299,17 @@ fn a_bad_pan_is_not_merged_into_a_good_one() {
         down: 0.0,
     };
     app.send(pan(-1.0)).unwrap();
-    let bad = app.send(pan(f64::NAN)).unwrap();
+    let bad_pan = app.send(pan(f64::NAN)).unwrap();
+    let scroll = |across| Command::ViewScroll {
+        document,
+        across,
+        down: 0.0,
+    };
+    app.send(scroll(10.0)).unwrap();
+    let bad_scroll = app.send(scroll(f64::INFINITY)).unwrap();
     while stepper.step() == Step::Worked {}
     let rejections = app.board().rejections().state;
-    assert_eq!(rejections.rejections.len(), 1);
-    assert_eq!(rejections.rejections[0].ticket, bad);
+    assert_eq!(rejections.rejections.len(), 2);
+    assert_eq!(rejections.rejections[0].ticket, bad_pan);
+    assert_eq!(rejections.rejections[1].ticket, bad_scroll);
 }

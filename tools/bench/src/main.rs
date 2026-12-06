@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Measures how quickly the core answers, through the facade as a user
-//! interface does: `photolith-bench <image>`. Drawing the tiles in a window
-//! is not part of it.
+//! Headless core latency benchmark via the `photolith` facade (`photolith-bench <image>`).
 
 #![allow(
     clippy::print_stdout,
@@ -27,50 +25,34 @@ use photolith::{
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// How much is measured, and in what view.
 struct Plan {
-    /// The view's width and height in device pixels.
     viewport: [u32; 2],
-    /// How often each thing but a pan is measured.
     runs: usize,
-    /// How many pans are measured while nothing else is going on.
     pans: usize,
 }
 
-/// A 4K screen, as the targets have it. The counts are chosen: an odd
-/// number of runs has one in the middle, and the pans end where they began.
+/// 4K viewport, odd run count for exact median, full round-trip pan count.
 const PLAN: Plan = Plan {
     viewport: [3840, 2160],
     runs: 7,
     pans: 4 * TURN,
 };
 
-/// The zooms measured, in percent: above actual size, at it, at reduced
-/// copies of the image, and between them.
+/// Zoom percentages spanning >100%, 100%, exact mip levels, and in-between levels.
 const ZOOMS: [f64; 8] = [400.0, 200.0, 100.0, 67.0, 50.0, 33.0, 25.0, 10.0];
-
-/// Where each zoom starts from, in percent: none of [`ZOOMS`], so every one
-/// needs new tiles.
+/// Starting zoom disjoint from `ZOOMS` so every zoom step forces fresh tiles.
 const AWAY: f64 = 75.0;
-
-/// How far one pan goes, in device pixels: a fast drag on a 60 Hz screen,
-/// about a screen's width a second. Chosen.
+/// Device pixels per pan step. Chosen: a fast drag, ~1 screen width/s at 60 Hz.
 const STEP: f64 = 64.0;
-
-/// After how many pans they turn round. They go as far to either side of
-/// the middle, and stay over a large image, where they need new tiles.
+/// Steps before reversing direction so panning stays over the image.
 const TURN: usize = 80;
-
-/// Between two pans, as from a fast pointer. Chosen.
+/// A fast pointer's pace, 250 Hz. Chosen.
 const PACE: Duration = Duration::from_millis(4);
-
-/// How long anything may take before the run is given up.
 const PATIENCE: Duration = Duration::from_secs(60);
-
-/// Memory the core is told the machine has: room for two large images.
+/// Simulated 16 GiB RAM (fits two 80 MP test images).
 const MEMORY: u64 = 16 << 30;
 
-/// One image, whatever the token, so that it can be opened again and again.
+/// Serves the same file on disk for every open token.
 struct Disk(PathBuf);
 
 impl Files for Disk {
@@ -83,7 +65,6 @@ impl Files for Disk {
     }
 }
 
-/// How long something took, each time it was measured.
 struct Line {
     what: String,
     times: Vec<Duration>,
@@ -98,14 +79,12 @@ impl Line {
         }
     }
 
-    /// The time that `percent` of the others are no longer than.
     fn at(&self, percent: usize) -> Duration {
         let last = self.times.len().saturating_sub(1);
         let time = self.times.get((last * percent).div_ceil(100));
         time.copied().unwrap_or_default()
     }
 
-    /// The line as a row of a Markdown table, in milliseconds.
     fn row(&self) -> String {
         let [median, most, worst] =
             [50, 99, 100].map(|percent| 1000.0 * self.at(percent).as_secs_f64());
@@ -114,17 +93,14 @@ impl Line {
     }
 }
 
-/// How long a change took to show, and to show sharp.
 struct Shown {
     first: Duration,
     sharp: Duration,
 }
 
-/// A running core, and what it signals.
 struct Bench {
     app: App,
     changes: Receiver<Change>,
-    /// How many opens were asked for, which names each.
     opens: usize,
 }
 
@@ -139,7 +115,6 @@ impl Bench {
             environment: Environment::default(),
             log: String::new(),
             signal: Arc::new(move |change| {
-                // nobody listens once the run is over
                 let _ = sender.send(change);
             }),
         });
@@ -158,7 +133,6 @@ impl Bench {
         }
     }
 
-    /// Waits for `what`, until `done` holds.
     fn wait(&self, what: &str, mut done: impl FnMut() -> bool) -> Result<()> {
         let started = Instant::now();
         while !done() {
@@ -174,21 +148,17 @@ impl Bench {
         self.app.board().documents().state.active
     }
 
-    /// Whether `document` shows every tile in its view, and there are some.
     fn sharp(&self, document: DocumentId) -> bool {
         let frame = self.app.board().frame(document);
         frame.is_some_and(|frame| frame.complete && !frame.tiles.is_empty())
     }
 
-    /// Asks for the image to be opened once more.
     fn ask_to_open(&mut self) -> Result<()> {
         self.opens += 1;
         let file = FileToken(format!("image {}", self.opens));
         self.send(Command::DocumentOpen { file })
     }
 
-    /// Opens the image into a view of `viewport`, which every later one
-    /// gets too.
     fn open_first(&mut self, [width, height]: [u32; 2]) -> Result<DocumentId> {
         self.ask_to_open()?;
         self.wait("the first document", || self.active().is_some())?;
@@ -202,8 +172,6 @@ impl Bench {
         Ok(document)
     }
 
-    /// Opens the image beside `kept`, closes it again, and says how long
-    /// it took to show sharp.
     fn open(&mut self, kept: DocumentId) -> Result<Duration> {
         let start = Instant::now();
         self.ask_to_open()?;
@@ -216,7 +184,6 @@ impl Bench {
         Ok(time)
     }
 
-    /// Closes the document shown, and waits for `kept` in its place.
     fn close_beside(&self, kept: DocumentId) -> Result<()> {
         let document = self.active().ok_or("no document is shown")?;
         self.send(Command::DocumentClose { document })?;
@@ -225,7 +192,6 @@ impl Bench {
         })
     }
 
-    /// Zooms `document` to `percent`, another zoom than it has.
     fn zoom(&self, document: DocumentId, percent: f64) -> Result<Shown> {
         let board = self.app.board();
         let before = board.frame(document).map(|frame| frame.grid);
@@ -243,13 +209,10 @@ impl Bench {
         Ok(Shown { first, sharp })
     }
 
-    /// Pans `document` for the `index`th time; `None` when another document
-    /// took its place meanwhile.
     fn pan(&self, document: DocumentId, index: usize) -> Result<Option<Shown>> {
         let board = self.app.board();
         let before = board.frame(document).ok_or("nothing is shown")?;
-        // the view is published before its frame, so only a frame that is
-        // another one than before shows the pan
+        // Detect the frame produced by this pan via Arc identity rather than View state.
         let frame = || {
             let frame = board.frame(document);
             frame.filter(|frame| !Arc::ptr_eq(frame, &before))
@@ -271,8 +234,6 @@ impl Bench {
         Ok((!replaced()).then_some(Shown { first, sharp }))
     }
 
-    /// Pans `document` from when the image is opened again until that is
-    /// shown, then closes it.
     fn pan_while_opening(&mut self, document: DocumentId) -> Result<Vec<Shown>> {
         let started = Instant::now();
         self.ask_to_open()?;
@@ -289,7 +250,6 @@ impl Bench {
     }
 }
 
-/// Measures everything in `plan` with the image in `files`.
 fn measure(files: Arc<dyn Files>, plan: &Plan) -> Result<Vec<Line>> {
     let mut bench = Bench::start(files);
     let document = bench.open_first(plan.viewport)?;
@@ -319,7 +279,7 @@ fn measure(files: Arc<dyn Files>, plan: &Plan) -> Result<Vec<Line>> {
     let mut busy = Vec::new();
     for _ in 0..plan.runs {
         busy.extend(bench.pan_while_opening(document)?);
-        // each starts in the middle, wherever the one before ended
+        // Re-center before the next run.
         bench.zoom(document, AWAY)?;
         bench.send(Command::ViewFit { document })?;
         bench.zoom(document, 100.0)?;
@@ -328,7 +288,6 @@ fn measure(files: Arc<dyn Files>, plan: &Plan) -> Result<Vec<Line>> {
     Ok(lines)
 }
 
-/// The lines for `what`: until it shows, and until it shows sharp.
 fn both(what: &str, shown: &[Shown]) -> [Line; 2] {
     let times = |time: fn(&Shown) -> Duration| shown.iter().map(time).collect();
     [
@@ -337,7 +296,6 @@ fn both(what: &str, shown: &[Shown]) -> [Line; 2] {
     ]
 }
 
-/// The processor's name where the system says it in `/proc`.
 fn processor() -> Option<String> {
     let info = fs::read_to_string("/proc/cpuinfo").ok()?;
     let line = info.lines().find(|line| line.starts_with("model name"))?;
@@ -383,7 +341,6 @@ mod tests {
 
     use super::{AWAY, Line, Plan, ZOOMS, measure};
 
-    /// An image in memory, whatever the token.
     struct Image(Vec<u8>);
 
     impl Files for Image {
@@ -412,12 +369,10 @@ mod tests {
         for line in &busy[1 + 2 * ZOOMS.len()..] {
             assert_eq!(line.times.len(), 5, "{}", line.what);
         }
-        // how many fit in while a file opens depends on the machine
         let [shown, sharp] = planned else {
             panic!("{} lines for pans while opening", planned.len());
         };
         assert_eq!(shown.times.len(), sharp.times.len());
-        // what is sharp was shown first, and nothing takes no time
         for pair in lines[1..].chunks(2) {
             assert!(pair[0].at(50) <= pair[1].at(50), "{}", pair[0].what);
         }
@@ -429,7 +384,6 @@ mod tests {
         let times = (1..=101).rev().map(Duration::from_millis).collect();
         let line = Line::new("Pan", times);
         assert_eq!(line.row(), "| Pan | 101 | 51.00 | 100.00 | 101.00 |");
-        // of a few, the worst is most of them too
         let line = Line::new("Open", [3, 1, 2].map(Duration::from_millis).into());
         assert_eq!(line.row(), "| Open | 3 | 2.00 | 3.00 | 3.00 |");
         assert_eq!(

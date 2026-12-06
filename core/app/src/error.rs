@@ -1,71 +1,67 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What can go wrong, said twice: as a message for the user and as a line
-//! for the log.
+//! User-facing application errors with paired diagnostic log formatting.
 
 use std::fmt;
 
 use crate::text::{Bytes, Message};
 
-/// A failure of something the user asked for. Its [`fmt::Display`] form is
-/// for the log; [`Error::message`] is for the user.
+/// Application error: [`fmt::Display`] formats for logs; [`Error::message`] formats for users.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A file is not in a format the app reads.
+    /// Unsupported file format.
     Unrecognized {
-        /// The name of the file.
+        /// File display name.
         name: String,
     },
-    /// A file is in a known format but broken or cut short.
+    /// Corrupt or truncated image file.
     Damaged {
-        /// The name of the file.
+        /// File display name.
         name: String,
-        /// What is wrong with it, for the log.
+        /// Diagnostic detail for the log.
         detail: String,
     },
-    /// A file could not be read from where it is stored.
+    /// File read I/O failure.
     Unreadable {
-        /// The name of the file.
+        /// File display name.
         name: String,
-        /// What the system reported, for the log.
+        /// System error detail for the log.
         detail: String,
     },
-    /// An image needs more memory than the app may use. Found before any of
-    /// that memory is taken.
+    /// Image exceeds the configured memory budget before decoding begins.
     TooLarge {
-        /// The name of the file.
+        /// File display name.
         name: String,
-        /// The memory the image needs.
+        /// Estimated required memory.
         needed: Bytes,
-        /// The memory the app may still use.
+        /// Available budget at check time.
         limit: Bytes,
     },
-    /// The system refused memory the app asked for.
+    /// System memory allocation failed.
     OutOfMemory {
-        /// The memory that was asked for.
+        /// Requested byte count.
         needed: Bytes,
     },
-    /// A settings file could not be understood. Defaults are used.
+    /// Settings file failed to parse and was backed up; defaults are active.
     SettingsDamaged {
-        /// The name under which the file was kept.
+        /// Backup filename.
         kept: String,
     },
-    /// A settings file could not be written.
+    /// Settings file could not be written.
     NotSaved {
-        /// What the system reported, for the log.
+        /// System error detail for the log.
         detail: String,
     },
-    /// The app contradicted itself.
+    /// Internal invariant violation.
     Defect {
-        /// What happened, for the log.
+        /// Diagnostic detail for the log.
         detail: String,
     },
 }
 
 impl Error {
-    /// What to tell the user. `log` is where the log is, for the failures
-    /// whose explanation is only there.
+    /// Builds the localized user-facing [`Message`], referencing `log` path for defects.
     #[must_use]
     pub fn message(&self, log: &str) -> Message {
         match self {

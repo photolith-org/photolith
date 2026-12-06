@@ -1,11 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The icon pipeline. The project's icons are drawn with round strokes on a
-//! 24-unit grid (`design/icons/`), and GTK draws a symbolic icon by filling
-//! its shapes, so each icon becomes filled outlines: every stroke expanded,
-//! then everything merged into one shape, so that crossing strokes leave no
-//! holes.
+//! Icon pipeline: expands stroked 24x24 SVGs from `design/icons/` into merged
+//! filled paths for GTK symbolic icons and generates the `GResource` manifest.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -18,30 +15,20 @@ use kurbo::{BezPath, Circle, Ellipse, Line, PathEl, Point, RoundedRect, Shape, S
 use crate::command::{Failure, Result};
 use crate::{logo, workspace};
 
-/// The sources and their manifest, from the workspace root.
 const SOURCES: &str = "design/icons";
-/// Where the GTK app's icons go.
 const GTK_ICONS: &str = "apps/linux/data/icons";
-/// The resource list that bundles them into the app.
 const GTK_RESOURCES: &str = "apps/linux/data/icons.gresource.xml";
-/// Where GTK looks for an app's own icons: under its resource base path,
-/// which is its application ID as a path.
+/// GTK looks up bundled icons under `<app-id-path>/icons/`.
 const GTK_PREFIX: &str = "/org/photolith/editor/icons/scalable/actions";
-/// Where GTK looks for the app's own icon, and the name it looks for: the
-/// application ID.
 const GTK_APP_PREFIX: &str = "/org/photolith/editor/icons/scalable/apps";
 const GTK_APP_ICON: &str = "org.photolith.editor.svg";
-/// Starts every GTK icon name. GTK searches the system's icon theme before
-/// an app's own icons, so an unprefixed name the theme also has would show
-/// the theme's drawing.
+/// Prefix prevents system icon theme entries from shadowing bundled icons.
 const GTK_NAME: &str = "photolith-";
 
-/// How far a flattened curve may stray from the true one, in grid units:
-/// under 0.03 device pixels for an icon drawn 64 pixels wide.
+/// Curve flattening tolerance in 24-unit grid space (< 0.03 px at 64 px).
 const TOLERANCE: f64 = 0.01;
 
-/// The root attributes every source shares, as the upstream set draws: a
-/// 24-unit grid, strokes two units wide with round ends and corners.
+/// Required root attributes matching upstream Lucide SVG conventions.
 const DRAWING: [(&str, &str); 8] = [
     ("width", "24"),
     ("height", "24"),
@@ -53,23 +40,21 @@ const DRAWING: [(&str, &str); 8] = [
     ("stroke-linejoin", "round"),
 ];
 
-/// Writes every platform's icons from the sources.
 pub(crate) fn run() -> Result<()> {
     let root = workspace::root()?;
     let outputs = outputs(&root)?;
     let icons = root.join(GTK_ICONS);
-    fs::create_dir_all(&icons).map_err(|error| failed(&icons, &error))?;
+    fs::create_dir_all(&icons).map_err(|error| Failure::at(&icons, &error))?;
     for stray in strays(&icons, &outputs)? {
-        fs::remove_file(&stray).map_err(|error| failed(&stray, &error))?;
+        fs::remove_file(&stray).map_err(|error| Failure::at(&stray, &error))?;
     }
     for output in &outputs {
-        fs::write(&output.path, &output.text).map_err(|error| failed(&output.path, &error))?;
+        fs::write(&output.path, &output.text).map_err(|error| Failure::at(&output.path, &error))?;
     }
     println!("{} icons written", outputs.len() - 1);
     Ok(())
 }
 
-/// Fails if the icons on disk are not what the sources make.
 pub(crate) fn check() -> Result<()> {
     let root = workspace::root()?;
     let outputs = outputs(&root)?;
@@ -97,18 +82,16 @@ pub(crate) fn check() -> Result<()> {
     )))
 }
 
-/// One generated file.
 struct Output {
     path: PathBuf,
     text: String,
 }
 
-/// Every generated file, made from the sources.
 fn outputs(root: &Path) -> Result<Vec<Output>> {
     let sources = root.join(SOURCES);
     let manifest_path = sources.join("manifest.toml");
     let manifest = fs::read_to_string(&manifest_path)
-        .map_err(|error| failed(&manifest_path, &error))
+        .map_err(|error| Failure::at(&manifest_path, &error))
         .and_then(|text| {
             manifest(&text)
                 .map_err(|problem| Failure(format!("{SOURCES}/manifest.toml: {problem}")))
@@ -116,7 +99,7 @@ fn outputs(root: &Path) -> Result<Vec<Output>> {
     let mut outputs = Vec::new();
     for icon in &manifest {
         let path = sources.join(format!("{}.svg", icon.name));
-        let source = fs::read_to_string(&path).map_err(|error| failed(&path, &error))?;
+        let source = fs::read_to_string(&path).map_err(|error| Failure::at(&path, &error))?;
         let shapes = source
             .strip_prefix(&icon.header())
             .ok_or_else(|| "its SPDX lines do not match the manifest".to_owned())
@@ -136,14 +119,13 @@ fn outputs(root: &Path) -> Result<Vec<Output>> {
     Ok(outputs)
 }
 
-/// Icons in the output folder that the sources no longer make.
 fn strays(folder: &Path, outputs: &[Output]) -> Result<Vec<PathBuf>> {
     let Ok(entries) = fs::read_dir(folder) else {
         return Ok(Vec::new());
     };
     let mut strays = Vec::new();
     for entry in entries {
-        let path = entry.map_err(|error| failed(folder, &error))?.path();
+        let path = entry.map_err(|error| Failure::at(folder, &error))?.path();
         if !outputs.iter().any(|output| output.path == path) {
             strays.push(path);
         }
@@ -151,12 +133,6 @@ fn strays(folder: &Path, outputs: &[Output]) -> Result<Vec<PathBuf>> {
     Ok(strays)
 }
 
-fn failed(path: &Path, error: &std::io::Error) -> Failure {
-    Failure(format!("{}: {error}", path.display()))
-}
-
-/// One icon of the manifest, with the copyright and license of each set it
-/// comes from.
 #[derive(Debug)]
 struct Icon {
     name: String,
@@ -164,7 +140,6 @@ struct Icon {
 }
 
 impl Icon {
-    /// The SPDX lines its source starts with and its outputs carry.
     fn header(&self) -> String {
         let mut header = String::new();
         let mut licenses = Vec::new();
@@ -183,7 +158,6 @@ impl Icon {
     }
 }
 
-/// Reads the manifest: each icon with the sets it comes from.
 fn manifest(text: &str) -> std::result::Result<Vec<Icon>, String> {
     let table: toml::Table = text.parse().map_err(|error| format!("{error}"))?;
     let upstream = table
@@ -224,10 +198,8 @@ fn manifest(text: &str) -> std::result::Result<Vec<Icon>, String> {
         .collect()
 }
 
-/// Filled contours: shapes, each an outer edge and its holes.
 type Shapes = Vec<Vec<Vec<[f64; 2]>>>;
 
-/// The filled outline of a source drawing.
 fn outline(source: &str) -> std::result::Result<Shapes, String> {
     let document = roxmltree::Document::parse(source).map_err(|error| error.to_string())?;
     let svg = document.root_element();
@@ -259,9 +231,7 @@ fn outline(source: &str) -> std::result::Result<Shapes, String> {
         if filled {
             own.extend(contours_of(&path));
         }
-        // each element merged on its own first, so that its outer edges run
-        // one way round and its holes the other; merging them all then only
-        // adds coverage and never cuts a hole where two strokes cross
+        // Simplify each element first to normalize winding before unioning crossing strokes.
         for shape in own.simplify_shape(FillRule::NonZero) {
             contours.extend(shape);
         }
@@ -269,7 +239,6 @@ fn outline(source: &str) -> std::result::Result<Shapes, String> {
     Ok(contours.simplify_shape(FillRule::NonZero))
 }
 
-/// An element's path, and whether it is filled as well as stroked.
 fn shape(element: &roxmltree::Node) -> std::result::Result<(BezPath, bool), String> {
     let tag = element.tag_name().name();
     let allowed: &[&str] = match tag {
@@ -334,7 +303,6 @@ fn shape(element: &roxmltree::Node) -> std::result::Result<(BezPath, bool), Stri
     Ok((path, filled))
 }
 
-/// The path through `points`, closed for a polygon.
 fn polyline(points: &str, closed: bool) -> std::result::Result<BezPath, String> {
     let numbers: Vec<f64> = points
         .split(|c: char| c == ',' || c.is_whitespace())
@@ -359,7 +327,6 @@ fn polyline(points: &str, closed: bool) -> std::result::Result<BezPath, String> 
     Ok(path)
 }
 
-/// The path flattened into closed contours of points.
 fn contours_of(path: &BezPath) -> Vec<Vec<[f64; 2]>> {
     let mut contours: Vec<Vec<[f64; 2]>> = Vec::new();
     kurbo::flatten(path.iter(), TOLERANCE, |element| match element {
@@ -369,14 +336,12 @@ fn contours_of(path: &BezPath) -> Vec<Vec<[f64; 2]>> {
                 contour.push([point.x, point.y]);
             }
         }
-        // flattening leaves only moves, lines and closes
         PathEl::QuadTo(..) | PathEl::CurveTo(..) | PathEl::ClosePath => {}
     });
     contours.retain(|contour| contour.len() > 2);
     contours
 }
 
-/// An icon as GTK draws it: a symbolic icon of one filled path.
 fn gtk_icon(icon: &Icon, shapes: &Shapes) -> String {
     format!(
         "{}<!-- made by `cargo xtask icons` from {SOURCES}/{}.svg -->\n\
@@ -388,8 +353,6 @@ fn gtk_icon(icon: &Icon, shapes: &Shapes) -> String {
     )
 }
 
-/// The resource list that bundles the GTK icons into the app, with the
-/// app's own icon, which `cargo xtask logo` makes.
 fn gtk_resources(icons: &[Icon]) -> String {
     let mut files = String::new();
     for icon in icons {
@@ -414,7 +377,6 @@ fn gtk_resources(icons: &[Icon]) -> String {
     // REUSE-IgnoreEnd
 }
 
-/// SVG path data for the shapes, in thousandths of a grid unit.
 fn path_data(shapes: &Shapes) -> String {
     let mut data = String::new();
     for contour in shapes.iter().flatten() {
@@ -429,7 +391,7 @@ fn path_data(shapes: &Shapes) -> String {
 
 fn number(value: f64) -> String {
     let rounded = (value * 1000.0).round() / 1000.0;
-    // no "-0"
+    // Canonicalize -0.0 to 0.
     format!("{}", rounded + 0.0)
 }
 
@@ -447,7 +409,6 @@ mod tests {
         )
     }
 
-    /// The filled area of the outline of `body`, and how many contours it has.
     fn area(body: &str) -> (f64, usize) {
         let shapes = outline(&drawing(body)).unwrap();
         let mut total = 0.0;
@@ -464,8 +425,6 @@ mod tests {
         (total.abs(), count)
     }
 
-    /// Flattening at the tolerance cuts curves short by a few hundredths of
-    /// a unit of area; a wrong outline is off by whole units.
     fn near(actual: f64, expected: f64) -> bool {
         (actual - expected).abs() < 0.15
     }
@@ -489,7 +448,6 @@ mod tests {
         let bar = 20.0 * 2.0 + PI;
         let (area, contours) =
             area("<path d=\"M2 12h20\"/><line x1=\"12\" y1=\"2\" x2=\"12\" y2=\"22\"/>");
-        // the two bars overlap in a 2 by 2 square
         assert!(near(area, 2.0 * bar - 4.0), "{area}");
         assert_eq!(contours, 1);
     }
@@ -504,7 +462,6 @@ mod tests {
     fn a_filled_rectangle_is_filled_out_to_its_stroke() {
         let (area, contours) =
             area("<rect x=\"4\" y=\"4\" width=\"6\" height=\"6\" fill=\"currentColor\"/>");
-        // eight across, its corners rounded by the stroke's round joins
         assert!(near(area, 64.0 - 4.0 + PI), "{area}");
         assert_eq!(contours, 1);
     }

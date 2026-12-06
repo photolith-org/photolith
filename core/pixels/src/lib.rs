@@ -15,8 +15,7 @@ pub use format::{ColorModel, Depth, PixelFormat};
 pub use geometry::{Canvas, Point, Rect, Space};
 pub use grid::{TileGrid, WriteError};
 
-/// A count of pixels or bytes as a position in memory. Every target the
-/// project builds for has addresses of at least 32 bits.
+/// All supported targets are at least 32-bit.
 const fn index(count: u32) -> usize {
     count as usize
 }

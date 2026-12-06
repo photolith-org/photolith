@@ -1,18 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The tool strip as the core publishes it, the content of the tools
-//! column: its slots, one button per slot showing the slot's front tool,
-//! marked in the corner when the slot holds more; and its foot: the colors,
-//! quick mask and screen mode. Both stand in one lane or two, running down
-//! or across as the column does; the dock stands them in the column. A
-//! secondary click, a long press or the menu keys list the slot's tools.
-//! Choosing a tool is a command; the strip shows the result.
+//! Tool strip widget: tool slot buttons with grouped popovers and the color/mode footer.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use adw::prelude::*;
-use photolith::{Command, ControlEntry, Lanes, SlotEntry, ToolEntry, ToolsState};
+use photolith::{Command, ControlEntry, Lanes, SlotEntry, Tool, ToolEntry, ToolsState};
 
 use crate::bridge;
 use crate::colors;
@@ -21,13 +16,20 @@ use crate::icon;
 use crate::metrics::{GAP, PADDING};
 use crate::style::class;
 
+/// A slot's button, updated in place on tool switches so focus and open popovers stay.
+struct SlotView {
+    button: gtk::ToggleButton,
+    icon: gtk::Image,
+    front: Rc<Cell<Tool>>,
+}
+
 pub(crate) struct ToolStrip {
     slots: gtk::Grid,
     foot: gtk::Grid,
-    /// The tools as last published.
     state: RefCell<ToolsState>,
+    built: RefCell<Option<ToolsState>>,
+    views: RefCell<Vec<SlotView>>,
     lanes: Cell<Lanes>,
-    /// The way its column runs.
     runs: Cell<gtk::Orientation>,
 }
 
@@ -42,31 +44,33 @@ impl ToolStrip {
             slots,
             foot,
             state: RefCell::default(),
+            built: RefCell::default(),
+            views: RefCell::default(),
             lanes: Cell::new(Lanes::One),
             runs: Cell::new(gtk::Orientation::Vertical),
         }
     }
 
-    /// The slots' buttons.
     pub(crate) fn slots(&self) -> &gtk::Grid {
         &self.slots
     }
 
-    /// The colors, quick mask and screen mode.
     pub(crate) fn foot(&self) -> &gtk::Grid {
         &self.foot
     }
 
-    /// Shows the tools as `state` has them.
     pub(crate) fn show(&self, state: &ToolsState) {
         self.state.replace(state.clone());
-        self.rebuild();
+        if self.built.borrow().as_ref() != Some(&shape(state)) {
+            self.rebuild();
+        }
+        self.sync();
     }
 
-    /// Stands the buttons in `lanes`, running down or across as `runs`.
     pub(crate) fn arrange(&self, lanes: Lanes, runs: gtk::Orientation) {
         if self.lanes.replace(lanes) != lanes || self.runs.replace(runs) != runs {
             self.rebuild();
+            self.sync();
         }
     }
 
@@ -76,14 +80,11 @@ impl ToolStrip {
             Lanes::Two => 2,
         };
         let runs = self.runs.get();
-        // the buttons of a strip stand a padding apart, as a row's do
         let between = PADDING.unsigned_abs();
         for grid in [&self.slots, &self.foot] {
             while let Some(child) = grid.first_child() {
                 grid.remove(&child);
             }
-            // the lanes share the strip's thickness; along it each step
-            // takes what it needs
             grid.set_column_homogeneous(runs == gtk::Orientation::Vertical);
             grid.set_row_homogeneous(runs == gtk::Orientation::Horizontal);
             grid.set_row_spacing(between);
@@ -94,11 +95,21 @@ impl ToolStrip {
             _ => grid.attach(widget, step, lane, 1, wide),
         };
         let state = self.state.borrow();
-        // lane by lane, along the way the column runs
-        for (index, slot) in (0..).zip(&state.slots) {
-            let button = slot_button(slot, &state);
-            put(&self.slots, &button, index % lanes, index / lanes, 1);
-        }
+        let views = (0..)
+            .zip(&state.slots)
+            .map(|(index, slot)| {
+                let view = slot_view(slot, state.more.as_str());
+                put(
+                    &self.slots,
+                    view.button.upcast_ref(),
+                    index % lanes,
+                    index / lanes,
+                    1,
+                );
+                view
+            })
+            .collect();
+        self.views.replace(views);
         let colors = colors::colors(&state.foot);
         put(&self.foot, &colors, 0, 0, lanes);
         let modes = [&state.foot.quick_mask, &state.foot.screen_mode];
@@ -112,19 +123,40 @@ impl ToolStrip {
                 1,
             );
         }
+        self.built.replace(Some(shape(&state)));
+    }
+
+    /// Each slot's front tool: icon, name, tooltip, and whether it is in use or available.
+    fn sync(&self) {
+        let state = self.state.borrow();
+        for (view, slot) in self.views.borrow().iter().zip(&state.slots) {
+            let Some(front) = slot.tools.iter().find(|tool| tool.tool == slot.front) else {
+                continue;
+            };
+            view.front.set(front.tool);
+            view.icon.set_icon_name(Some(&icon(front)));
+            view.button.set_active(state.active == Some(front.tool));
+            view.button.set_tooltip_text(Some(front.tooltip.as_str()));
+            view.button.set_sensitive(front.available);
+            view.button
+                .update_property(&[gtk::accessible::Property::Label(front.name.as_str())]);
+        }
     }
 }
 
-/// A slot's button: its front tool, pressed while that tool is in use; a
-/// mark in its corner when the slot holds more. Square, as libadwaita's
-/// icon buttons are, whatever it holds.
-fn slot_button(slot: &SlotEntry, state: &ToolsState) -> gtk::Widget {
-    let Some(front) = slot.tools.iter().find(|tool| tool.tool == slot.front) else {
-        return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
-    };
-    let face = gtk::Overlay::builder()
-        .child(&gtk::Image::from_icon_name(&icon(front)))
-        .build();
+/// `state` without what [`ToolStrip::sync`] changes in place: what a rebuild depends on.
+fn shape(state: &ToolsState) -> ToolsState {
+    let mut shape = state.clone();
+    shape.active = None;
+    for slot in &mut shape.slots {
+        slot.front = Tool::Move;
+    }
+    shape
+}
+
+fn slot_view(slot: &SlotEntry, more: &str) -> SlotView {
+    let image = gtk::Image::new();
+    let face = gtk::Overlay::builder().child(&image).build();
     if slot.tools.len() > 1 {
         let corner = gtk::Image::from_icon_name(&icon::named("corner"));
         corner.set_halign(gtk::Align::End);
@@ -135,49 +167,50 @@ fn slot_button(slot: &SlotEntry, state: &ToolsState) -> gtk::Widget {
     let button = gtk::ToggleButton::builder()
         .child(&face)
         .css_classes(["flat"])
-        .active(state.active == Some(front.tool))
-        .tooltip_text(front.tooltip.as_str())
-        .sensitive(front.available)
         .build();
-    // after the child, which sets the button's classes for what it holds
+    // Added after setting the Overlay child so GTK styles the button as a square icon button.
     button.add_css_class("image-button");
-    button.update_property(&[gtk::accessible::Property::Label(front.name.as_str())]);
     if slot.tools.len() > 1 {
-        button.update_property(&[gtk::accessible::Property::Description(state.more.as_str())]);
+        button.update_property(&[gtk::accessible::Property::Description(more)]);
     }
-    let tool = front.tool;
+    let front = Rc::new(Cell::new(slot.front));
+    let tool = Rc::clone(&front);
     button.connect_clicked(move |button| {
-        // the core says which tool is in use; the press shows its answer
+        // Revert local toggle; active state is driven solely by core updates.
         button.set_active(!button.is_active());
-        bridge::send(Command::ToolSelect { tool });
+        bridge::send(Command::ToolSelect { tool: tool.get() });
     });
     if slot.tools.len() > 1 {
         let list = tool_list(slot);
         context::opens(&list, &button, &button);
         let hold = gtk::GestureLongPress::new();
-        hold.connect_pressed(move |_, _, _| list.popup());
+        let shown = list.downgrade();
+        hold.connect_pressed(move |_, _, _| {
+            if let Some(list) = shown.upgrade() {
+                list.popup();
+            }
+        });
         button.add_controller(hold);
     }
-    button.upcast()
+    SlotView {
+        button,
+        icon: image,
+        front,
+    }
 }
 
-/// A button under the tools that is not a tool: quick mask, screen mode,
-/// the colors' swap and reset.
 pub(crate) fn control_button(entry: &ControlEntry) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name(icon::named(&entry.icon))
         .tooltip_text(entry.tooltip.as_str())
         .sensitive(entry.available)
         .build();
-    // added, as classes set in the builder would drop the one that makes
-    // an icon button square
+    // Added after build so `css_classes` does not overwrite GTK's `image-button` class.
     button.add_css_class("flat");
     button.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
     button
 }
 
-/// A popover listing a slot's tools with their keys; a gated one is shown
-/// but cannot be chosen.
 fn tool_list(slot: &SlotEntry) -> gtk::Popover {
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let popover = gtk::Popover::builder()
@@ -214,15 +247,17 @@ fn tool_row(entry: &ToolEntry, popover: &gtk::Popover) -> gtk::Button {
         .sensitive(entry.available)
         .tooltip_text(entry.tooltip.as_str())
         .build();
-    let (tool, popover) = (entry.tool, popover.clone());
+    // Weak ref avoids a cycle because `row` lives inside `popover`.
+    let (tool, popover) = (entry.tool, popover.downgrade());
     row.connect_clicked(move |_| {
-        popover.popdown();
+        if let Some(popover) = popover.upgrade() {
+            popover.popdown();
+        }
         bridge::send(Command::ToolSelect { tool });
     });
     row
 }
 
-/// The tool's icon from the app's bundled set.
 fn icon(entry: &ToolEntry) -> String {
     icon::named(&entry.icon)
 }

@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The dock's arrangement as the user meets it: there again after a
-//! restart, gone after a reset, and never lost.
+//! Dock workspace persistence, reset, and recovery tests.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::sync::Arc;
 
@@ -40,8 +36,6 @@ fn stored(store: &MemoryStore, place: Place, name: &str) -> Option<String> {
     Some(String::from_utf8(bytes).unwrap())
 }
 
-/// The dock without its ids, which last only while the app runs: each
-/// side's columns, each as its lanes, or its fold, size and groups.
 fn shape(app: &App) -> Vec<Vec<String>> {
     let layout = app.board().layout().state;
     let group = |group: &GroupEntry| {
@@ -63,7 +57,6 @@ fn shape(app: &App) -> Vec<Vec<String>> {
         .into()
 }
 
-/// The open column of panels and its first group.
 fn open_column(app: &App) -> (ColumnId, GroupEntry) {
     let layout = app.board().layout().state;
     layout
@@ -80,7 +73,6 @@ fn open_column(app: &App) -> (ColumnId, GroupEntry) {
         .unwrap()
 }
 
-/// Moves, folds, selects and resizes a bit of everything.
 fn rearrange(app: &App, stepper: &mut Stepper) {
     let (column, group) = open_column(app);
     for command in [

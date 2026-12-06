@@ -1,82 +1,73 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the platform does for the core. The core never touches the system
-//! directly; the user interface supplies these at start.
+//! Host-supplied platform service traits; the core performs no direct OS I/O.
 
 use std::time::{Duration, Instant};
 
 use crate::command::FileToken;
 
-/// Access to the files the user chose.
+/// Host access to user-selected document files.
 pub trait Files: Send + Sync {
-    /// The whole content of `file`. Runs on a worker, never on the user
-    /// interface's thread.
+    /// Reads all bytes of `file`. Invoked on a worker thread, never on the UI thread.
     ///
     /// # Errors
     ///
-    /// Fails with a description for the log when the file cannot be read.
+    /// Returns a diagnostic message for logging on I/O failure.
     fn read(&self, file: &FileToken) -> Result<Vec<u8>, String>;
 
-    /// The name to show for `file`, at once: the core asks on the thread
-    /// that handles every command, so this must not wait on a file system.
+    /// Returns a display filename for `file` immediately without blocking on I/O.
     fn name(&self, file: &FileToken) -> String;
 }
 
-/// Where the app keeps a file of its own.
+/// Storage directory category for application-managed files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Place {
-    /// Choices the user made: preferences and shortcuts.
+    /// Portable user configuration (preferences, workspace, shortcuts).
     Config,
-    /// What describes this machine: window sizes, recent files.
+    /// Machine-local state (window and dock sizes, recent files).
     State,
-    /// What the app keeps for itself: per-document settings, later presets.
+    /// Application data (per-document metadata, presets).
     Data,
-    /// What can be made again at any time.
+    /// Regenerable cache data.
     Cache,
 }
 
-/// The app's own files, by place and name. Names are plain file names
-/// without any directory, chosen by the core.
+/// Key-value file storage for application-managed files (flat filenames, no paths).
 pub trait Store: Send + Sync {
-    /// The content of the file, or `None` when there is no such file.
+    /// Reads `(place, name)`, returning `Ok(None)` if the file does not exist.
     ///
     /// # Errors
     ///
-    /// Fails with a description for the log when the file exists but
-    /// cannot be read.
+    /// Returns a diagnostic message for logging on I/O failure.
     fn read(&self, place: Place, name: &str) -> Result<Option<Vec<u8>>, String>;
 
-    /// Replaces the file as one step: afterwards it holds either the old
-    /// content or the new, never a mix, even if the app stops midway.
+    /// Atomically replaces `(place, name)` with `content`.
     ///
     /// # Errors
     ///
-    /// Fails with a description for the log; the old content is then
-    /// unchanged.
+    /// Returns a diagnostic message for logging, leaving any prior file intact.
     fn replace(&self, place: Place, name: &str, content: &[u8]) -> Result<(), String>;
 }
 
-/// Where the log goes. Lines are kept on this machine and hold no image
-/// content.
+/// Append-only local log sink (never contains image content).
 pub trait LogSink: Send + Sync {
-    /// Appends one finished line, without its line ending.
+    /// Appends one formatted log line without a trailing newline.
     fn append(&self, line: &str);
 }
 
-/// A clock that only moves forward.
+/// Monotonic time source.
 pub trait Clock: Send + Sync {
-    /// The time since some fixed moment, which never goes back.
+    /// Elapsed monotonic duration since an arbitrary fixed origin.
     fn now(&self) -> Duration;
 }
 
-/// The monotonic clock of a system with the standard library's clock. A
-/// host without one supplies its own [`Clock`].
+/// [`Clock`] backed by [`std::time::Instant`].
 #[derive(Debug)]
 pub struct SystemClock(Instant);
 
 impl SystemClock {
-    /// A clock that starts now.
+    /// Creates a clock anchored at the current instant.
     #[must_use]
     pub fn new() -> Self {
         Self(Instant::now())

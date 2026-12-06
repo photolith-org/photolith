@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The logo's forms. One drawing is the source, `design/logo/logo.svg`: a
-//! 108-unit square whose inner 66 hold the mark, so that a platform which
-//! masks or crops an icon has room to. From it come that inner square
-//! alone, and the desktop app icon: the inner square with rounded corners
-//! under one pane of glass, lit along its rim, over a soft shadow.
+//! Logo pipeline: generates `square.svg` and desktop `app.svg` from `design/logo/logo.svg`.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -14,35 +10,25 @@ use std::path::{Path, PathBuf};
 use crate::command::{Failure, Result};
 use crate::workspace;
 
-/// The drawing, from the workspace root.
 const SOURCE: &str = "design/logo/logo.svg";
-/// The inner square alone.
 const SQUARE: &str = "design/logo/square.svg";
-/// The desktop app icon.
 pub(crate) const APP: &str = "design/logo/app.svg";
 
-/// The source's side, and the side of the inner square that holds the
-/// mark: an adaptive icon's 108 and 66.
+/// Adaptive-icon grid: 108px full bleed, 66px safe inner square.
 const SIDE: f64 = 108.0;
 const INNER: f64 = 66.0;
 
-/// The app icon's canvas, and the rounded square on it: nine tenths of the
-/// canvas, centered, the rest just room for its shadow. Chosen: the 104 of
-/// 128 of desktop icon grids left the icon looking small beside others.
+/// 128px app icon canvas with 90% squircle body (104/128 looked undersized next to desktop icons; 10% margin holds the shadow).
 const CANVAS: f64 = 128.0;
 const BODY: f64 = 0.9 * CANVAS;
-/// The corners: their radius as a share of the side, and how gradually
-/// they turn into the sides, from 0 (a circular arc) to 1. Together, the
-/// continuous corners of desktop app icons. Chosen.
+/// Continuous-corner radius ratio and cubic easing factor. Chosen: the continuous
+/// corners of desktop app icons.
 const RADIUS: f64 = 0.225;
 const SMOOTHING: f64 = 0.6;
-/// How far in from the edge the glass's lit rim reaches, in the canvas's
-/// units: a pixel at 128 pixels. Chosen.
+/// Inner rim highlight width in 128px canvas units. Chosen: one pixel at 128.
 const RIM: f64 = 1.0;
-/// The shadow: layers of the body's shape, each grown by the first number
-/// and as opaque as the second, and how far below the body they fall.
-/// Chosen; layered shapes draw the same in every renderer, where a blur
-/// filter does not.
+/// Stacked shadow layers `(expand_px, fill_opacity)`. Chosen; layers draw alike in
+/// every renderer, an SVG blur filter does not.
 const SHADOW: [(f64, f64); 6] = [
     (3.0, 0.025),
     (2.4, 0.035),
@@ -52,20 +38,17 @@ const SHADOW: [(f64, f64); 6] = [
     (0.0, 0.075),
 ];
 const SHADOW_DROP: f64 = 1.5;
-/// The identifiers the app icon adds to the drawing's.
 const OWN_IDS: [&str; 5] = ["body", "shadow", "glass", "glass-sheen", "glass-rim"];
 
-/// Writes the logo's forms from the drawing.
 pub(crate) fn run() -> Result<()> {
     let root = workspace::root()?;
     for (path, text) in outputs(&root)? {
-        fs::write(&path, text).map_err(|error| failed(&path, &error))?;
+        fs::write(&path, text).map_err(|error| Failure::at(&path, &error))?;
     }
     println!("logo written: {SQUARE}, {APP}");
     Ok(())
 }
 
-/// Fails if the forms on disk are not what the drawing makes.
 pub(crate) fn check() -> Result<()> {
     let root = workspace::root()?;
     let stale: Vec<String> = outputs(&root)?
@@ -88,10 +71,9 @@ pub(crate) fn check() -> Result<()> {
     }
 }
 
-/// Each form with where it goes.
 fn outputs(root: &Path) -> Result<[(PathBuf, String); 2]> {
     let path = root.join(SOURCE);
-    let source = fs::read_to_string(&path).map_err(|error| failed(&path, &error))?;
+    let source = fs::read_to_string(&path).map_err(|error| Failure::at(&path, &error))?;
     let drawing =
         Drawing::read(&source).map_err(|problem| Failure(format!("{SOURCE}: {problem}")))?;
     Ok([
@@ -100,30 +82,19 @@ fn outputs(root: &Path) -> Result<[(PathBuf, String); 2]> {
     ])
 }
 
-fn failed(path: &Path, error: &std::io::Error) -> Failure {
-    Failure(format!("{}: {error}", path.display()))
-}
-
-/// The parts of the drawing the forms are made of, as written in it.
 struct Drawing<'a> {
-    /// Its SPDX lines, which every form carries.
     header: String,
     title: Option<String>,
-    /// What its `defs` hold, each written for its place in a form's.
     defs: Vec<String>,
-    /// What it draws, in order, each written for a place under the root.
     shapes: Vec<Placed<'a>>,
 }
 
-/// An element as written in the source, and how deep it stood there.
 struct Placed<'a> {
     text: &'a str,
     depth: usize,
 }
 
 impl Placed<'_> {
-    /// The element at `depth`, two spaces a level, its inner lines moved
-    /// with it.
     fn at(&self, depth: usize) -> String {
         let mut lines = self.text.lines();
         let mut out = format!("{}{}", "  ".repeat(depth), lines.next().unwrap_or_default());
@@ -190,8 +161,6 @@ impl<'a> Drawing<'a> {
         Ok(drawing)
     }
 
-    /// The opening lines of a form: the declaration, the SPDX lines, what
-    /// made it, and its root.
     fn open(&self, what: &str, size: f64, view: &str) -> String {
         let mut out = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{}\
@@ -206,7 +175,6 @@ impl<'a> Drawing<'a> {
     }
 }
 
-/// The inner square alone, as the drawing has it.
 fn square(drawing: &Drawing) -> String {
     let margin = (SIDE - INNER) / 2.0;
     let mut out = drawing.open(
@@ -226,10 +194,6 @@ fn square(drawing: &Drawing) -> String {
     out
 }
 
-/// The desktop app icon: the inner square on a rounded body under glass,
-/// over its shadow. The light falls from the top left: a sheen there fades
-/// out before the middle, a faint shade deepens toward the foot, and the
-/// rim shines most at those two corners.
 fn app(drawing: &Drawing) -> String {
     let at = (CANVAS - BODY) / 2.0;
     let radius = RADIUS * BODY;
@@ -237,7 +201,7 @@ fn app(drawing: &Drawing) -> String {
     let scale = BODY / INNER;
     let shift = at - scale * (SIDE - INNER) / 2.0;
     let (start, end) = (number(at), number(at + BODY));
-    // a stroke along the edge, of which the body's clip keeps the inner half
+    // Double width because `#body` clip retains only the inner half of the stroke.
     let rim = number(2.0 * RIM);
 
     let mut out = drawing.open(
@@ -295,25 +259,18 @@ fn app(drawing: &Drawing) -> String {
     out
 }
 
-/// Path data for a square of `side` at `x`, `y`, its corners continuous:
-/// each a circular arc of `radius`, eased into the sides on both ends by a
-/// cubic curve, as far along each side as [`SMOOTHING`] asks. Clockwise
-/// from the top side.
+/// Clockwise SVG path for a continuous-corner square (circular arcs eased into sides via cubics).
 fn squircle(x: f64, y: f64, side: f64, radius: f64) -> String {
     let reach = (1.0 + SMOOTHING) * radius;
-    // the arc in the middle of the corner, and how far its ends lie apart
-    // each way
     let arc = 90.0 * (1.0 - SMOOTHING);
     let chord = (arc / 2.0).to_radians().sin() * radius * std::f64::consts::SQRT_2;
-    // the curve's last control segment, from its end at the arc back along
-    // the arc's tangent
     let alpha = (90.0 - arc) / 2.0;
     let tangent = radius * (alpha / 2.0).to_radians().tan();
     let beta = (45.0 * SMOOTHING).to_radians();
     let along = tangent * beta.cos();
     let across = along * beta.tan();
-    // the rest of the reach, split one to two between the curve's first
-    // two control segments
+    // Split each 90-degree corner into cubic ease-in, circular arc, and cubic ease-out;
+    // remaining reach is divided 2:1 between the first two cubic control segments.
     let third = (reach - chord - along - across) / 3.0;
     let first = 2.0 * third;
 
@@ -328,12 +285,11 @@ fn squircle(x: f64, y: f64, side: f64, radius: f64) -> String {
         (across, first + third + along),
     ];
     let straight = side - 2.0 * reach;
-    // absolute points, each rounded on its own, so no error adds up
+    // Emit absolute coordinates so per-point rounding error never accumulates.
     let mut at = (x + side - reach, y);
     let point = |(px, py): (f64, f64)| format!("{} {}", number(px), number(py));
     let mut data = format!("M{}", point(at));
     for quarter in 0..4 {
-        // each corner is the first turned by a quarter, clockwise
         let turn = |(dx, dy): (f64, f64)| (0..quarter).fold((dx, dy), |(dx, dy), _| (-dy, dx));
         let from = |start: (f64, f64), offset: (f64, f64)| {
             let (dx, dy) = turn(offset);
@@ -357,10 +313,9 @@ fn squircle(x: f64, y: f64, side: f64, radius: f64) -> String {
     data
 }
 
-/// A number with at most three decimals, a thousandth of a unit, and no
-/// `-0`.
 fn number(value: f64) -> String {
     let rounded = (value * 1e3).round() / 1e3;
+    // Canonicalize -0.0 to 0.
     format!("{}", rounded + 0.0)
 }
 
@@ -381,7 +336,6 @@ mod tests {
         // REUSE-IgnoreEnd
     }
 
-    /// Every point where the outline changes direction, in order.
     fn outline(data: &str) -> Vec<Point> {
         let path = BezPath::from_svg(data).unwrap();
         let mut points = Vec::new();
@@ -412,12 +366,10 @@ mod tests {
                 continue;
             }
             let angle = a.cross(b).atan2(a.dot(b));
-            // clockwise on screen, never back, and never a corner
             assert!(angle > -1e-6, "turns back at {}", window[1]);
             assert!(angle.to_degrees() < 2.0, "a kink at {}", window[1]);
             turning += angle;
         }
-        // all the way round, once
         assert!((turning.to_degrees() - 360.0).abs() < 5.0, "{turning}");
     }
 
@@ -444,7 +396,6 @@ mod tests {
     fn the_app_icon_draws_the_inner_square_inside_its_rounded_body() {
         let source = drawing("0 0 108 108", "mark");
         let icon = app(&Drawing::read(&source).unwrap());
-        // 66 units fill the 115.2 of the body, which starts 6.4 in
         let clipped = icon.find("<g clip-path=\"url(#body)\">").unwrap();
         let mark = icon.find("<g id=\"mark\">").unwrap();
         assert!(clipped < mark);

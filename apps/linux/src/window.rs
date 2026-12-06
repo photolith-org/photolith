@@ -1,12 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The main window in two layers: the canvas across the whole window, and
-//! over it the chrome. Across the window run libadwaita's bars: the header
-//! with the menu bar and the options bar at the top, the status bar along
-//! the foot; between them, at the sides, stand the dock's columns, panels
-//! on the window's ground; between those, the document tabs head the
-//! canvas's clear part as a panel's head does.
+//! Main application window assembling the header, stage, docks, document tabs,
+//! bars, preferences dialog, and input controllers.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -35,17 +31,13 @@ use crate::toolstrip::ToolStrip;
 
 pub(crate) struct Window {
     shell: adw::ApplicationWindow,
-    /// The bars across the window, over the stage.
     bars: adw::ToolbarView,
     header: Header,
-    /// The canvas under the chrome, and the chrome.
     stage: Rc<Stage>,
     tab_bar: adw::TabBar,
-    /// Under the chrome: the empty page or the documents.
     center: gtk::Stack,
     strip: Rc<ToolStrip>,
     options: OptionsBar,
-    /// Where the options bar and the status bar were put.
     sides: Cell<Option<(Side, Side)>>,
     dock: Dock,
     tabs: adw::TabView,
@@ -55,22 +47,18 @@ pub(crate) struct Window {
     preferences: Preferences,
     status: StatusBar,
     toasts: adw::ToastOverlay,
-    /// The newest notice shown; each is shown once.
     notice: Cell<Option<NoticeId>>,
     style: gtk::CssProvider,
-    /// The tab of each open document.
     pages: RefCell<Vec<(DocumentId, adw::TabPage)>>,
-    /// The documents as last published.
     documents: RefCell<DocumentsState>,
 }
 
 impl Window {
     pub(crate) fn new(app: &adw::Application, board: &Board) -> Rc<Self> {
         let tabs = adw::TabView::new();
-        // tabs show even for one document, as editors usually do: the
-        // head of the canvas's clear part, a panel kept to its corners
         let tab_bar = adw::TabBar::builder()
             .view(&tabs)
+            // shown even for one document, as editors do
             .autohide(false)
             .overflow(gtk::Overflow::Hidden)
             .build();
@@ -87,8 +75,6 @@ impl Window {
             .child(&open)
             .vexpand(true)
             .build();
-        // the canvas's surface, with or without a document, kept to its
-        // rounded corners
         let center = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)
@@ -107,8 +93,7 @@ impl Window {
         }));
         let strip = Rc::new(ToolStrip::new());
         let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip), mark);
-        // the native header, raised over content of another color; the
-        // stage runs under it, so the image can show through
+        // Extend stage under the header bar so glass transparency can composite behind it.
         let bars = adw::ToolbarView::builder()
             .top_bar_style(adw::ToolbarStyle::Raised)
             .extend_content_to_top_edge(true)
@@ -126,16 +111,14 @@ impl Window {
         bars.add_top_bar(header.widget());
         window.maximize();
 
-        // above a user stylesheet: the palette is the app's choice; what we
-        // leave unset (a system accent, the System theme) still follows it
+        // Priority above user CSS so app palette tokens apply while unset roles still follow the system.
         let style = gtk::CssProvider::new();
         gtk::style_context_add_provider_for_display(
             &WidgetExt::display(&window),
             &style,
             gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
-        // a provider answers media queries with its own settings, not the
-        // desktop's; libadwaita's are its style manager's
+        // Sync contrast preference manually; CssProvider evaluates @media from its own setting.
         let follow = |manager: &adw::StyleManager, style: &gtk::CssProvider| {
             style.set_prefers_contrast(if manager.is_high_contrast() {
                 gtk::InterfaceContrast::More
@@ -181,15 +164,14 @@ impl Window {
     }
 
     fn connect(self: &Rc<Self>) {
-        // what changed in the dock during a drag shows once it ends
+        // Apply any layout changes deferred while a dock drag was active.
         let this = Rc::downgrade(self);
         self.dock.connect_settled(move || {
             if let Some(this) = this.upgrade() {
                 bridge::read(|board| this.arrange(&board.layout().state));
             }
         });
-        // the header knows its height only as it is laid out; the stage
-        // follows after that
+        // Defer stage header update until after ToolbarView's layout pass.
         let stage = Rc::downgrade(&self.stage);
         self.bars.connect_top_bar_height_notify(move |bars| {
             let (Some(stage), height) = (stage.upgrade(), bars.top_bar_height()) else {
@@ -203,7 +185,7 @@ impl Window {
                 this.cover_canvases(covers);
             }
         });
-        // the menus ask for it by this name
+        // Invoked as `win.preferences` by `menu.rs` and `devtools.rs`.
         let show = gio::SimpleAction::new("preferences", None);
         let this = Rc::downgrade(self);
         show.connect_activate(move |_, _| {
@@ -216,7 +198,11 @@ impl Window {
         self.shell.add_controller(keys(&self.shell));
         let this = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |tabs| {
-            let (Some(this), Some(page)) = (this.upgrade(), tabs.selected_page()) else {
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            let Some(page) = tabs.selected_page() else {
+                this.stage.set_canvas(None);
                 return;
             };
             let active = this.documents.borrow().active;
@@ -241,7 +227,7 @@ impl Window {
                     .any(|entry| entry.id == id)
             });
             if open {
-                // the core decides; the tab goes when the document does
+                // Reject GTK's immediate close; the tab is removed once core closes the document.
                 if let Some(document) = document {
                     bridge::send(Command::DocumentClose { document });
                 }
@@ -262,7 +248,14 @@ impl Window {
             .map(|(id, _)| *id)
     }
 
-    /// Shows what changed.
+    fn page_of(&self, document: DocumentId) -> Option<adw::TabPage> {
+        self.pages
+            .borrow()
+            .iter()
+            .find(|(id, _)| *id == document)
+            .map(|(_, page)| page.clone())
+    }
+
     pub(crate) fn update(&self, board: &Board, changes: &[Change]) {
         let touched = |topic| changes.contains(&Change::Topic(topic));
         if touched(Topic::Documents) {
@@ -294,17 +287,10 @@ impl Window {
         }
         for change in changes {
             if let Change::Frame(document) = change
-                && let Some(page) = self
-                    .pages
-                    .borrow()
-                    .iter()
-                    .find(|(id, _)| id == document)
-                    .map(|(_, page)| page.clone())
+                && let Some(page) = self.page_of(*document)
+                && let Some(canvas) = Canvas::inside(&page.child())
             {
-                // the canvas pulls the frame when it next paints
-                if let Some(canvas) = Canvas::inside(&page.child()) {
-                    canvas.queue_draw();
-                }
+                canvas.queue_draw();
             }
         }
         if touched(Topic::Appearance) {
@@ -319,8 +305,7 @@ impl Window {
 
     fn show_documents(&self, state: &DocumentsState) {
         self.documents.replace(state.clone());
-        // the window's own header names the app; the system's window lists,
-        // the document
+        // Window title carries document name for the compositor; header bar shows app name.
         self.shell.set_title(Some(state.title.as_str()));
         self.header.set_title(state.app.as_str());
         self.empty
@@ -329,13 +314,7 @@ impl Window {
         self.empty.set_description(Some(state.empty.hint.as_str()));
 
         for entry in &state.documents {
-            let known = self
-                .pages
-                .borrow()
-                .iter()
-                .find(|(id, _)| *id == entry.id)
-                .map(|(_, page)| page.clone());
-            let page = known.unwrap_or_else(|| {
+            let page = self.page_of(entry.id).unwrap_or_else(|| {
                 let canvas = Canvas::new(entry.id);
                 let page = self.tabs.append(&canvas.scrolled());
                 self.pages.borrow_mut().push((entry.id, page.clone()));
@@ -343,7 +322,7 @@ impl Window {
                 page
             });
             page.set_title(&entry.name);
-            // what scrolls the canvas takes the focus, not the canvas
+            // Label the ScrolledWindow too because it takes keyboard focus instead of Canvas.
             page.child()
                 .update_property(&[gtk::accessible::Property::Label(&entry.name)]);
             if let Some(canvas) = Canvas::inside(&page.child()) {
@@ -360,14 +339,7 @@ impl Window {
         for page in gone {
             self.tabs.close_page(&page);
         }
-        let active = state.active.and_then(|id| {
-            self.pages
-                .borrow()
-                .iter()
-                .find(|(known, _)| *known == id)
-                .map(|(_, page)| page.clone())
-        });
-        if let Some(page) = active {
+        if let Some(page) = state.active.and_then(|id| self.page_of(id)) {
             self.tabs.set_selected_page(&page);
         }
         self.tab_bar.set_visible(!state.documents.is_empty());
@@ -379,7 +351,6 @@ impl Window {
             });
     }
 
-    /// Shows each view's place over its canvas on its scroll bars.
     fn show_views(&self, state: &ViewState) {
         for (document, page) in self.pages.borrow().iter() {
             let entry = state.views.iter().find(|view| view.document == *document);
@@ -389,7 +360,6 @@ impl Window {
         }
     }
 
-    /// Errors stay until dismissed, so none goes unread.
     fn show_notices(&self, state: &NoticesState) {
         for notice in &state.notices {
             if Some(notice.id) <= self.notice.get() {
@@ -398,18 +368,17 @@ impl Window {
             self.notice.set(Some(notice.id));
             let toast = adw::Toast::builder()
                 .title(notice.text.as_str())
-                // file names may hold markup characters
+                // Filenames can contain Pango markup characters.
                 .use_markup(false)
+                // Persist notices until explicitly dismissed.
                 .timeout(0)
                 .build();
             self.toasts.add_toast(toast);
         }
     }
 
-    /// Tells each canvas, its scroll bars and the empty page what the
-    /// chrome covers.
     fn cover_canvases(&self, covers: Covers) {
-        // the empty page centers in the clear part
+        // Margins keep the empty status page centered in the uncovered stage area.
         self.empty.set_margin_top(covers.top);
         self.empty.set_margin_bottom(covers.bottom);
         self.empty.set_margin_start(covers.left);
@@ -419,7 +388,6 @@ impl Window {
         }
     }
 
-    /// Places the bars and fills the dock as the core's layout has them.
     fn arrange(&self, layout: &Arc<LayoutState>) {
         self.dock.show(layout);
         let side = |region| {
@@ -439,8 +407,6 @@ impl Window {
         }
     }
 
-    /// Stands the options bar and the status bar across the window on the
-    /// ground, each at its side, in that order from the top down.
     fn place_bars(&self, options: Side, status: Side) {
         if self.sides.replace(Some((options, status))) == Some((options, status)) {
             return;
@@ -460,8 +426,6 @@ impl Window {
     }
 }
 
-/// Tells the canvas of `page` and its scroll bars what the chrome covers:
-/// the scroll bars run along the clear part's right side and foot.
 fn cover(page: &adw::TabPage, covers: Covers) {
     let scrolled = page.child();
     if let Some(canvas) = Canvas::inside(&scrolled) {
@@ -479,12 +443,9 @@ fn cover(page: &adw::TabPage, covers: Covers) {
     }
 }
 
-/// The rows of letter keys: the code of each row's first key, and the
-/// letters on a US keyboard. [Linux, `input-event-codes.h`, and the 8 that
-/// XKB adds]
+/// US QWERTY letter rows: first XKB keycode (Linux `input-event-codes.h` + 8) and letters.
 const LETTER_KEYS: [(u32, &str); 3] = [(24, "QWERTYUIOP"), (38, "ASDFGHJKL"), (52, "ZXCVBNM")];
 
-/// The name of the place of the key with `code`, when it is a letter key.
 fn place(code: u32) -> Option<String> {
     LETTER_KEYS.iter().find_map(|(first, letters)| {
         let index = usize::try_from(code.checked_sub(*first)?).ok()?;
@@ -493,8 +454,7 @@ fn place(code: u32) -> Option<String> {
     })
 }
 
-/// Whether the layout in use, `current` of those `display` was given, has
-/// Latin letters, for the key with `code`. One with an `a` has them.
+/// Classifies the active XKB group by whether it maps `a` (Latin) or falls back to a Latin sibling.
 fn layout(display: &gdk::Display, current: u32, code: u32) -> KeyLayout {
     let latin = display.map_keyval(gdk::Key::a).unwrap_or_default();
     let latin: Vec<i32> = latin.iter().map(gdk::KeymapKey::group).collect();
@@ -516,18 +476,16 @@ fn layout(display: &gdk::Display, current: u32, code: u32) -> KeyLayout {
     }
 }
 
-/// Hands the core the keys that nothing in `window` takes, unless the
-/// focus is where they are typed or chosen from: a text field, a popover or
-/// a dialog.
+/// Forwards unhandled key presses to the core unless focus is in an editable, popover, or dialog.
 fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
-    // GTK does not tell a key held down from one pressed again
+    // GTK does not expose key-repeat directly; track currently held keycodes.
     let down: Rc<RefCell<HashSet<u32>>> = Rc::default();
     let released = Rc::clone(&down);
     keys.connect_key_released(move |_, _, code, _| {
         released.borrow_mut().remove(&code);
     });
-    // what is let go over another window is never released here
+    // Clear on focus loss because releases over other windows are not delivered here.
     let left = Rc::clone(&down);
     window.connect_is_active_notify(move |_| left.borrow_mut().clear());
     let window = window.downgrade();
@@ -540,14 +498,12 @@ fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
                 || focus.native().as_ref() != Some(window.upcast_ref())
                 || focus.ancestor(adw::Dialog::static_type()).is_some()
         });
-        // the desktop's own shortcuts
         let system = gdk::ModifierType::SUPER_MASK
             | gdk::ModifierType::HYPER_MASK
             | gdk::ModifierType::META_MASK;
         if !taken && !held.intersects(system) {
             let (typed, place) = (key.to_unicode(), place(code));
             let repeated = !down.borrow_mut().insert(code);
-            // a modifier alone is neither
             if typed.is_some() || place.is_some() {
                 bridge::key(KeyPress {
                     typed,
@@ -567,7 +523,6 @@ fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
     keys
 }
 
-/// Opens the files dropped on the window.
 fn dropped_files() -> gtk::DropTarget {
     let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     target.connect_drop(|_, value, _, _| {
@@ -582,7 +537,6 @@ fn dropped_files() -> gtk::DropTarget {
     target
 }
 
-/// Asks for a file and opens it.
 pub(crate) fn choose_file(window: &adw::ApplicationWindow) {
     let dialog = gtk::FileDialog::new();
     dialog.open(
@@ -613,7 +567,6 @@ mod tests {
         ] {
             assert_eq!(place(code).as_deref(), Some(name));
         }
-        // the keys beside each row, and codes no key has
         for code in [0, 23, 34, 37, 47, 51, 59, u32::MAX] {
             assert_eq!(place(code), None, "{code}");
         }

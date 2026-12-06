@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Reading PNG files. Section numbers refer to the W3C Recommendation
-//! "Portable Network Graphics (PNG) Specification (Third Edition)".
+//! PNG decoder. Section citations refer to the W3C PNG Specification (Third Edition).
 
 use std::io::Cursor;
 use std::ops::ControlFlow;
@@ -16,11 +15,11 @@ use crate::{Decode, DecodeError, Format, Image, ImageInfo, Opened};
 
 pub(crate) const FORMAT: Format = Format { recognizes, open };
 
-/// Section 5.2, "PNG signature".
+/// Section 5.2, PNG signature.
 const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 
-/// How many rows are decoded before they are moved into the tile store.
-/// Chosen to keep the working memory small; nothing depends on the value.
+/// Rows decoded before they move to the tiles, bounding working memory. Chosen;
+/// nothing depends on the value.
 const STRIP_ROWS: u32 = 64;
 
 fn recognizes(bytes: &[u8]) -> bool {
@@ -33,8 +32,7 @@ fn damaged(error: &DecodingError) -> DecodeError {
 
 fn open(bytes: &[u8]) -> Opened<'_> {
     let mut decoder = Decoder::new(Cursor::new(bytes));
-    // Palette entries become colors, gray of fewer than eight bits becomes
-    // eight bits, and a transparency chunk becomes an alpha channel.
+    // Expand palettes to RGB, sub-8-bit grayscale to 8-bit, and tRNS to alpha.
     decoder.set_transformations(Transformations::EXPAND);
     let reader = decoder.read_info().map_err(|error| damaged(&error))?;
 
@@ -66,9 +64,8 @@ fn open(bytes: &[u8]) -> Opened<'_> {
     let header = reader.info();
     let row_bytes =
         u64::from(header.width) * u64::try_from(format.bytes_per_pixel()).unwrap_or(u64::MAX);
-    // An interlaced image arrives out of order and is assembled whole before
-    // it is stored, with one more row to narrow into; any other image is
-    // stored strip by strip.
+    // Interlaced images assemble a full-frame buffer (+1 scratch row if narrowing);
+    // sequential images stream one strip at a time.
     let working_rows = if header.interlaced {
         u64::from(header.height) + u64::from(narrowed)
     } else {
@@ -89,15 +86,12 @@ struct PngDecode<'a> {
     info: ImageInfo,
 }
 
-/// Rounds a 16-bit sample to the nearest 8-bit one: 65535 and 255 are both
-/// full intensity.
 fn narrow(sample: u16) -> u8 {
     let rounded = (u32::from(sample) * 255 + 32767) / 65535;
     u8::try_from(rounded).unwrap_or(u8::MAX)
 }
 
-/// Copies one decoded row into `target`, narrowing it on the way when the
-/// file stores 16-bit samples (most significant byte first, section 7.1).
+/// PNG 16-bit samples are big-endian (section 7.1).
 fn place(target: &mut [u8], row: &[u8], narrowed: bool) -> Result<(), DecodeError> {
     let stored = if narrowed {
         target.len() * 2
@@ -120,7 +114,6 @@ fn place(target: &mut [u8], row: &[u8], narrowed: bool) -> Result<(), DecodeErro
     Ok(())
 }
 
-/// Counts decoded pixels and asks the caller whether to go on.
 struct Counter<'w> {
     progress: Progress,
     ask: &'w mut Watch<'w>,
@@ -137,7 +130,6 @@ impl Counter<'_> {
 }
 
 impl PngDecode<'_> {
-    /// Rows arrive from top to bottom: decode a strip, store it, repeat.
     fn decode_in_order(
         &mut self,
         bounds: Rect<Canvas>,
@@ -163,8 +155,7 @@ impl PngDecode<'_> {
             pixels.write_from(&strip)?;
             top = bottom;
         }
-        // Asking once more makes the decoder verify the end of the image
-        // data, checksum included.
+        // One extra call forces the decoder to verify the trailing checksum and end of stream.
         match self.reader.next_row().map_err(|error| damaged(&error))? {
             None => Ok(()),
             Some(_) => Err(DecodeError::Damaged(
@@ -173,8 +164,7 @@ impl PngDecode<'_> {
         }
     }
 
-    /// Rows arrive in seven passes over the image (section 8.2): assemble
-    /// the whole image, then store it.
+    /// Adam7 interlacing arrives in 7 passes (section 8.2); assemble full frame before tiling.
     fn decode_interlaced(
         &mut self,
         bounds: Rect<Canvas>,
@@ -270,10 +260,9 @@ mod tests {
     use super::{STRIP_ROWS, narrow};
     use crate::{DecodeError, Image, open};
 
-    // The test files are written here byte by byte, without the library that
-    // reads them, so that the two cannot agree on a shared mistake.
+    // Hand-encoded PNG fixtures avoid sharing encoder/decoder bugs with the `png` crate.
 
-    /// Annex D, "Sample CRC implementation", without the table.
+    /// Annex D, sample CRC-32.
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = u32::MAX;
         for &byte in bytes {
@@ -289,7 +278,7 @@ mod tests {
         !crc
     }
 
-    /// RFC 1950, section 8.2, "The Adler-32 algorithm".
+    /// RFC 1950 section 8.2, Adler-32.
     fn adler32(bytes: &[u8]) -> u32 {
         let (mut a, mut b) = (1_u32, 0_u32);
         for &byte in bytes {
@@ -299,8 +288,7 @@ mod tests {
         (b << 16) | a
     }
 
-    /// A zlib stream (RFC 1950) of stored blocks, which hold their data
-    /// uncompressed (RFC 1951, section 3.2.4).
+    /// Uncompressed zlib stored blocks (RFC 1950, RFC 1951 section 3.2.4).
     fn zlib_stored(data: &[u8]) -> Vec<u8> {
         let mut stream = vec![0x78, 0x01];
         let mut blocks = data.chunks(usize::from(u16::MAX)).peekable();
@@ -318,7 +306,7 @@ mod tests {
         stream
     }
 
-    /// Section 5.3, "Chunk layout".
+    /// Section 5.3, chunk layout.
     fn chunk(kind: [u8; 4], data: &[u8]) -> Vec<u8> {
         let mut bytes = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
         bytes.extend(kind);
@@ -327,7 +315,7 @@ mod tests {
         bytes
     }
 
-    /// The fields of the image header that the tests vary (section 11.2.1).
+    /// Section 11.2.1, IHDR fields.
     #[derive(Clone, Copy)]
     struct Header {
         width: u32,
@@ -342,12 +330,10 @@ mod tests {
     const PALETTE: u8 = 3;
     const RGBA: u8 = 6;
 
-    /// A PNG file from its header, any chunks that go before the image
-    /// data, and the scanlines in file order without their filter bytes.
     fn png(header: Header, before_data: &[Vec<u8>], scanlines: &[Vec<u8>]) -> Vec<u8> {
         let mut ihdr = [header.width.to_be_bytes(), header.height.to_be_bytes()].concat();
         ihdr.extend([header.bit_depth, header.color_type, 0, 0, header.interlace]);
-        // Filter type 0 leaves the scanline as it is (section 9.2).
+        // Filter type 0: None (section 9.2).
         let filtered: Vec<u8> = scanlines
             .iter()
             .flat_map(|line| [&[0][..], line].concat())
@@ -383,7 +369,6 @@ mod tests {
         open(file)?.decode(&mut |_| ControlFlow::Continue(()))
     }
 
-    /// The decoded pixels of the whole image and one pixel beyond each edge.
     fn pixels_with_margin(image: &Image) -> Vec<u8> {
         let (width, height) = (
             i32::try_from(image.info.width).unwrap(),
@@ -473,10 +458,7 @@ mod tests {
         );
     }
 
-    /// The scanlines of a `width` by `height` gray image in the order an
-    /// interlaced file stores them, where the pixel at `x`, `y` has the
-    /// value `shade(x, y)`. Passes as in section 8.2: for each, the first
-    /// column and row and the steps between columns and rows.
+    /// Adam7 pass starting offsets and strides (section 8.2).
     fn interlaced_scanlines(
         width: u32,
         height: u32,
@@ -588,8 +570,7 @@ mod tests {
     fn a_file_cut_short_anywhere_is_damaged() {
         let rows: Vec<Vec<u8>> = (0..40_u8).map(|y| vec![y; 30]).collect();
         let file = png(header(10, 40, 8, RGB), &[], &rows);
-        // Up to the last byte of the image data chunk; what follows is only
-        // the end marker.
+        // Stop before the trailing 12-byte IEND chunk.
         let end_of_data = file.len() - 12;
         for len in (8..end_of_data).step_by(7) {
             let outcome = decode(&file[..len]);

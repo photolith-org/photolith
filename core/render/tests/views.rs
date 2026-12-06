@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Whole views of one test image, compared with stored pictures: what a
-//! presenter would show for a given zoom and pan.
+//! Golden-image viewport rendering tests.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
@@ -24,12 +20,10 @@ const VIEWPORT: ViewportSize = ViewportSize {
     width: 320,
     height: 240,
 };
-/// What the stored pictures show around the canvas.
 const SURROUND: [u8; 4] = [60, 60, 60, 255];
 
-/// One pixel of the test image, as red, green, blue and straight alpha. The
-/// image has a one-pixel red frame, stripes one pixel wide at the left, a
-/// color ramp, and a round hole that fades from transparent to opaque.
+/// Synthetic test pattern: 1px red border, 1px monochrome stripes on the left, color gradient, and
+/// a radial alpha fade at the center.
 fn pixel(x: u32, y: u32) -> [u8; 4] {
     let byte = |value: u32| u8::try_from(value.min(255)).unwrap();
     if x == 0 || y == 0 || x == WIDTH - 1 || y == HEIGHT - 1 {
@@ -72,7 +66,6 @@ fn image() -> Pyramid {
     .unwrap()
 }
 
-/// Everything a presenter would draw for `view`, on the surround.
 fn shown(image: &Pyramid, view: &View) -> Picture {
     let checker = Checker {
         light: [255, 255, 255],

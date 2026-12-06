@@ -1,13 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Resizing the dock: an open column from the gap along its documents
-//! side, where the stage lays its handle, a group from the separator after
-//! it. The size follows the pointer while the drag lasts and goes to the
-//! core as a command when it is let go. A handle also moves a step at a
-//! time without a drag: by the arrow keys while it has the focus, and from
-//! its menu. Either way the size stays within the core's limits and what
-//! the window has room for.
+//! Dock column and group resize handles (pointer drag, keyboard steps, and
+//! context menu).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -27,20 +22,15 @@ use crate::menu;
 use crate::metrics::PADDING;
 use crate::style::class;
 
-/// The group of a handle's actions.
 const ACTIONS: &str = "handle";
 
-/// The ways to move a handle without a drag, as the core's menu for it
-/// says: by its keys while it has the focus, and from its menu.
 pub(super) struct Steps {
     actions: gio::SimpleActionGroup,
     menu: gtk::PopoverMenu,
-    /// Each item's action, and which way it moves the handle.
     ways: Vec<(String, Way)>,
 }
 
 impl Steps {
-    /// For `handle`, named `name`, with the items and keys of `sections`.
     pub(super) fn new(
         handle: &impl IsA<gtk::Widget>,
         name: &Text,
@@ -79,7 +69,6 @@ impl Steps {
         }
     }
 
-    /// Calls `change` with the way an item or a key moves the handle.
     fn connect(&self, change: impl Fn(Way) + Clone + 'static) {
         for (id, way) in &self.ways {
             let action = gio::SimpleAction::new(id, None);
@@ -90,8 +79,7 @@ impl Steps {
     }
 }
 
-/// The size of `column`, which runs `runs`, across, and the most it can
-/// grow to: as far as the window can give before the documents' least.
+/// Current column thickness and max size before encroaching on the window's minimum size.
 fn column_room(column: &gtk::Overlay, runs: gtk::Orientation) -> (i32, i32) {
     let room = column.root().map_or(0, |root| {
         let (least, ..) = root.measure(across(runs), -1);
@@ -101,9 +89,7 @@ fn column_room(column: &gtk::Overlay, runs: gtk::Orientation) -> (i32, i32) {
     (size, size + room)
 }
 
-/// The size along `body` of the group at `place` in it, and the most it
-/// can grow to: as far as the space after it can give, the others
-/// untouched.
+/// Current group length and max size available from trailing space and filler slack.
 fn group_room(body: &gtk::Box, layout: &GroupsLayout, place: usize) -> (i32, i32) {
     let size = std::iter::successors(body.first_child(), gtk::Widget::next_sibling)
         .nth(place)
@@ -111,8 +97,6 @@ fn group_room(body: &gtk::Box, layout: &GroupsLayout, place: usize) -> (i32, i32
     (size, size + layout.room_for(body.upcast_ref(), place))
 }
 
-/// The handle that resizes `column` across, within `sizes`, for the gap on
-/// its documents side.
 pub(super) fn column(
     column: &gtk::Overlay,
     entry: &ColumnEntry,
@@ -123,8 +107,7 @@ pub(super) fn column(
     let id = entry.id;
     let runs = flank.runs();
     let way = across(runs);
-    // draws nothing; a box would pass the Tab key on to its children, and
-    // never take it
+    // DrawingArea can accept keyboard focus directly; a gtk::Box delegates Tab to children.
     let strip = gtk::DrawingArea::builder()
         .accessible_role(gtk::AccessibleRole::Separator)
         .build();
@@ -133,11 +116,13 @@ pub(super) fn column(
         _ => "row-resize",
     }));
     let resize = gtk::GestureDrag::new();
-    // the size at the press, the most the window can give it, and where
-    // the pointer was
+    // (initial_size, max_size, initial_window_pointer)
     let start = Rc::new(Cell::new((0, 0, 0.0)));
-    let (measured, from) = (column.clone(), Rc::clone(&start));
+    let (measured, from) = (column.downgrade(), Rc::clone(&start));
     resize.connect_drag_begin(move |drag, _, _| {
+        let Some(measured) = measured.upgrade() else {
+            return;
+        };
         let (size, most) = column_room(&measured, runs);
         let at = pointer(drag, 0.0, 0.0, way).unwrap_or_default();
         from.set((size, most, at));
@@ -149,10 +134,15 @@ pub(super) fn column(
         let size = whole(f64::from(size) + sign * moved);
         pixels(sizes.kept(Resizable::Column, size, most))
     };
-    let (resized, size) = (column.clone(), size_at.clone());
-    resize.connect_drag_update(move |drag, dx, dy| match runs {
-        gtk::Orientation::Vertical => resized.set_width_request(size(drag, dx, dy)),
-        _ => resized.set_height_request(size(drag, dx, dy)),
+    let (resized, size) = (column.downgrade(), size_at.clone());
+    resize.connect_drag_update(move |drag, dx, dy| {
+        let Some(resized) = resized.upgrade() else {
+            return;
+        };
+        match runs {
+            gtk::Orientation::Vertical => resized.set_width_request(size(drag, dx, dy)),
+            _ => resized.set_height_request(size(drag, dx, dy)),
+        }
     });
     resize.connect_drag_end(move |drag, dx, dy| {
         let size = u32::try_from(size_at(drag, dx, dy)).unwrap_or_default();
@@ -170,18 +160,13 @@ pub(super) fn column(
     strip.upcast()
 }
 
-/// The separator after a group, which resizes it against the groups after
-/// it while it can be targeted.
 pub(super) struct Handle {
     pub(super) group: GroupId,
-    /// The group's place among the column body's children.
     pub(super) place: usize,
     pub(super) line: gtk::Separator,
     pub(super) steps: Steps,
 }
 
-/// Lets the separators of `body`, laid out by `layout`, be moved a step at
-/// a time within `sizes`.
 fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], sizes: DockSizes) {
     for handle in handles {
         let (holder, measured) = (body.downgrade(), layout.downgrade());
@@ -196,13 +181,9 @@ fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], sizes
     }
 }
 
-/// A separator the pointer takes: the group before it, that group's place
-/// in the column, and the separator's menu.
 type Taken = (GroupId, usize, gtk::PopoverMenu);
 
-/// What the pointer at x, y in `body`, an open column's groups running
-/// `runs`, takes of `handles`: the separator within the padding of it, as
-/// GTK's paned takes its handle. The body weakly, as its handlers ask.
+/// Hit-tests group separators within `PADDING` px so thin lines remain easy to grab.
 fn separator_at(
     body: &gtk::Box,
     handles: Vec<Handle>,
@@ -233,8 +214,6 @@ fn separator_at(
     }
 }
 
-/// Shows the resize cursor over `body`, whose groups run `runs`, while the
-/// pointer is where `near` takes a separator.
 fn resize_cursor(
     body: &gtk::Box,
     runs: gtk::Orientation,
@@ -258,9 +237,6 @@ fn resize_cursor(
     body.add_controller(hover);
 }
 
-/// Lets the separators of `body`, an open column's groups laid out by
-/// `layout`, be dragged or stepped within `sizes`; anywhere but on one the
-/// press goes on to the groups.
 pub(super) fn groups(
     body: &gtk::Box,
     layout: &GroupsLayout,
@@ -319,8 +295,7 @@ pub(super) fn groups(
     });
     body.add_controller(resize);
 
-    // the line is too thin to click, so its menu opens as far from it as a
-    // drag starts
+    // Match the separator's expanded drag hit zone for secondary clicks.
     let click = gtk::GestureClick::builder()
         .button(gdk::BUTTON_SECONDARY)
         .propagation_phase(gtk::PropagationPhase::Capture)
@@ -334,9 +309,6 @@ pub(super) fn groups(
     body.add_controller(click);
 }
 
-/// A separator pressed: the group before it and its place in the column,
-/// its size then, the most it can grow to without the others giving up
-/// size, and where the pointer was.
 #[derive(Clone, Copy)]
 struct Press {
     group: GroupId,
@@ -346,7 +318,6 @@ struct Press {
     at: f64,
 }
 
-/// How thick `widget` is across a column running `runs`.
 fn thickness(widget: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> i32 {
     match runs {
         gtk::Orientation::Vertical => widget.width(),
@@ -354,10 +325,8 @@ fn thickness(widget: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> i32 {
     }
 }
 
-/// Where the pointer of `drag` is along `way` in the window, `dx` and `dy`
-/// from where it was pressed. GTK gives a drag's offsets from the pressed
-/// widget, which moves when it resizes what it is beside; counted in the
-/// window, the size follows the pointer steadily.
+/// Translates drag position into window coordinates so resizing a handle's
+/// neighbor does not shift the drag origin.
 fn pointer(drag: &gtk::GestureDrag, dx: f64, dy: f64, way: gtk::Orientation) -> Option<f64> {
     let handle = drag.widget()?;
     let root = handle.root()?;
@@ -370,7 +339,6 @@ fn pointer(drag: &gtk::GestureDrag, dx: f64, dy: f64, way: gtk::Orientation) -> 
     }))
 }
 
-/// A whole pixel for a position or size.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "positions and sizes in a window are far inside i32's range"

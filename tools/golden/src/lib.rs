@@ -1,14 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Comparing a picture that a test produced with the stored picture it must
-//! equal, for tests whose result is easier to look at than to write down.
+//! Golden-image comparison helpers for pixel-producing tests.
 //!
-//! A stored picture is `tests/golden/<name>.png` in the crate of the test.
-//! When a test's picture differs, or none is stored yet, the test fails and
-//! leaves its own picture beside it as `<name>.actual.png`. Look at it, then
-//! run `cargo xtask golden accept --reason <why>` to store it, or fix the
-//! code. A picture is never stored without a reason.
+//! Expected PNG files live under `tests/golden/<name>.png` in the test's crate. On
+//! mismatch or missing reference, the actual output is written to
+//! `<name>.actual.png` for inspection and acceptance via `cargo xtask golden`.
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
@@ -16,15 +13,11 @@ use std::path::Path;
 
 use png::{BitDepth, ColorType, Decoder, Encoder};
 
-/// Bytes per pixel of a picture.
 const PIXEL: usize = 4;
-
-/// What follows the name of a picture that a test left to be looked at.
-/// `cargo xtask golden` finds such files by this ending.
+/// Suffix scanned by `cargo xtask golden` (verified by unit test in xtask).
 const ACTUAL: &str = ".actual.png";
 
-/// A picture to compare: row by row from the top, four bytes per pixel,
-/// stored as they are given.
+/// 8-bit RGBA image buffer in top-down row-major order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
     width: u32,
@@ -33,7 +26,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// A picture of `width` by `height` pixels that all hold `pixel`.
+    /// Creates a `width` by `height` picture filled with `pixel`.
     #[must_use]
     pub fn filled(width: u32, height: u32, pixel: [u8; PIXEL]) -> Self {
         let count = width as usize * height as usize;
@@ -44,15 +37,13 @@ impl Picture {
         }
     }
 
-    /// Copies a block of pixels into the picture with its top-left pixel at
-    /// `left`, `top`. `block` holds rows of `block_width` pixels. Whatever
-    /// falls outside the picture is left out.
+    /// Copies a `block_width`-pixel-wide RGBA rectangle at `(left, top)`,
+    /// clipping anything outside the picture bounds.
     pub fn place(&mut self, left: i32, top: i32, block_width: u32, block: &[u8]) {
         let row_bytes = block_width as usize * PIXEL;
         if row_bytes == 0 {
             return;
         }
-        // The columns of the block that fall inside the picture.
         let first = i64::from(left)
             .saturating_neg()
             .clamp(0, i64::from(block_width));
@@ -117,8 +108,6 @@ impl Picture {
         writer.finish().map_err(|error| unwritable(&error))
     }
 
-    /// How this picture differs from `stored`, or `None` when they are
-    /// equal.
     fn difference_from(&self, stored: &Self) -> Option<String> {
         if (self.width, self.height) != (stored.width, stored.height) {
             return Some(format!(
@@ -157,13 +146,12 @@ impl Picture {
     }
 }
 
-/// Compares `picture` with the one stored under `name` for the crate in
-/// `crate_directory`. Tests call this through [`assert_golden`].
+/// Compares `picture` against `<crate_directory>/tests/golden/<name>.png`.
 ///
 /// # Errors
 ///
-/// Fails when the pictures differ or none is stored. The message says how
-/// they differ and where the test's own picture was left.
+/// Returns an error describing the mismatch (and writes `<name>.actual.png`)
+/// when the reference image is missing or differs, or when file I/O fails.
 pub fn compare(crate_directory: &Path, name: &str, picture: &Picture) -> Result<(), String> {
     let directory = crate_directory.join("tests").join("golden");
     let stored_path = directory.join(format!("{name}.png"));
@@ -175,7 +163,6 @@ pub fn compare(crate_directory: &Path, name: &str, picture: &Picture) -> Result<
         Some("no picture is stored for it yet".to_owned())
     };
     let Some(problem) = problem else {
-        // A picture left by an earlier failure no longer says anything.
         if actual_path.exists() {
             fs::remove_file(&actual_path)
                 .map_err(|error| format!("{}: {error}", actual_path.display()))?;
@@ -191,8 +178,7 @@ pub fn compare(crate_directory: &Path, name: &str, picture: &Picture) -> Result<
     ))
 }
 
-/// Fails the test unless the [`Picture`] equals the one stored under the
-/// given name in the crate of the test.
+/// Asserts that `$picture` matches `tests/golden/<$name>.png` in the calling crate.
 #[macro_export]
 macro_rules! assert_golden {
     ($name:expr, $picture:expr) => {

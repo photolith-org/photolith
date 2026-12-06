@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The work of opening a file, done on a worker: read, decode, and prepare
-//! the reduced copies the view is made from.
+//! Worker-pool file opening pipeline: read, decode, and build mip pyramid.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -19,7 +18,6 @@ use crate::error::Error;
 use crate::services::Files;
 use crate::text::Bytes;
 
-/// The stages of opening, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
     Reading,
@@ -27,23 +25,19 @@ pub(crate) enum Stage {
     Preparing,
 }
 
-/// An opened file.
 pub(crate) struct Loaded {
     pub(crate) document: Document,
     pub(crate) pyramid: Arc<Pyramid>,
-    /// The document's memory; held as long as the document is open.
     pub(crate) memory: Reservation,
 }
 
-/// How opening ended.
 pub(crate) enum Ending {
     Loaded(Box<Loaded>),
     Failed(Error),
     Cancelled,
 }
 
-/// Turns the progress of a stage into reports, one each time the shown
-/// percentage changes, and stops the work once `cancel` is set.
+/// Emits progress only when whole percentage changes and polls `cancel`.
 struct Reporter<'a> {
     cancel: &'a AtomicBool,
     report: &'a mut dyn FnMut(Stage, Option<f64>),
@@ -67,7 +61,7 @@ impl Reporter<'_> {
 
     #[expect(
         clippy::cast_precision_loss,
-        reason = "a whole percentage is exact in a float"
+        reason = "integer percentages 0..=100 are exact in f64"
     )]
     fn advance(&mut self, stage: Stage, progress: Progress) -> ControlFlow<()> {
         let percent = progress
@@ -83,8 +77,6 @@ impl Reporter<'_> {
     }
 }
 
-/// Opens `file` if its memory fits `budget`. `report` hears each stage and
-/// its progress; the work stops once `cancel` is set.
 pub(crate) fn open(
     files: &dyn Files,
     file: &FileToken,
@@ -105,7 +97,7 @@ pub(crate) fn open(
     }
 }
 
-/// Opens `file`, failing with the error, or with nothing when cancelled.
+/// `Err(None)` signals cancellation; `Err(Some(err))` signals failure.
 fn load(
     files: &dyn Files,
     file: &FileToken,
@@ -161,12 +153,10 @@ fn load(
     })
 }
 
-/// The memory opening an image takes.
 struct Estimate {
-    /// At the worst moment: the file, the pixels and the decoder's working
-    /// memory, or later the pixels and the reduced copies.
+    /// Peak during decode (`file + pixels + scratch`) or pyramid build (`pixels + mips`).
     peak: u64,
-    /// For as long as the document stays open.
+    /// Steady-state footprint retained while the document stays open.
     kept: u64,
 }
 

@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Everything that crosses the facade survives serialization unchanged.
+//! Serialization round-trip tests for facade boundary types.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -37,8 +34,6 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-/// A core with one document open, shown, and just zoomed: every topic has
-/// content and the frame has current and stale tiles.
 fn busy_core() -> (App, Stepper, DocumentId) {
     let files = MemoryFiles::default();
     files.insert("/a.png", png(600, 300));
@@ -75,7 +70,7 @@ fn busy_core() -> (App, Stepper, DocumentId) {
     })
     .unwrap();
     app.send(Command::JobCancel { job: JobId(999) }).unwrap();
-    // handle the zoom and the rejection, then make one tile of the new grid
+    // Process the zoom and rejection, then render one tile of the new grid.
     stepper.step();
     stepper.step();
     stepper.step();

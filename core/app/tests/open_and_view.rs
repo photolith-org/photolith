@@ -1,13 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The core driven through its public interface, one step at a time: opening
-//! files, viewing them, and the jobs and notices along the way.
+//! End-to-end tests for opening documents, viewing, gestures, memory budget, and status.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +13,6 @@ use photolith_app::{
     Stepper, SystemClock, Topic, ZoomChange,
 };
 
-/// A gray PNG of `width` by `height` pixels.
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
@@ -70,7 +65,6 @@ impl Scenario {
         self.app.send(command).unwrap();
     }
 
-    /// Steps until nothing is left to do.
     fn settle(&mut self) {
         while self.stepper.step() == Step::Worked {}
     }
@@ -308,9 +302,6 @@ fn the_glass_lies_over_the_canvas_and_its_margin_and_moves_with_the_view() {
     assert!((moved.area.y - glass.area.y - (panned.canvas.y - canvas.y)).abs() < 1e-9);
 }
 
-/// Whether every device pixel of the canvas that the viewport shows is
-/// drawn by some tile of `frame`: the base, an earlier grid's or the
-/// current one's.
 fn covered(frame: &photolith_app::Frame, width: u32, height: u32) -> bool {
     let canvas = frame.canvas;
     let stretched = frame.base.iter().chain(&frame.stale).map(|tile| tile.area);
@@ -659,7 +650,6 @@ fn the_system_theme_leaves_colors_and_mode_to_the_platform() {
     );
 }
 
-/// A core on a machine with `memory` bytes, holding one 700 by 300 image.
 fn with_memory(memory: u64) -> (App, Stepper) {
     let files = MemoryFiles::default();
     files.insert("/pictures/wide.png", png(700, 300));
@@ -759,7 +749,6 @@ mod input {
         Position { x, y }
     }
 
-    /// A 700 by 300 image shown at 100% in a 500 by 400 view.
     fn actual_size() -> (Scenario, photolith_app::DocumentId) {
         let mut scenario = Scenario::new();
         scenario.open("/pictures/wide.png");
@@ -1091,4 +1080,51 @@ fn a_view_stays_fitted_as_it_resizes_until_the_user_moves_it() {
     });
     scenario.settle();
     assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+}
+
+#[test]
+fn waiting_scrolls_and_covers_keep_only_the_latest() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 200,
+        height: 200,
+    });
+    scenario.send(Command::ViewActualSize { document });
+    scenario.settle();
+
+    let before = scenario.app.board().view().version;
+    for across in [20.0, 40.0, 120.0] {
+        scenario.send(Command::ViewScroll {
+            document,
+            across,
+            down: 50.0,
+        });
+    }
+    scenario.settle();
+    let views = scenario.app.board().view();
+    assert_eq!(views.version, before + 1);
+    assert!((views.state.views[0].across.position - 120.0).abs() < 1e-9);
+    assert!((views.state.views[0].down.position - 50.0).abs() < 1e-9);
+
+    scenario.send(Command::ViewFit { document });
+    scenario.settle();
+    let before = scenario.app.board().view().version;
+    for top in [20, 40, 100] {
+        scenario.send(Command::ViewCover {
+            document,
+            covered: photolith_app::Covered {
+                top,
+                bottom: 0,
+                left: 0,
+                right: 0,
+            },
+        });
+    }
+    scenario.settle();
+    let views = scenario.app.board().view();
+    assert_eq!(views.version, before + 1);
+    assert!((views.state.views[0].zoom - 200.0 / 700.0).abs() < 1e-9);
 }

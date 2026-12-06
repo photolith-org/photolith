@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The options bar across the window: the tool in use, whose options come
-//! with the tools.
+//! Top options bar showing the active tool.
 
 use adw::prelude::*;
 use photolith::ToolsState;
@@ -32,7 +31,6 @@ impl OptionsBar {
         &self.widget
     }
 
-    /// Shows the tool in use.
     pub(crate) fn show_tool(&self, state: &ToolsState) {
         let active = state
             .slots

@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Makes a picture that measurements and checks use, and checks a
-//! screenshot of one, with `tools/sample`.
+//! Generates benchmark/test sample images and validates screenshots via `tools/sample`.
 
 use std::path::Path;
 
 use crate::command::{self, Failure, Result};
 
-/// Where the pictures go, under the workspace root.
 const FOLDER: &str = "target/samples";
 
-/// Makes the sample the one option names.
 pub(crate) fn run(options: &[String]) -> Result<()> {
     let [name] = options else {
         return Err(Failure(
@@ -21,14 +18,11 @@ pub(crate) fn run(options: &[String]) -> Result<()> {
     make(name).map(drop)
 }
 
-/// Makes the sample `name` and gives its path under the workspace root.
 pub(crate) fn make(name: &str) -> Result<String> {
     tool(&[name, FOLDER])?;
     Ok(format!("{FOLDER}/{name}.png"))
 }
 
-/// Fails unless `area` of the screenshot `picture`, its x, y, width and
-/// height, shows the sample `pixel-places` pixel for pixel.
 pub(crate) fn check_places(picture: &Path, area: [u32; 4]) -> Result<()> {
     let picture = picture.display().to_string();
     let area = area.map(|side| side.to_string());
@@ -38,7 +32,7 @@ pub(crate) fn check_places(picture: &Path, area: [u32; 4]) -> Result<()> {
 }
 
 fn tool(args: &[&str]) -> Result<()> {
-    // an unoptimized build takes many times as long
+    // Release profile avoids slow debug PNG encoding on large samples.
     let tool = [
         "run",
         "--release",

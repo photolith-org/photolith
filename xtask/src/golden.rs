@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Storing or discarding the pictures that picture-comparing tests left to
-//! be looked at.
+//! Lists, accepts, or discards pending `.actual.png` golden test outputs.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -11,28 +10,18 @@ use std::path::{Path, PathBuf};
 use crate::command::{Failure, Result};
 use crate::workspace;
 
-/// What follows the name of a picture a test left. The comparison in
-/// `tools/golden` writes files with this ending; a test here keeps the two
-/// in step.
+/// Must match `ACTUAL` in `tools/golden/src/lib.rs` (checked by unit test).
 const ACTUAL: &str = ".actual.png";
-
-/// The file beside the stored pictures that says why each was stored.
 const REASONS: &str = "REASONS.md";
-
 const REASONS_HEADING: &str = "# Why each stored picture is what it is\n\n";
 
-/// What `cargo xtask golden` was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// Show the pictures that tests left.
     List,
-    /// Store them as the expected pictures, for the given reason.
     Accept(String),
-    /// Delete them.
     Discard,
 }
 
-/// Reads the options that follow `golden`.
 pub(crate) fn action(options: &[String]) -> Result<Action> {
     let words: Vec<&str> = options.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -79,7 +68,7 @@ pub(crate) fn run(action: &Action) -> Result<()> {
         }
         Action::Discard => {
             for picture in &left {
-                fs::remove_file(picture).map_err(|error| failure(picture, &error))?;
+                fs::remove_file(picture).map_err(|error| Failure::at(picture, &error))?;
             }
             println!("discarded {} picture(s)", left.len());
         }
@@ -87,22 +76,17 @@ pub(crate) fn run(action: &Action) -> Result<()> {
     Ok(())
 }
 
-fn failure(path: &Path, error: &dyn std::fmt::Display) -> Failure {
-    Failure(format!("{}: {error}", path.display()))
-}
-
-/// The name a picture is stored under, when `path` is one that a test left.
 fn name_of(path: &Path) -> Option<&str> {
     path.file_name()?.to_str()?.strip_suffix(ACTUAL)
 }
 
-/// The pictures that tests left in `directories`, in a repeatable order.
-/// A directory that does not exist holds none.
 fn pending(directories: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut left = Vec::new();
     for directory in directories.iter().filter(|directory| directory.is_dir()) {
-        for entry in fs::read_dir(directory).map_err(|error| failure(directory, &error))? {
-            let path = entry.map_err(|error| failure(directory, &error))?.path();
+        for entry in fs::read_dir(directory).map_err(|error| Failure::at(directory, &error))? {
+            let path = entry
+                .map_err(|error| Failure::at(directory, &error))?
+                .path();
             if name_of(&path).is_some() {
                 left.push(path);
             }
@@ -112,7 +96,6 @@ fn pending(directories: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(left)
 }
 
-/// Makes the picture a test left the stored one and records why.
 fn accept(picture: &Path, reason: &str) -> Result<()> {
     let (Some(name), Some(directory)) = (name_of(picture), picture.parent()) else {
         return Err(Failure(format!(
@@ -121,7 +104,7 @@ fn accept(picture: &Path, reason: &str) -> Result<()> {
         )));
     };
     let stored = directory.join(format!("{name}.png"));
-    fs::rename(picture, &stored).map_err(|error| failure(picture, &error))?;
+    fs::rename(picture, &stored).map_err(|error| Failure::at(picture, &error))?;
 
     let reasons = directory.join(REASONS);
     let heading = if reasons.exists() {
@@ -133,8 +116,8 @@ fn accept(picture: &Path, reason: &str) -> Result<()> {
         .create(true)
         .append(true)
         .open(&reasons)
-        .map_err(|error| failure(&reasons, &error))?;
-    writeln!(file, "{heading}- `{name}`: {reason}").map_err(|error| failure(&reasons, &error))
+        .map_err(|error| Failure::at(&reasons, &error))?;
+    writeln!(file, "{heading}- `{name}`: {reason}").map_err(|error| Failure::at(&reasons, &error))
 }
 
 #[cfg(test)]
@@ -148,7 +131,6 @@ mod tests {
         words.iter().map(ToString::to_string).collect()
     }
 
-    /// An empty directory of this test's own.
     fn directory(test: &str) -> PathBuf {
         let directory =
             std::env::temp_dir().join(format!("photolith-xtask-{}-{test}", std::process::id()));

@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Appearance as data: the design tokens, and the ones that apply under the
-//! chosen theme and accent.
+//! Design tokens and theme/accent resolution.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -15,15 +14,13 @@ use crate::preferences::Choice;
 use crate::text::Message;
 use crate::topics::ColorLook;
 
-/// Compiled in, so the core reads no file.
+/// Embedded at compile time so the core performs no filesystem I/O.
 const TOKEN_FILE: &str = include_str!("../../../design/tokens/tokens.toml");
 
-/// The theme that hands colors to the platform; every other theme is a
-/// palette in the token file.
+/// Theme/accent ID that delegates colors to the platform toolkit.
 const SYSTEM: &str = "system";
 
-/// The interface themes, darkest first; each but `system` has a
-/// `theme-<id>` group.
+/// Ordered darkest to lightest; each non-system ID maps to a `theme-<id>` TOML table.
 pub(crate) static THEMES: [Choice; 5] = [
     Choice::new("black", Message::ThemeBlack {}),
     Choice::new("dark", Message::ThemeDark {}),
@@ -32,7 +29,7 @@ pub(crate) static THEMES: [Choice; 5] = [
     Choice::new(SYSTEM, Message::ThemeSystem {}),
 ];
 
-/// The accents; each but `system` has an `accent-<id>` group.
+/// Each non-system ID maps to an `accent-<id>` TOML table.
 pub(crate) static ACCENTS: [Choice; 11] = [
     Choice::new(SYSTEM, Message::AccentSystem {}),
     Choice::new("blue", Message::AccentBlue {}),
@@ -47,17 +44,13 @@ pub(crate) static ACCENTS: [Choice; 11] = [
     Choice::new("white", Message::AccentWhite {}),
 ];
 
-/// The colors a preference chooses among.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Colors {
-    /// The interface themes, each shown as its window's tone.
     Themes,
-    /// The accents, each shown in the shade for the mode in use.
     Accents,
 }
 
 impl Colors {
-    /// The colors, in the order to offer them.
     pub(crate) const fn choices(self) -> &'static [Choice] {
         match self {
             Self::Themes => &THEMES,
@@ -66,20 +59,14 @@ impl Colors {
     }
 }
 
-/// The icon in the project's set for a color the system decides.
 const SYSTEM_ICON: &str = "monitor";
 
-/// Whether the chrome over the canvas lets it show through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Transparency {
-    /// Opaque.
     Off,
-    /// Translucent over the blurred canvas: the `transparency` tokens.
     On,
 }
 
-/// The color roles every palette sets: surfaces and their text. Lines and
-/// shadows are each toolkit's own.
 const SURFACES: [&str; 10] = [
     "surround",
     "window",
@@ -93,20 +80,11 @@ const SURFACES: [&str; 10] = [
     "text",
 ];
 
-/// The share of its text's opacity a palette keeps for dimmed text.
 const DIM: &str = "dim";
-
-/// The colors each accent and status has for each mode: background, the
-/// text on it, standalone text.
 const MODED: [&str; 3] = ["background", "foreground", "text"];
-
-/// The statuses, each a `status-<id>` group.
 const STATUSES: [&str; 3] = ["success", "warning", "error"];
-
-/// The layer color labels.
 const TAGS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "violet", "gray"];
 
-/// The colors drawn on the canvas, under every theme.
 const CANVAS_COLORS: [&str; 12] = [
     "checker-light",
     "checker-dark",
@@ -122,13 +100,13 @@ const CANVAS_COLORS: [&str; 12] = [
     "selection-dark",
 ];
 
-/// Dark or light, for the toolkit's own controls.
+/// Color-scheme mode for toolkit controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
-    /// Dark controls on dark surfaces.
+    /// Dark color scheme.
     Dark,
-    /// Light controls on light surfaces.
+    /// Light color scheme.
     Light,
 }
 
@@ -141,38 +119,36 @@ impl Mode {
     }
 }
 
-/// The value of a token.
+/// Resolved value of a design token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TokenValue {
-    /// An sRGB color: red, green, blue and straight alpha.
+    /// sRGB RGBA8 color with straight alpha.
     Color([u8; 4]),
-    /// A length in device-independent pixels.
+    /// Length in device-independent pixels.
     Length(u32),
-    /// A share of full strength, in percent, from 0 to 100.
+    /// Percentage in `0..=100`.
     Percent(u8),
 }
 
-/// One token.
+/// Resolved design token key/value pair.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenEntry {
-    /// Its key: `canvas.checker-light`, `surface.window`, `accent.background`.
+    /// Token key (e.g. `canvas.checker-light`, `surface.window`, `accent.background`).
     pub key: String,
-    /// Its value.
+    /// Token value.
     pub value: TokenValue,
 }
 
-/// The appearance to show.
+/// Published appearance state for the active theme, accent, and transparency preference.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceState {
-    /// The theme's id: a palette such as `dark`, or `system`.
+    /// Active theme ID (a palette name or `"system"`).
     pub theme: String,
-    /// The toolkit's mode; none under `system`, which follows the platform.
+    /// Active toolkit color-scheme mode; `None` when following `"system"`.
     pub mode: Option<Mode>,
-    /// `canvas.*` and `tag.*` always; `surface.*` and
-    /// `status.*` unless the theme is `system`; `accent.*` unless the
-    /// accent is `system`; `transparency.*` when transparency effects are
-    /// on.
+    /// Active tokens (`canvas.*` and `tag.*` always; `surface.*`/`status.*` for non-system themes;
+    /// `accent.*` for non-system accents; `transparency.*` when transparency is enabled).
     pub tokens: Vec<TokenEntry>,
 }
 
@@ -183,7 +159,6 @@ struct Palette {
     surfaces: Vec<TokenEntry>,
 }
 
-/// Tokens with a value for each mode.
 #[derive(Clone, Debug)]
 struct Moded {
     id: String,
@@ -192,7 +167,6 @@ struct Moded {
 }
 
 impl Moded {
-    /// Its values for `mode`.
     fn shades(&self, mode: Mode) -> &[TokenEntry] {
         match mode {
             Mode::Dark => &self.dark,
@@ -201,21 +175,17 @@ impl Moded {
     }
 }
 
-/// The token file, checked against the schema.
 #[derive(Clone, Debug)]
 pub(crate) struct Tokens {
-    /// What applies under every theme: the canvas's.
     always: Vec<TokenEntry>,
     palettes: Vec<Palette>,
     accents: Vec<Moded>,
     statuses: Vec<Moded>,
     tags: Moded,
-    /// What transparency effects take: how much of the image each surface
-    /// covers.
     transparency: Vec<TokenEntry>,
 }
 
-/// The palette's tones: each family's colors by tone, CIELAB L*.
+/// Color families indexed by CIELAB L* tone (0..=100).
 type Tones = BTreeMap<String, BTreeMap<u8, [u8; 3]>>;
 
 fn hex(text: &str) -> Option<[u8; 4]> {
@@ -227,8 +197,7 @@ fn hex(text: &str) -> Option<[u8; 4]> {
     Some([channel(0)?, channel(2)?, channel(4)?, alpha])
 }
 
-/// A color as the file writes it: a hex color, or a tone by name with an
-/// opacity after it when not whole.
+/// Parses `#RRGGBB[AA]` or `<family>-<tone>[ <percent>%]`.
 fn color(text: &str, tones: &Tones) -> Option<[u8; 4]> {
     if text.starts_with('#') {
         return hex(text);
@@ -242,12 +211,10 @@ fn color(text: &str, tones: &Tones) -> Option<[u8; 4]> {
     };
     let (family, tone) = name.rsplit_once('-')?;
     let [red, green, blue] = *tones.get(family)?.get(&tone.parse().ok()?)?;
-    // a share of 255, rounded: at most 255
     let alpha = u8::try_from((opacity * 255 + 50) / 100).ok()?;
     Some([red, green, blue, alpha])
 }
 
-/// The tones of the file's `tones` table.
 fn tones(file: &Table) -> Result<Tones, String> {
     let table = file
         .get("tones")
@@ -277,7 +244,7 @@ fn tones(file: &Table) -> Result<Tones, String> {
     Ok(tones)
 }
 
-/// One group of the file, its keys checked off as they're read.
+/// Tracks consumed keys in one TOML table so `finish` rejects unknown keys.
 struct Group<'a> {
     name: String,
     table: &'a Table,
@@ -344,8 +311,6 @@ impl<'a> Group<'a> {
         })
     }
 
-    /// The colors of `roles` for each mode, as `<mode>-<role>`, published
-    /// as `<prefix>.<role>`.
     fn moded(&mut self, roles: &[&str], prefix: &str, id: &str) -> Result<Moded, String> {
         let mut shades = |mode: Mode| -> Result<Vec<TokenEntry>, String> {
             roles
@@ -365,7 +330,6 @@ impl<'a> Group<'a> {
         })
     }
 
-    /// Fails on a key nothing read.
     fn finish(self) -> Result<(), String> {
         match self.table.keys().find(|key| !self.read.contains(key)) {
             Some(extra) => Err(format!("`{}.{extra}` is not in the schema", self.name)),
@@ -374,7 +338,6 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The tokens in `file`, or what is wrong with it.
 fn read(file: &str) -> Result<Tokens, String> {
     let table: Table = toml::from_str(file).map_err(|error| error.to_string())?;
     let tones = tones(&table)?;
@@ -453,8 +416,6 @@ fn read(file: &str) -> Result<Tokens, String> {
 }
 
 impl Tokens {
-    /// The compiled-in tokens. A bad file fails a test; if one slips
-    /// through anyway, it's logged and the tokens are left out.
     pub(crate) fn compiled() -> Self {
         read(TOKEN_FILE).unwrap_or_else(|problem| {
             log::error!("the token file is wrong: {problem}");
@@ -480,8 +441,7 @@ impl Tokens {
             .map(|token| token.value)
     }
 
-    /// The transparency checkerboard. Square size taken as device pixels
-    /// until the display scale reaches the core.
+    /// Square size uses device pixels until display scale is plumbed into the core.
     pub(crate) fn checker(&self) -> Checker {
         let color = |key| match self.always(key) {
             Some(TokenValue::Color([red, green, blue, _])) => [red, green, blue],
@@ -506,14 +466,10 @@ impl Tokens {
         self.accents.iter().find(|accent| accent.id == id)
     }
 
-    /// The mode in use under `theme`: its palette's, or under the system
-    /// theme `platform`, the system's own.
     pub(crate) fn mode(&self, theme: &str, platform: Mode) -> Mode {
         self.palette(theme).map_or(platform, |palette| palette.mode)
     }
 
-    /// How the color `id` among `colors` is shown while `mode` is in use.
-    /// The system's own has no tokens here, so it is an icon.
     pub(crate) fn look(&self, colors: Colors, id: &str, mode: Mode) -> ColorLook {
         let (tokens, key) = match colors {
             Colors::Themes => {
@@ -537,9 +493,6 @@ impl Tokens {
         }
     }
 
-    /// What applies under `theme`, `accent` and `transparency`. `platform`
-    /// is the system's own mode, which picks the accent's shades under the
-    /// system theme.
     pub(crate) fn state(
         &self,
         theme: &str,
@@ -586,7 +539,7 @@ mod tests {
             .map(|token| token.value)
     }
 
-    /// WCAG 2.2's relative luminance of an opaque sRGB color.
+    /// WCAG 2.2 relative luminance for sRGB.
     fn luminance(rgb: [f64; 3]) -> f64 {
         let linear = rgb.map(|channel| {
             if channel <= 0.040_45 {
@@ -598,13 +551,13 @@ mod tests {
         0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
     }
 
-    /// WCAG 2.2's contrast ratio of two opaque colors.
+    /// WCAG 2.2 contrast ratio.
     fn contrast(one: [f64; 3], other: [f64; 3]) -> f64 {
         let (one, other) = (luminance(one), luminance(other));
         (one.max(other) + 0.05) / (one.min(other) + 0.05)
     }
 
-    /// CIELAB L* of an opaque color.
+    /// CIELAB L*.
     fn lightness(rgb: [f64; 3]) -> f64 {
         let y = luminance(rgb);
         if y > 216.0 / 24389.0 {
@@ -614,7 +567,7 @@ mod tests {
         }
     }
 
-    /// Oklch chroma and hue, in degrees, of an opaque color.
+    /// Oklch chroma and hue in degrees.
     fn chroma_and_hue(rgb: [f64; 3]) -> (f64, f64) {
         let linear = rgb.map(|channel| {
             if channel <= 0.040_45 {
@@ -625,7 +578,7 @@ mod tests {
         });
         let times =
             |row: [f64; 3], of: [f64; 3]| row.iter().zip(of).map(|(k, v)| k * v).sum::<f64>();
-        // the Oklab matrices, linear sRGB to cone responses and on
+        // Oklab linear sRGB -> LMS -> Lab matrices.
         let cones = [
             [0.412_221_470_8, 0.536_332_536_3, 0.051_445_992_9],
             [0.211_903_498_2, 0.680_699_545_1, 0.107_396_956_6],
@@ -640,7 +593,6 @@ mod tests {
         )
     }
 
-    /// `over` at its alpha on an opaque `under`, as sRGB values blend.
     fn over(over: [u8; 4], under: [f64; 3]) -> [f64; 3] {
         let alpha = f64::from(over[3]) / 255.0;
         std::array::from_fn(|channel| {
@@ -666,13 +618,11 @@ mod tests {
         }
     }
 
-    /// `color` with `share` percent of its opacity.
     fn faded([red, green, blue, alpha]: [u8; 4], share: u8) -> [u8; 4] {
         let alpha = (u16::from(alpha) * u16::from(share) + 50) / 100;
         [red, green, blue, u8::try_from(alpha).unwrap()]
     }
 
-    /// Every palette theme's state with each accent, transparency on.
     fn palettes() -> Vec<(&'static str, Vec<super::AppearanceState>)> {
         let tokens = read(TOKEN_FILE).unwrap();
         THEMES
@@ -689,8 +639,6 @@ mod tests {
             .collect()
     }
 
-    /// The text colors to check on a surface: text, dimmed text, the
-    /// accent's and every status's text.
     fn texts(state: &super::AppearanceState) -> Vec<(String, [u8; 4])> {
         let text = color_of(state, "surface.text");
         let mut texts = vec![
@@ -882,9 +830,7 @@ mod tests {
                     share(&state, "transparency.base"),
                     share(&state, "transparency.surface"),
                 );
-                // the ground covers the image by its share, the header and
-                // the panels further by theirs of what it leaves, each in its
-                // own color
+                // ground covers its share; header and panels theirs of what it leaves
                 let ground_cover = f64::from(base) / 100.0;
                 let surface_cover =
                     ground_cover + f64::from(surface) / 100.0 * (1.0 - ground_cover);

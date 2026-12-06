@@ -1,81 +1,70 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Raw input on a view, as a UI reports it: what happened and where, in
-//! device pixels; and keys. The core decides what it means.
+//! Raw viewport pointer/gesture events and keyboard events forwarded from the UI.
 
 use serde::{Deserialize, Serialize};
 
 use crate::command::Position;
 
-/// Where a gesture is.
+/// Lifecycle phase of a continuous gesture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Phase {
-    /// It started.
+    /// Gesture started.
     Begin,
-    /// It moved on.
+    /// Gesture moved or updated.
     Update,
-    /// It ended.
+    /// Gesture finished or cancelled.
     End,
 }
 
-/// The modifier keys held during an event.
+/// Active modifier keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Modifiers {
-    /// Control, or Command where that is the platform's primary modifier.
+    /// Platform primary shortcut modifier: Control, or Command where that is primary.
     pub primary: bool,
-    /// Shift.
+    /// Shift modifier.
     pub shift: bool,
-    /// Alt, or Option.
+    /// Alt / Option modifier.
     pub alt: bool,
 }
 
-/// A key pressed outside text fields, menus and dialogs, as a UI reports
-/// it.
+/// Keyboard press outside text entries, menus, and dialogs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPress {
-    /// The character it types in the layout in use, if it types one.
+    /// Character produced in the active layout, if any.
     pub typed: Option<char>,
-    /// Whether the layout in use has Latin letters, and what to go by if not.
+    /// Latin-layout status and fallback mapping for non-Latin layouts.
     pub layout: KeyLayout,
-    /// Where on the keyboard it is, under the name the W3C's UI Events
-    /// `code` values give that place whatever the layout: `KeyV`. `None`
-    /// for a place the UI does not name.
+    /// Physical key location using W3C UI Events `code` names (e.g. `KeyV`).
     pub place: Option<String>,
-    /// The modifier keys held.
+    /// Active modifier keys.
     pub modifiers: Modifiers,
-    /// Whether the key was held already, and only repeats.
+    /// `true` for OS key-repeat events.
     pub repeated: bool,
 }
 
-/// Whether the keyboard layout in use has Latin letters. It is the layout
-/// that counts, not the character typed: where there are no Latin letters,
-/// a letter's key may type a sign, as W does in the Hebrew layout.
+/// Latin-letter availability of the active keyboard layout for shortcut resolution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "letters", rename_all = "kebab-case")]
 pub enum KeyLayout {
-    /// It has.
+    /// Active layout produces Latin letters.
     Latin,
-    /// It has none, and another of the user's layouts has.
+    /// Active layout is non-Latin, but another configured layout has Latin letters.
     Beside {
-        /// What the key types there without Shift, in the first such
-        /// layout; `None` for nothing.
+        /// Unshifted character produced on the user's first Latin layout.
         typed: Option<char>,
     },
-    /// None of the user's layouts has, as far as the UI can tell.
+    /// No Latin layout is configured; resolve shortcuts by physical key `place`.
     Without,
 }
 
 impl KeyPress {
-    /// The letter, `a` to `z`, that the press stands for: the one it types
-    /// or, in a layout without Latin letters, the one it types in the
-    /// user's Latin layout, and without such a layout the one in its place
-    /// on a US keyboard. A layout with Latin letters has `a` to `z` on keys
-    /// of their own, so its other characters stand for none.
+    /// Resolves the ASCII shortcut letter `a..=z`: typed char in Latin layouts (including Turkish
+    /// dotless/dotted I), secondary Latin layout char when present, or physical `Key*` code.
     pub(crate) fn letter(&self) -> Option<char> {
         let letter = match (self.typed, &self.layout) {
-            // the letter i, as the Turkish alphabet writes its two
             (Some('ı' | 'İ'), _) => 'i',
             (Some(typed), _) if typed.is_ascii_alphabetic() => typed,
             (_, KeyLayout::Latin) => return None,
@@ -92,58 +81,56 @@ impl KeyPress {
     }
 }
 
-/// What a scroll's amounts count.
+/// Unit of [`Scroll`] deltas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScrollUnit {
-    /// Notches of a mouse wheel.
+    /// Discrete mouse wheel detents.
     Wheel,
-    /// Device pixels, from a touchpad or a smooth wheel.
+    /// Continuous touchpad or smooth-wheel device pixels.
     Surface,
 }
 
-/// A wheel or touchpad scroll.
+/// Wheel or touchpad scroll event.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scroll {
-    /// What the amounts count.
+    /// Delta measurement unit.
     pub unit: ScrollUnit,
-    /// To the right, positive.
+    /// Horizontal delta (+right).
     pub dx: f64,
-    /// Down, positive.
+    /// Vertical delta (+down).
     pub dy: f64,
-    /// The pointer.
+    /// Pointer position in viewport device pixels.
     pub at: Position,
-    /// Keys held.
+    /// Active modifier keys.
     pub modifiers: Modifiers,
 }
 
-/// One input event on a view. Positions are device pixels from the view's
-/// top-left corner.
+/// Viewport input event in device pixels relative to the viewport top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum InputEvent {
-    /// A pointer dragged with a button held.
+    /// Pointer drag.
     Drag {
-        /// Where the drag is.
+        /// Gesture phase.
         phase: Phase,
-        /// The pointer.
+        /// Pointer position in device pixels.
         at: Position,
     },
-    /// A wheel or a touchpad scrolled.
+    /// Wheel or touchpad scroll.
     Scroll(Scroll),
-    /// Two fingers pinched.
+    /// Two-finger pinch gesture.
     Pinch {
-        /// Where the pinch is.
+        /// Gesture phase.
         phase: Phase,
-        /// The scale since the pinch began; 2 is twice as far apart.
+        /// Cumulative scale factor since `Phase::Begin` (`2.0` = doubled).
         scale: f64,
-        /// The point between the fingers.
+        /// Midpoint between fingers in device pixels.
         center: Position,
     },
 }
 
 impl InputEvent {
-    /// Whether every number in the event is finite.
     pub(crate) fn finite(&self) -> bool {
         let position = |at: &Position| at.x.is_finite() && at.y.is_finite();
         match self {

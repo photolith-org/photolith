@@ -12,10 +12,8 @@ Look for one that fits first, in `Command` (`core/app/src/command.rs`). A new va
 ## Steps
 
 1. **Declare it** in `core/app/src/command.rs`:
-   - the variant in `Command`, with `#[serde(rename = "area.action")]`. Document each field: its unit, its coordinate space, what is valid. The ID is stored and sent, so it stays as it is;
-   - its row in `COMMANDS`: the ID, the message that names it, and what it `Needs`;
-   - its arm in `Command::id`;
-   - an example in `every()` in the tests, at the same place as in `COMMANDS`.
+   - one entry in `commands!`: its variant, fields (document each: unit, coordinate space, what is valid), stable `"area.action"` ID, message, and what it `Needs`. The macro generates `Command`, its `serde` rename, `Command::id` and `COMMANDS` together;
+   - an example in `every()` in the tests, at the same place as in `commands!`.
 2. **Name it** with a `Command…` message: see the `i18n-string` skill.
 3. **Carry it out** in `Application::command` (`core/app/src/application.rs`):
    - Check everything first. A command that is wrong returns a `Rejection` (`core/app/src/topics.rs`) and changes nothing. Numbers from outside may be infinite or not numbers at all.
@@ -34,11 +32,9 @@ Then run `cargo xtask check`.
 
 | Missed | Caught by |
 |---|---|
-| The arm in `Command::id`, or carrying it out | The compiler |
-| Either the row in `COMMANDS` or the example in `every()`, or their order | `the_table_lists_every_command_once_in_order` |
-| **Both** the row and the example | **Nothing.** The command works, but the `commands` topic does not list it |
-| An ID that differs between `serde` and `Command::id` | `the_serialized_form_names_the_command_by_its_identifier` |
+| Carrying it out in `Application::command` | The compiler |
+| The example in `every()`, or its order | `the_table_lists_every_command_once_in_order` |
 | The message, in the code or the catalog | The compiler, or the catalog tests |
-| Any way it can be wrong, once it is in `COMMANDS` | `the_table_covers_every_command_that_can_be_wrong` |
+| Any way it can be wrong | `the_table_covers_every_command_that_can_be_wrong` |
 | Some of the ways it can be wrong | Nothing: that test wants one for each command |
 | Publishing a topic | Only a test that reads the topic |

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What the platform does for the core: files, the app's own files, the
-//! log, and the user's settings.
+//! Linux platform services for the core: GIO files, XDG storage, logging,
+//! system memory, and GTK/libadwaita environment settings.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
@@ -13,7 +13,6 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use photolith::{Direction, Environment, FileToken, Files, LogSink, Place, Store};
 
-/// Files the user chose, named by their URIs.
 pub(crate) struct GioFiles;
 
 impl Files for GioFiles {
@@ -26,8 +25,7 @@ impl Files for GioFiles {
     }
 
     fn name(&self, file: &FileToken) -> String {
-        // the last part of the name GIO shows for it, which asks no file
-        // system: a remote one could take seconds
+        // Derived purely from URI syntax so remote filesystems are never queried.
         let shown = gio::File::for_uri(&file.0).parse_name();
         shown
             .rsplit('/')
@@ -37,7 +35,6 @@ impl Files for GioFiles {
     }
 }
 
-/// The directory for `place`, the user's XDG one with the app's folder.
 fn directory(place: Place) -> PathBuf {
     let base = match place {
         Place::Config => glib::user_config_dir(),
@@ -48,8 +45,7 @@ fn directory(place: Place) -> PathBuf {
     base.join("photolith")
 }
 
-/// `$XDG_STATE_HOME`, else `~/.local/state`, as the XDG Base Directory
-/// Specification says; these bindings have no call for it.
+/// XDG Base Directory Spec `$XDG_STATE_HOME` fallback (`~/.local/state`); glib-rs lacks a wrapper.
 fn state_home() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -57,7 +53,6 @@ fn state_home() -> PathBuf {
         .unwrap_or_else(|| glib::home_dir().join(".local").join("state"))
 }
 
-/// The app's own files, in the user's XDG directories.
 pub(crate) struct XdgStore;
 
 impl Store for XdgStore {
@@ -72,7 +67,7 @@ impl Store for XdgStore {
     fn replace(&self, place: Place, name: &str, content: &[u8]) -> Result<(), String> {
         let folder = directory(place);
         fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        // GIO writes beside the file and renames: old or new, never a mix
+        // Atomic write via GIO temp-file + rename.
         let file = gio::File::for_path(folder.join(name));
         file.replace_contents(
             content,
@@ -86,11 +81,9 @@ impl Store for XdgStore {
     }
 }
 
-/// The log file in the state directory.
 pub(crate) struct LogFile(Mutex<File>);
 
 impl LogFile {
-    /// Opens the log for appending, and gives its location.
     pub(crate) fn open() -> std::io::Result<(Self, String)> {
         let folder = directory(Place::State);
         fs::create_dir_all(&folder)?;
@@ -103,14 +96,11 @@ impl LogFile {
 impl LogSink for LogFile {
     fn append(&self, line: &str) {
         let mut file = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // nowhere left to report a log that cannot be written
         let _ = writeln!(file, "{line}");
     }
 }
 
-/// Writes the toolkit's own warnings to the app's log as well, so a fault
-/// in GTK leaves a trace beside the app's; each still goes where the
-/// toolkit writes it. Set once, as the toolkit allows.
+/// Mirrors GLib/GTK warnings and errors into the app log while preserving default output.
 pub(crate) fn follow_toolkit_log() {
     glib::log_set_writer_func(|level, fields| {
         let level_said = match level {
@@ -133,7 +123,7 @@ pub(crate) fn follow_toolkit_log() {
     });
 }
 
-/// The machine's memory in bytes, from the kernel. `None` when unknown.
+/// Total physical RAM in bytes from `/proc/meminfo`.
 pub(crate) fn memory() -> Option<u64> {
     let info = fs::read_to_string("/proc/meminfo").ok()?;
     let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
@@ -141,17 +131,15 @@ pub(crate) fn memory() -> Option<u64> {
     kibibytes.checked_mul(1024)
 }
 
-/// A locale name like `de_AT` or `de_AT.UTF-8`, as a
-/// language tag; `None` for `C`, `POSIX` and names with an encoding.
+/// Converts POSIX locale names (e.g. `de_AT`) to BCP 47 tags; skips `C`, `POSIX`, encodings, and modifiers.
 fn tag(name: &str) -> Option<String> {
     let plain = !name.contains(['.', '@']) && name != "C" && name != "POSIX";
     plain.then(|| name.replace('_', "-"))
 }
 
-/// Xft resolution at normal text size: 96 dots per inch, times 1024.
+/// GTK `gtk-xft-dpi` unit is 1/1024 DPI; 96 DPI is 1.0x text scale.
 const NORMAL_XFT_DPI: f64 = 96.0 * 1024.0;
 
-/// The user's settings as GTK and libadwaita report them.
 pub(crate) fn environment() -> Environment {
     let languages = glib::language_names()
         .iter()
@@ -221,7 +209,6 @@ mod tests {
             }
             fn flush(&self) {}
         }
-        // the only logger and writer this test binary sets
         log::set_boxed_logger(Box::new(Seen)).unwrap();
         log::set_max_level(log::LevelFilter::Warn);
         follow_toolkit_log();

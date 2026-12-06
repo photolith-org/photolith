@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Lays out an open dock column's children along it, as the core shares
-//! out its length (`share_length`) from what each child measures. A column
-//! runs down, or across when it lies above or below the documents.
+//! GTK layout manager for open dock column groups using `photolith::share_length`.
 
 use std::cell::{Cell, RefCell};
 
@@ -19,11 +17,8 @@ mod imp {
     use photolith::{Want, share_length};
 
     pub(crate) struct GroupsLayout {
-        /// The way the column runs.
         pub(super) along: Cell<gtk::Orientation>,
-        /// Per child, in order: the size it was given, if any.
         pub(super) sizes: RefCell<Vec<Option<i32>>>,
-        /// The child that takes what the others leave.
         pub(super) filler: Cell<Option<usize>>,
     }
 
@@ -105,8 +100,6 @@ mod imp {
     }
 
     impl GroupsLayout {
-        /// What child `index` asks of the column's length, measured `min`
-        /// at least and `natural`.
         fn want(&self, index: usize, min: i32, natural: i32) -> Want {
             Want {
                 least: min,
@@ -118,26 +111,21 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// Lays out an open dock column's groups and the separators between
-    /// them.
     pub(crate) struct GroupsLayout(ObjectSubclass<imp::GroupsLayout>)
         @extends gtk::LayoutManager;
 }
 
 impl GroupsLayout {
-    /// A layout for a column running `along`.
     pub(crate) fn new(along: gtk::Orientation) -> Self {
         let layout: Self = glib::Object::new();
         layout.imp().along.set(along);
         layout
     }
 
-    /// The way the column runs.
     pub(crate) fn along(&self) -> gtk::Orientation {
         self.imp().along.get()
     }
 
-    /// Gives child `index` a size, or its natural one with none.
     pub(crate) fn set_size(&self, index: usize, size: Option<i32>) {
         let mut sizes = self.imp().sizes.borrow_mut();
         if sizes.len() <= index {
@@ -148,15 +136,12 @@ impl GroupsLayout {
         self.layout_changed();
     }
 
-    /// Lets child `index` take what the others leave; none with `None`.
     pub(crate) fn set_filler(&self, index: Option<usize>) {
         self.imp().filler.set(index);
         self.layout_changed();
     }
 
-    /// How much child `index` of `widget` can grow before the others
-    /// would have to give up size: the space left at the column's end and
-    /// what the filler has above its least.
+    /// Available growth for child `index`: leftover column space plus trailing filler slack.
     pub(crate) fn room_for(&self, widget: &gtk::Widget, index: usize) -> i32 {
         let along = self.imp().along.get();
         let length = |child: &gtk::Widget| match along {
@@ -181,8 +166,6 @@ impl GroupsLayout {
     }
 }
 
-/// The children of `widget` that take part in its layout, with their
-/// places among all its children.
 fn children(widget: &gtk::Widget) -> impl Iterator<Item = (usize, gtk::Widget)> {
     std::iter::successors(widget.first_child(), gtk::Widget::next_sibling)
         .enumerate()

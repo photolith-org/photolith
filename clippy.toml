@@ -4,7 +4,6 @@
 # More than about five parameters means a missing type.
 too-many-arguments-threshold = 5
 
-# The lints against `unwrap` and `expect` guard code that handles input.
-# A test that panics has simply failed.
+# The `unwrap` and `expect` lints guard code that handles input; a panicking test fails.
 allow-expect-in-tests = true
 allow-unwrap-in-tests = true

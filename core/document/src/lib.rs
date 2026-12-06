@@ -1,18 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Layer tree, masks, selection and history.
+//! Immutable document snapshots: layer tree, masks, selection, and history.
 //!
-//! A document is immutable: an edit yields a new document that shares
-//! everything it did not change, so a copy costs nothing and can be read
-//! from any thread while the next edit is made.
+//! Clones share unchanged subtrees via `Arc`, allowing concurrent reads from worker threads.
 
 use std::sync::Arc;
 
 use photolith_pixels::{Canvas, Rect, TileGrid};
 
-/// The size of a canvas: at least one pixel each way and no longer than
-/// [`CanvasSize::MAX_LENGTH`].
+/// Validated canvas dimensions in pixels (`1..=CanvasSize::MAX_LENGTH`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CanvasSize {
     width: u32,
@@ -20,12 +17,10 @@ pub struct CanvasSize {
 }
 
 impl CanvasSize {
-    /// The longest a canvas may be in either direction. Half the coordinate
-    /// range, so that twice any length on the canvas is still a coordinate.
+    /// Longest canvas side: half the `i32` range, so twice any position on the canvas is still an `i32`.
     pub const MAX_LENGTH: u32 = 1 << 30;
 
-    /// The size `width` by `height` pixels, or `None` when either is zero or
-    /// longer than [`Self::MAX_LENGTH`].
+    /// Returns `None` if either dimension is zero or exceeds [`Self::MAX_LENGTH`].
     #[must_use]
     pub const fn new(width: u32, height: u32) -> Option<Self> {
         if width == 0 || height == 0 || width > Self::MAX_LENGTH || height > Self::MAX_LENGTH {
@@ -34,35 +29,33 @@ impl CanvasSize {
         Some(Self { width, height })
     }
 
-    /// The number of pixel columns.
+    /// Width in pixels.
     #[must_use]
     pub const fn width(self) -> u32 {
         self.width
     }
 
-    /// The number of pixel rows.
+    /// Height in pixels.
     #[must_use]
     pub const fn height(self) -> u32 {
         self.height
     }
 
-    /// The canvas as a rectangle in document coordinates, its top-left pixel
-    /// at the origin.
+    /// Canvas bounds in document coordinates starting at `(0, 0)`.
     #[must_use]
     pub fn rect(self) -> Rect<Canvas> {
         Rect::from_edges(0, 0, self.width.cast_signed(), self.height.cast_signed())
     }
 }
 
-/// A layer that holds pixels, in document coordinates. Alpha, when the
-/// format has it, is straight.
+/// Raster pixel layer in document coordinates with straight alpha.
 #[derive(Clone, Debug)]
 pub struct PixelLayer {
     pixels: TileGrid<Canvas>,
 }
 
 impl PixelLayer {
-    /// The layer's pixels.
+    /// Layer pixel store.
     #[must_use]
     pub const fn pixels(&self) -> &TileGrid<Canvas> {
         &self.pixels
@@ -76,14 +69,12 @@ struct Content {
     profile: Option<Arc<[u8]>>,
 }
 
-/// One state of a document. Cloning shares the content.
+/// Immutable document snapshot; cloning is `O(1)` and shares content.
 #[derive(Clone, Debug)]
 pub struct Document(Arc<Content>);
 
 impl Document {
-    /// A document of one pixel layer, as an opened image becomes. `profile`
-    /// is the color profile the pixels are in, as the bytes of an ICC
-    /// profile, when one is known.
+    /// Creates a single-layer document from decoded pixels and an optional ICC profile.
     #[must_use]
     pub fn from_image(
         canvas: CanvasSize,
@@ -98,19 +89,19 @@ impl Document {
         }))
     }
 
-    /// The size of the canvas.
+    /// Canvas dimensions.
     #[must_use]
     pub fn canvas(&self) -> CanvasSize {
         self.0.canvas
     }
 
-    /// The document's only layer.
+    /// Sole pixel layer.
     #[must_use]
     pub fn layer(&self) -> &Arc<PixelLayer> {
         &self.0.layer
     }
 
-    /// The color profile of the pixels, as the bytes of an ICC profile.
+    /// Embedded ICC color profile bytes, if any.
     #[must_use]
     pub fn profile(&self) -> Option<&[u8]> {
         self.0.profile.as_deref()

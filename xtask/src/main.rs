@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Project commands, run as `cargo xtask <command>`.
+//! Developer task runner (`cargo xtask <command>`).
 
 #![allow(
     clippy::print_stdout,
@@ -30,7 +30,6 @@ use std::process::ExitCode;
 use check::{Names, Scope};
 use command::{Failure, Result};
 
-/// Commands that exist, with the line shown by `cargo xtask help`.
 const COMMANDS: [(&str, &str); 15] = [
     (
         "setup",
@@ -70,7 +69,6 @@ const COMMANDS: [(&str, &str); 15] = [
     ("hook", "the checks behind a git hook in .githooks"),
 ];
 
-/// Options of `check`, with the line shown by `cargo xtask help`.
 const CHECK_OPTIONS: [(&str, &str); 2] = [
     (
         "--fast",
@@ -82,7 +80,6 @@ const CHECK_OPTIONS: [(&str, &str); 2] = [
     ),
 ];
 
-/// Options of `golden`, with the line shown by `cargo xtask help`.
 const GOLDEN_OPTIONS: [(&str, &str); 2] = [
     (
         "accept --reason <why>",
@@ -91,11 +88,9 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
     ("discard", "delete them"),
 ];
 
-/// Options of `bench`, with the line shown by `cargo xtask help`.
 const BENCH_OPTIONS: [(&str, &str); 1] =
     [("--window", "the window's frames, on this machine's display")];
 
-/// Options of `ui-shot`, with the line shown by `cargo xtask help`.
 const UI_SHOT_OPTIONS: [(&str, &str); 5] = [
     ("--app <file>", "the app, when it is built already"),
     ("--scale <scale>", "the display's scale: 1, 1.25, 1.5 or 2"),
@@ -107,7 +102,6 @@ const UI_SHOT_OPTIONS: [(&str, &str); 5] = [
     ),
 ];
 
-/// Commands reserved for work that has not started.
 const PLANNED: [&str; 2] = ["fuzz", "corpus"];
 
 fn main() -> ExitCode {

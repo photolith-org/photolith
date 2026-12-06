@@ -1,12 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The view keeps answering while slow work runs.
+//! Concurrency test verifying interactive tile rendering during blocked background I/O.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "the lint guards code that handles input; a test that panics has simply failed"
-)]
+#![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -17,8 +14,7 @@ use photolith_app::{
     App, Change, Command, DocumentId, Environment, FileToken, Files, Setup, SystemClock, Topic,
 };
 
-/// Files whose reading of `slow.png` waits until the test lets it go, so an
-/// open of it is stuck in the middle for as long as the test wants.
+/// Blocks `read("slow.png")` until released by the test.
 struct Held {
     image: Vec<u8>,
     release: Mutex<Receiver<()>>,
@@ -55,7 +51,6 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Waits for a change until `done` holds.
 fn wait_until(changes: &Receiver<Change>, mut done: impl FnMut() -> bool) {
     while !done() {
         changes.recv_timeout(WAIT).unwrap();

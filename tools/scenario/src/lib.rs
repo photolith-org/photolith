@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Headless scenarios: drive the core as another language would, through
-//! the serialized form only. Commands go in as JSON, topics come back as
-//! JSON, and pictures are put together from tiles fetched by handle.
+//! Headless scenario harness driving the core strictly through serialized JSON
+//! commands, topic snapshots, and tile handles.
 
 use std::sync::Arc;
 
@@ -15,15 +14,14 @@ use photolith::{
 use photolith_golden::Picture;
 use serde_json::Value;
 
-/// A core with in-memory services, stepped by the scenario.
+/// Stepped core instance backed by in-memory platform services.
 pub struct Scenario {
     app: App,
     stepper: Stepper,
     files: Arc<MemoryFiles>,
 }
 
-/// What can go wrong driving a scenario. The text says what, for the
-/// failing test.
+/// Error returned when a scenario step fails.
 #[derive(Debug)]
 pub struct Trouble(pub String);
 
@@ -34,7 +32,7 @@ impl Default for Scenario {
 }
 
 impl Scenario {
-    /// A core in English on a machine with 8 GiB of memory, with no files.
+    /// Creates an English scenario with 8 GiB simulated RAM and no files.
     #[must_use]
     pub fn new() -> Self {
         let files = Arc::new(MemoryFiles::default());
@@ -54,16 +52,16 @@ impl Scenario {
         }
     }
 
-    /// Makes `content` openable under `token`.
+    /// Registers `content` under file token `token`.
     pub fn add_file(&self, token: &str, content: Vec<u8>) {
         self.files.insert(token, content);
     }
 
-    /// Sends a command written as JSON.
+    /// Parses and sends a JSON-encoded command.
     ///
     /// # Errors
     ///
-    /// When the text is not a command or the core refuses it.
+    /// Returns [`Trouble`] if JSON parsing fails or the core refuses the command.
     pub fn send(&self, json: &str) -> Result<Ticket, Trouble> {
         let command: Command =
             serde_json::from_str(json).map_err(|error| Trouble(format!("{json}: {error}")))?;
@@ -72,26 +70,26 @@ impl Scenario {
             .map_err(|refused| Trouble(format!("{json}: {refused:?}")))
     }
 
-    /// Runs the core until it has nothing left to do.
+    /// Advances the core stepper until no pending work remains.
     pub fn settle(&mut self) {
         while self.stepper.step() == Step::Worked {}
     }
 
-    /// A topic's snapshot as JSON.
+    /// Returns a topic's current snapshot as JSON.
     ///
     /// # Errors
     ///
-    /// When the snapshot cannot be written as JSON.
+    /// Returns [`Trouble`] if serialization fails.
     pub fn topic(&self, topic: Topic) -> Result<Value, Trouble> {
         let snapshot = self.app.board().snapshot(topic);
         serde_json::to_value(snapshot).map_err(|error| Trouble(error.to_string()))
     }
 
-    /// The active document, read from the documents topic.
+    /// Returns the active document ID from the `Documents` topic.
     ///
     /// # Errors
     ///
-    /// When no document is active.
+    /// Returns [`Trouble`] if no document is active or topic serialization fails.
     pub fn active(&self) -> Result<DocumentId, Trouble> {
         let topic = self.topic(Topic::Documents)?;
         let active = topic["state"]["state"]["active"].as_u64();
@@ -100,16 +98,13 @@ impl Scenario {
             .ok_or_else(|| Trouble(format!("no active document in {topic}")))
     }
 
-    /// The view of `document` as a presenter would draw it on a viewport of
-    /// `width` by `height` once its tiles are made: the surround, then the
-    /// current tiles, which cover the base beneath them. Everything goes
-    /// through JSON and tile handles.
+    /// Composites `document`'s completed frame into a `width` by `height`
+    /// [`Picture`] via JSON frame data and tile handles.
     ///
     /// # Errors
     ///
-    /// When there is no frame, a tile's pixels are gone, or the frame still
-    /// waits for tiles: stretching what stands in for them is left out
-    /// here.
+    /// Returns [`Trouble`] if no frame exists, the frame is incomplete or has
+    /// stale stand-ins, or a tile handle is missing.
     pub fn picture(
         &self,
         document: DocumentId,
@@ -138,8 +133,6 @@ impl Scenario {
         Ok(picture)
     }
 
-    /// The color around the canvas: the theme's surround, read from the
-    /// appearance topic.
     fn surround(&self) -> Result<[u8; 4], Trouble> {
         let topic = self.topic(Topic::Appearance)?;
         let tokens = topic["state"]["state"]["tokens"].clone();
@@ -153,12 +146,12 @@ impl Scenario {
     }
 }
 
-/// A PNG of `width` by `height` pixels for scenarios: an RGBA ramp with a
-/// one-pixel frame and a hole that fades to transparent in the middle.
+/// Encodes a synthetic `width` by `height` RGBA test PNG (gradient, 1px red border,
+/// and central alpha vignette).
 ///
 /// # Errors
 ///
-/// When the encoder fails.
+/// Returns [`Trouble`] if PNG encoding fails.
 pub fn test_image(width: u32, height: u32) -> Result<Vec<u8>, Trouble> {
     let byte = |value: u32| u8::try_from(value.min(255)).unwrap_or(u8::MAX);
     let mut pixels = Vec::new();

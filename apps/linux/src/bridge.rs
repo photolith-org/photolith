@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The only code that talks to the core: starts it with the platform's
-//! services, sends commands, and brings its change signals onto the GTK
-//! main loop.
+//! Bridge between the GTK main loop and `photolith::App`.
 
 use std::cell::RefCell;
 use std::mem;
@@ -18,7 +16,6 @@ use photolith::{App, Change, Command, FileToken, KeyPress, Setup, Signal, System
 use crate::services::{self, GioFiles, LogFile, XdgStore};
 use crate::window::Window;
 
-/// The running core and the window that shows it.
 struct Bridge {
     core: App,
     window: RefCell<Option<Rc<Window>>>,
@@ -26,7 +23,7 @@ struct Bridge {
 }
 
 thread_local! {
-    // GTK lives on this thread only; the core's signal finds the bridge here
+    // GTK runs on the main thread; core signals look up the bridge here.
     static BRIDGE: RefCell<Option<Rc<Bridge>>> = const { RefCell::new(None) };
 }
 
@@ -34,7 +31,6 @@ fn current() -> Option<Rc<Bridge>> {
     BRIDGE.with_borrow(Clone::clone)
 }
 
-/// Starts the core. Runs once, before the first window.
 pub(crate) fn start(_: &adw::Application) {
     let clock = Arc::new(SystemClock::new());
     let log = match LogFile::open() {
@@ -45,7 +41,6 @@ pub(crate) fn start(_: &adw::Application) {
                 log::LevelFilter::Info
             };
             if let Err(error) = photolith::log_to(Arc::new(sink), Arc::clone(&clock) as _, level) {
-                // a logger was set already; it gets this line
                 log::warn!("{error}");
             }
             photolith::log_panics();
@@ -77,7 +72,7 @@ pub(crate) fn start(_: &adw::Application) {
     follow_environment();
 }
 
-/// Queues each change and wakes the main loop once per batch.
+/// Coalesces core signals so the GTK main loop wakes once per batch.
 fn signal(changes: Arc<Mutex<Vec<Change>>>) -> Signal {
     let waiting = Arc::new(AtomicBool::new(false));
     let context = glib::MainContext::default();
@@ -96,7 +91,6 @@ fn signal(changes: Arc<Mutex<Vec<Change>>>) -> Signal {
     })
 }
 
-/// Hands the queued changes to the window, on the main loop.
 fn deliver() {
     let Some(bridge) = current() else { return };
     let changes = mem::take(
@@ -111,7 +105,6 @@ fn deliver() {
     }
 }
 
-/// Shows the window, making it on first use.
 pub(crate) fn activate(app: &adw::Application) {
     let Some(bridge) = current() else { return };
     let existing = bridge.window.borrow().clone();
@@ -123,17 +116,14 @@ pub(crate) fn activate(app: &adw::Application) {
     window.present();
 }
 
-/// Stops the core as the app ends.
 pub(crate) fn stop() {
     BRIDGE.set(None);
 }
 
-/// Reads the published state, if the core is running.
 pub(crate) fn read<T>(read: impl FnOnce(&photolith::Board) -> T) -> Option<T> {
     current().map(|bridge| read(bridge.core.board()))
 }
 
-/// Sends input on `document`'s view to the core.
 pub(crate) fn input(document: photolith::DocumentId, events: Vec<photolith::InputEvent>) {
     let Some(bridge) = current() else { return };
     if let Err(refused) = bridge.core.input(document, events) {
@@ -141,7 +131,6 @@ pub(crate) fn input(document: photolith::DocumentId, events: Vec<photolith::Inpu
     }
 }
 
-/// Sends a key press to the core.
 pub(crate) fn key(pressed: KeyPress) {
     let Some(bridge) = current() else { return };
     if let Err(refused) = bridge.core.key(pressed) {
@@ -149,7 +138,6 @@ pub(crate) fn key(pressed: KeyPress) {
     }
 }
 
-/// Sends `command` to the core.
 pub(crate) fn send(command: Command) {
     let Some(bridge) = current() else { return };
     let id = command.id();
@@ -158,22 +146,18 @@ pub(crate) fn send(command: Command) {
     }
 }
 
-/// Opens `file`, however the user chose it.
 pub(crate) fn open(file: &gio::File) {
     send(Command::DocumentOpen {
         file: FileToken(file.uri().to_string()),
     });
 }
 
-/// How many jobs the core has published; until there is one, an open just
-/// asked for has not started.
 #[cfg(feature = "devtools")]
 pub(crate) fn jobs() -> usize {
     current().map_or(0, |bridge| bridge.core.board().jobs().state.jobs.len())
 }
 
-/// Whether the core is idle: no job running, and the document shown, if
-/// any, with every tile of its view made.
+/// True when no job is running and the active document's frame is complete.
 #[cfg(feature = "devtools")]
 pub(crate) fn settled() -> bool {
     let Some(bridge) = current() else {
@@ -189,7 +173,6 @@ pub(crate) fn settled() -> bool {
     idle && drawn
 }
 
-/// Reports the user's settings whenever GTK or libadwaita says one changed.
 fn follow_environment() {
     let report = || {
         send(Command::EnvironmentChange {

@@ -1,28 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The checks behind the commit and push hooks in `.githooks`, the same on
-//! every platform and for everyone who commits or pushes, by hand or through
-//! an agent. Each of those hooks is one line that runs one of these. What may
-//! reach the server's branches is the server's rules to decide.
+//! Git hook checks invoked by `.githooks/{pre-commit,commit-msg,pre-push}`.
 
 use crate::check::{self, Names, Scope};
 use crate::command::{self, Failure, Result};
 use crate::names;
 
-/// The longest subject a commit message may have: under 70 characters, as
-/// `AGENTS.md` asks.
+/// Commit message limits from AGENTS.md.
 const SUBJECT_LIMIT: usize = 69;
-
-/// The one trailer a commit message may carry, as `AGENTS.md` asks.
 const SIGN_OFF: &str = "Signed-off-by";
-
-/// The line below which git drops the rest of a message: what
-/// `git commit --verbose` shows under it.
+/// Git verbose-commit scissors marker.
 const SCISSORS: &str = "# ------------------------ >8 ------------------------";
 
-/// Runs the checks of the hook named first in `args`, with the arguments git
-/// gave that hook.
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let Some((hook, rest)) = args.split_first() else {
         return Err(Failure(
@@ -39,11 +29,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     }
 }
 
-/// Before a commit: the formatting, and the names check on the files as they
-/// are staged.
 fn pre_commit() -> Result<()> {
-    // rustfmt reads the files on disk, so a partly staged file is checked as
-    // it stands
+    // rustfmt reads working-tree files on disk, even for partially staged commits.
     command::run(command::cargo(), &["fmt", "--all", "--check"])?;
     let Some(rules) = names::rules_if_set() else {
         println!("    names: the list is not set here; CI checks it");
@@ -70,8 +57,6 @@ fn pre_commit() -> Result<()> {
     names::report(&places)
 }
 
-/// On the message: a subject under 70 characters with a blank line after it,
-/// no trailer but a sign-off, and the names check.
 fn commit_msg(file: &str) -> Result<()> {
     let written = std::fs::read_to_string(file)
         .map_err(|error| Failure(format!("cannot read the message in {file}: {error}")))?;
@@ -91,8 +76,6 @@ fn commit_msg(file: &str) -> Result<()> {
     }
 }
 
-/// The lines of a message that git keeps: none of its comments, nothing
-/// below the scissors line.
 fn kept(written: &str) -> Vec<&str> {
     written
         .lines()
@@ -101,8 +84,6 @@ fn kept(written: &str) -> Vec<&str> {
         .collect()
 }
 
-/// What in a message's `lines` breaks the commit rules, worded for whoever
-/// wrote it.
 fn message_problems(lines: &[&str]) -> Vec<String> {
     let mut problems = Vec::new();
     let subject = lines.first().copied().unwrap_or_default();
@@ -128,15 +109,14 @@ fn message_problems(lines: &[&str]) -> Vec<String> {
     problems
 }
 
-/// The tokens of the trailers that close a message: its last paragraph,
-/// after the subject's, when every line there reads `Token: value`.
+/// Extracts trailer keys when the final paragraph consists exclusively of `Token: value` lines.
 fn trailers<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     let end = lines
         .iter()
         .rposition(|line| !line.trim().is_empty())
         .map_or(0, |last| last + 1);
     let written = lines.get(..end).unwrap_or_default();
-    // a message of one paragraph is its subject, with no trailers
+    // Single-paragraph messages contain only a subject, no trailer block.
     let Some(blank) = written.iter().rposition(|line| line.trim().is_empty()) else {
         return Vec::new();
     };
@@ -145,7 +125,6 @@ fn trailers<'a>(lines: &[&'a str]) -> Vec<&'a str> {
     tokens.unwrap_or_default()
 }
 
-/// The token of a trailer line, `Token: value`.
 fn token(line: &str) -> Option<&str> {
     let (token, value) = line.split_once(": ")?;
     let shaped = !token.is_empty()
@@ -155,8 +134,6 @@ fn token(line: &str) -> Option<&str> {
     (shaped && !value.trim().is_empty()).then_some(token)
 }
 
-/// Before a push: the fast check, so nothing that fails it leaves this
-/// machine.
 fn pre_push() -> Result<()> {
     let names = if names::rules_if_set().is_some() {
         Names::Checked
@@ -193,7 +170,6 @@ mod tests {
     fn a_trailer_other_than_a_sign_off_is_refused() {
         let message = "Subject\n\nBody.\n\nCo-authored-by: Someone <s@example.org>\n";
         assert_eq!(problems(message).len(), 1, "{:?}", problems(message));
-        // a closing paragraph of prose is no trailer block
         assert!(problems("Subject\n\nBody.\n\nSee the format specification.\n").is_empty());
     }
 

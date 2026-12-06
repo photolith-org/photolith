@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menus of the dock's parts, which also move a panel, a group or a
-//! column without a drag. Each offers a few steps from where the part is
-//! instead of every place it could go, so a menu is as short however many
-//! groups there are.
+//! Context menus for dock columns, panel groups, and resize handles.
 
 use super::{Around, Fold};
 use super::{Resizable, Way};
@@ -14,16 +11,12 @@ use crate::menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode};
 use crate::text::Message;
 use crate::workspace::{Column, ColumnId, DockItem, DockPlace, Edge, Group, Holding};
 
-/// What the menus of one dock are made from.
 pub(super) struct Menus<'a> {
-    /// The columns of panels in screen order, with their groups.
     columns: Vec<(ColumnId, &'a [Group])>,
     around: Around,
     catalog: &'a Catalog,
 }
 
-/// Where a column is: `index` of the `count` columns at `edge`, from the
-/// documents outward.
 #[derive(Clone, Copy)]
 pub(super) struct Spot {
     pub(super) edge: Edge,
@@ -40,8 +33,6 @@ impl Spot {
     }
 }
 
-/// Where a group is: at `index` of the `groups` of `column`, a column of
-/// panels that is at `spot`.
 #[derive(Clone, Copy)]
 pub(super) struct GroupSpot<'a> {
     pub(super) column: ColumnId,
@@ -56,16 +47,13 @@ impl<'a> GroupSpot<'a> {
         self.groups.get(self.index)
     }
 
-    /// The place of its column, when the group has that to itself: moved
-    /// there, it would stay as it is.
+    /// Returns the column's own place when this group is the sole occupant (moving there is a no-op).
     fn alone(self) -> Option<DockPlace> {
         (self.groups.len() == 1).then(|| self.spot.place())
     }
 }
 
 impl<'a> Menus<'a> {
-    /// For a dock whose `columns` are in screen order, with the places
-    /// `around` the documents.
     pub(super) fn new(
         columns: impl Iterator<Item = &'a Column>,
         around: Around,
@@ -84,11 +72,10 @@ impl<'a> Menus<'a> {
         }
     }
 
-    /// The menu of the column `id` at `spot`.
     pub(super) fn column(&self, id: ColumnId, spot: Spot) -> Vec<Vec<MenuNode>> {
         let item = DockItem::Column { column: id };
         let Spot { edge, index, count } = spot;
-        // an index counts the places as they were, the column's own included
+        // Pre-move indices include the column itself, so shifting outward targets `index + 2`.
         let toward = index.checked_sub(1);
         let away = (index + 1 < count).then_some(index + 2);
         let at = |index: Option<usize>| index.map(|index| DockPlace::Column { edge, index });
@@ -101,8 +88,6 @@ impl<'a> Menus<'a> {
         ]
     }
 
-    /// The menu of the panel at `tab` of the group at `at`: for the panel,
-    /// then for its group.
     pub(super) fn panel(&self, at: GroupSpot<'_>, tab: usize) -> Vec<Vec<MenuNode>> {
         let Some((group, panel)) = at
             .group()
@@ -205,7 +190,6 @@ impl<'a> Menus<'a> {
         let item = DockItem::Group { group: group.id };
         let (column, index, count) = (at.column, at.index, at.groups.len());
         let within = |index: Option<usize>| index.map(|index| DockPlace::Group { column, index });
-        // the way the column runs
         let (up, down) = match at.spot.edge {
             Edge::Start | Edge::End => (Message::DockUp {}, Message::DockDown {}),
             Edge::Top | Edge::Bottom => (Message::DockLeft {}, Message::DockRight {}),
@@ -242,8 +226,6 @@ impl<'a> Menus<'a> {
         ]
     }
 
-    /// The moves of `item` to a column against each side of the documents,
-    /// all but to the place it has to itself already, `here`.
     fn beside(&self, item: DockItem, here: Option<DockPlace>) -> Vec<MenuNode> {
         let prefix = match item {
             DockItem::Panel { .. } => "panel",
@@ -264,13 +246,10 @@ impl<'a> Menus<'a> {
         .collect()
     }
 
-    /// The move of `item` to `to`, unavailable without a place to go.
     fn step(&self, id: &str, name: &Message, item: DockItem, to: Option<DockPlace>) -> MenuNode {
         self.node(id, name, to.map(|to| Command::DockMove { item, to }))
     }
 
-    /// The menu of a handle that resizes `part`: a step larger and a step
-    /// smaller, by the first and the second of `keys`.
     pub(super) fn resize(&self, part: Resizable, keys: [&str; 2]) -> Vec<Vec<MenuNode>> {
         let steps = [
             ("larger", Message::DockLarger {}, Way::Larger),
@@ -320,7 +299,6 @@ impl<'a> Menus<'a> {
     }
 }
 
-/// What stands before and after the one `is` finds.
 fn neighbors<T>(all: impl Iterator<Item = T>, is: impl Fn(&T) -> bool) -> (Option<T>, Option<T>) {
     let mut before = None;
     let mut all = all;
@@ -361,7 +339,6 @@ mod tests {
         }
     }
 
-    /// The items of the menu of `panel`.
     fn panel_items(workspace: &Workspace, panel: Panel) -> Vec<MenuItem> {
         let layout = layout(workspace);
         for column in columns(&layout) {
@@ -379,7 +356,6 @@ mod tests {
         panic!("{panel:?} is not in the dock");
     }
 
-    /// Chooses `id` in the menu of `panel`.
     fn choose(workspace: &mut Workspace, panel: Panel, id: &str) {
         let items = panel_items(workspace, panel);
         let item = items.iter().find(|item| item.id == id).unwrap();
@@ -389,7 +365,6 @@ mod tests {
         workspace.place(item, to).unwrap();
     }
 
-    /// The panels of each group, in screen order.
     fn groups(workspace: &Workspace) -> Vec<Vec<Panel>> {
         columns(&layout(workspace))
             .into_iter()
@@ -402,8 +377,6 @@ mod tests {
             .collect()
     }
 
-    /// The dock as it starts, then with columns along every edge, one
-    /// holding a single panel.
     fn arrangements() -> [Workspace; 2] {
         let mut spread = Workspace::default();
         for (panel, edge) in [
@@ -444,7 +417,6 @@ mod tests {
         }
     }
 
-    /// Each column's edge and groups, without ids, which a move renews.
     fn shape(workspace: &Workspace) -> Vec<(Edge, Vec<Vec<Panel>>)> {
         let mut shape = Vec::new();
         for edge in [Edge::Start, Edge::End, Edge::Top, Edge::Bottom] {

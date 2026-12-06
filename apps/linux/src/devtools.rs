@@ -1,15 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Development tools, never in a release build. `--screenshot <out.png>
-//! [--open <file>] [--size WxH] [--arrange <steps>]` shows the window,
-//! rearranges it by the comma-separated steps named in [`step`] (or opens
-//! the preferences, step `preferences`, sets one, step `set:<key>=<value>`,
-//! or turns the window right to left, step `right-to-left`), waits until it
-//! has painted what
-//! the core published, writes it to a PNG and quits. The PNG has the
-//! display's own pixels, so its size follows the display's scale.
-//! `--measure-pan <image> <other image>` measures frames: see [`measure`].
+//! Development-only CLI modes, excluded from release builds.
+//!
+//! - `--screenshot <out.png> [--open <file>] [--size WxH] [--arrange <steps>]`
+//!   (`STEPS` or `set:<key>=<value>`)
+//! - `--measure-pan <image> <other>` (see [`measure`])
 
 #![allow(
     clippy::print_stdout,
@@ -33,15 +29,11 @@ use photolith::{
 use crate::bridge;
 use crate::canvas::{device, narrow, rect};
 
-/// How long a screenshot run may wait for the window to settle.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// How often it looks.
 const LOOK: Duration = Duration::from_millis(50);
-/// How long it must stay settled first, so that libadwaita's animations,
-/// such as a toast sliding in, have ended. Chosen, with room to spare.
+/// Quiet time so libadwaita transitions (e.g. toasts) finish before capture. Chosen, with room to spare.
 const QUIET: Duration = Duration::from_secs(1);
 
-/// What a screenshot run was asked for.
 struct Screenshot {
     out: PathBuf,
     open: Option<PathBuf>,
@@ -50,11 +42,6 @@ struct Screenshot {
 }
 
 impl Screenshot {
-    /// The screenshot asked for on the command line, if any.
-    ///
-    /// # Errors
-    ///
-    /// When the options are malformed.
     fn from_args(args: &[String]) -> Result<Option<Self>, String> {
         let mut out = None;
         let mut open = None;
@@ -98,9 +85,8 @@ impl Screenshot {
         }
     }
 
-    /// Runs `app` until the screenshot is written.
     fn run(self, app: &adw::Application) -> glib::ExitCode {
-        // a separate instance, so a running Photolith is left alone
+        // Separate instance so a running Photolith is untouched.
         app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
         let failed = Rc::new(Cell::new(false));
         let outcome = Rc::clone(&failed);
@@ -125,8 +111,7 @@ impl Screenshot {
     }
 }
 
-/// Does what `args` ask for; `None` when that is a normal run, as one
-/// with files to open and no option is.
+/// Returns `None` when `args` has no `--` flags (normal app launch).
 pub(crate) fn run(app: &adw::Application, args: &[String]) -> Option<glib::ExitCode> {
     if !args.iter().any(|arg| arg.starts_with("--")) {
         return None;
@@ -145,14 +130,11 @@ pub(crate) fn run(app: &adw::Application, args: &[String]) -> Option<glib::ExitC
     }
 }
 
-/// Says what is wrong with the options, on the terminal: the log is not
-/// there yet.
 fn refuse(problem: &str) -> glib::ExitCode {
     eprintln!("error: {problem}");
     glib::ExitCode::FAILURE
 }
 
-/// The steps `--arrange` takes.
 const STEPS: [&str; 12] = [
     "preferences",
     "right-to-left",
@@ -168,8 +150,7 @@ const STEPS: [&str; 12] = [
     "scroll-end",
 ];
 
-/// The preference a step `set:<key>=<value>` sets: `on` and `off` a
-/// switch, digits a number, anything else a choice.
+/// Parses `set:<key>=<value>` (`on`/`off` -> Switch, digits -> Number, else -> Choice).
 fn preference(step: &str) -> Option<Command> {
     let (key, value) = step.strip_prefix("set:")?.split_once('=')?;
     let value = match value {
@@ -186,8 +167,6 @@ fn preference(step: &str) -> Option<Command> {
     })
 }
 
-/// The command for the arrangement step `name` in the window as `board`
-/// has it; `None` when it has nothing to act on.
 fn step(name: &str, board: &photolith::Board) -> Option<Command> {
     if let Some(command) = preference(name) {
         return Some(command);
@@ -281,8 +260,6 @@ fn step(name: &str, board: &photolith::Board) -> Option<Command> {
     Some(command)
 }
 
-/// Looks until the window is up and the core has had nothing left to do
-/// for a while, then takes the picture on the next paint.
 fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
     let started = Instant::now();
     let mut quiet_since = None;
@@ -292,7 +269,7 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
         let Some(window) = app.active_window() else {
             return glib::ControlFlow::Continue;
         };
-        // an open that fails is settled too, with its notice shown
+        // Failed opens also settle once their notice is shown.
         let opened = shot.open.is_none() || bridge::jobs() > 0;
         let settled = window.is_mapped() && opened && bridge::settled();
         if !settled {
@@ -300,8 +277,7 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
         }
         let quiet = settled && quiet_since.get_or_insert_with(Instant::now).elapsed() >= QUIET;
         if quiet && let Some(name) = shot.arrange.get(steps) {
-            // one step each time the window is quiet, so each reads the
-            // window as the steps before it left it
+            // Apply one step per quiet window so each sees the settled state of the last.
             steps += 1;
             quiet_since = None;
             if name == "preferences" {
@@ -309,7 +285,7 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
                     eprintln!("the preferences did not open: {error}");
                 }
             } else if name == "right-to-left" {
-                // as a right-to-left language would, without its locale
+                // Simulate an RTL locale without loading translations.
                 gtk::Widget::set_default_direction(gtk::TextDirection::Rtl);
                 bridge::send(Command::EnvironmentChange {
                     environment: crate::services::environment(),
@@ -352,8 +328,6 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
     });
 }
 
-/// Renders `window` as it is now into a PNG at `out`, in the pixels of the
-/// display it is on.
 fn picture(window: &gtk::Window, out: &PathBuf) -> Result<(), String> {
     let surface = window.surface().ok_or("the window has no surface")?;
     let scale = surface.scale();

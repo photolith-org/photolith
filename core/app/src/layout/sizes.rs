@@ -1,50 +1,42 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The sizes of the dock's parts: what each starts at and can be given, a
-//! size kept to those and to the room there is, a step without a drag, and
-//! how an open column shares its length among its groups. The interface
-//! measures; these say what follows, alike on every platform. Sizes are in
-//! device-independent pixels.
+//! Dock sizing rules, clamping, column space allocation, and tab-strip overflow layout,
+//! in device-independent pixels.
 
 use serde::{Deserialize, Serialize};
 
-/// The sizes one kind of dock part can have.
+/// Allowed size bounds and default for a dock element in device-independent pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizeRange {
-    /// The least it can be given.
+    /// Minimum size.
     pub least: u32,
-    /// Its size until it is given one.
+    /// Default size when unset.
     pub start: u32,
-    /// The most it can be given.
+    /// Maximum size.
     pub most: u32,
 }
 
 impl SizeRange {
-    /// `size` within the range.
     pub(crate) fn clamp(self, size: u32) -> u32 {
         size.clamp(self.least, self.most)
     }
 }
 
-/// The sizes of the dock's parts.
+/// Dock column/group size bounds and keyboard resize increment (in device-independent pixels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DockSizes {
-    /// A panel column's size across: its width, or its height when it lies
-    /// across.
+    /// Cross-axis bounds for a panel column (width when vertical, height when horizontal).
     pub column: SizeRange,
-    /// A group's size along its column.
+    /// Main-axis bounds for a panel group along its column.
     pub group: SizeRange,
-    /// How much one step without a drag changes a size.
+    /// Keyboard/menu resize step increment.
     pub step: u32,
 }
 
-/// The dock's sizes, chosen. A column: room for a group's tabs at the
-/// least, a third of a common screen at the most, and at the start room
-/// for the widest default group's four tabs and its menu button at the
-/// default text size (322 measured in GTK 4.24). A group: its tabs and a
-/// few rows at the least. A step: a visible change, yet fine enough to
-/// choose by.
+/// Chosen. Column: at least a group's tabs, at most a third of a common screen, at
+/// first the widest default group's four tabs and menu button (322, measured in GTK
+/// 4.24). Group: at least its tabs and a few rows. Step: visible, yet fine enough.
 pub(crate) const DOCK: DockSizes = DockSizes {
     column: SizeRange {
         least: 220,
@@ -59,29 +51,28 @@ pub(crate) const DOCK: DockSizes = DockSizes {
     step: 16,
 };
 
-/// A part of the dock the user can resize.
+/// Resizable dock element category.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Resizable {
-    /// An open column, across.
+    /// Open panel column cross-axis size.
     Column,
-    /// A group, along its column.
+    /// Panel group main-axis size.
     Group,
 }
 
-/// Which way a step without a drag goes.
+/// Discrete resize direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Way {
-    /// A step larger.
+    /// Increase by one step.
     Larger,
-    /// A step smaller.
+    /// Decrease by one step.
     Smaller,
 }
 
 impl DockSizes {
-    /// `size` for `part` kept within its range, and to `room`, the most the
-    /// window has for it, while that is not under the least.
+    /// Clamps `size` to `part`'s `[least, min(most, room).max(least)]` range.
     #[must_use]
     pub fn kept(&self, part: Resizable, size: i32, room: i32) -> u32 {
         let range = match part {
@@ -93,8 +84,7 @@ impl DockSizes {
         u32::try_from(kept).unwrap_or_default()
     }
 
-    /// `size` for `part` a step larger or smaller, `way`, kept as
-    /// [`Self::kept`] keeps it.
+    /// Steps `size` by `self.step` in direction `way` and clamps via [`Self::kept`].
     #[must_use]
     pub fn stepped(&self, part: Resizable, size: i32, way: Way, room: i32) -> u32 {
         let by = whole(self.step);
@@ -106,25 +96,23 @@ impl DockSizes {
     }
 }
 
-/// A size the core gives unsigned, in the signed pixels layouts count in.
 fn whole(size: u32) -> i32 {
     i32::try_from(size).unwrap_or(i32::MAX)
 }
 
-/// What one child of an open column asks of its length.
+/// Child size request along a layout axis in device-independent pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Want {
-    /// The least it can do with.
+    /// Minimum usable size.
     pub least: i32,
-    /// Its natural size.
+    /// Natural/preferred size.
     pub natural: i32,
-    /// The size it was given, if any.
+    /// Explicit user-chosen size, if any.
     pub given: Option<i32>,
 }
 
 impl Want {
-    /// The size it takes with room: the one it was given, never under its
-    /// least, or its natural one.
+    /// Effective target size: `given.max(least)` when set, otherwise `natural`.
     #[must_use]
     pub fn wish(self) -> i32 {
         self.given
@@ -132,12 +120,8 @@ impl Want {
     }
 }
 
-/// How an open column `length` long shares it among children wanting
-/// `wants`, from its start: each takes its wish and the one at `filler` the
-/// rest. Short of room, all but the filler give up size in proportion to
-/// what they have above their least; the filler keeps its least. A given
-/// size is a wish, never a minimum, so a short window still fits and the
-/// sizes come back when it grows.
+/// Distributes `length` across column children; `filler` absorbs surplus space, while shortfalls
+/// shrink non-filler children proportionally down to their `least` sizes.
 #[must_use]
 pub fn share_length(wants: &[Want], filler: Option<usize>, length: i32) -> Vec<i32> {
     let mut shares: Vec<i32> = wants.iter().map(|want| want.wish()).collect();
@@ -172,7 +156,7 @@ pub fn share_length(wants: &[Want], filler: Option<usize>, length: i32) -> Vec<i
         shares[index] -= give;
         short -= give;
     }
-    // what rounding left, from the last back
+    // Distribute integer-division remainder from the end.
     for index in (0..wants.len()).rev().filter(|&index| others(index)) {
         if short <= 0 {
             break;
@@ -184,11 +168,8 @@ pub fn share_length(wants: &[Want], filler: Option<usize>, length: i32) -> Vec<i
     shares
 }
 
-/// The least and the natural width of a group's row of tabs, the tab in
-/// front at `front`, beside a drop-down `more` wide that lists the tabs that
-/// leave the row: at least the front tab cut down, and the drop-down when
-/// there are others to list; at best every tab whole. A tab's `least` is the
-/// width it is cut down to before it leaves the row.
+/// Returns `(minimum_width, natural_width)` of a tab strip with overflow button width `more`:
+/// minimum fits the truncated `front` tab (plus `more` if other tabs exist); natural fits all tabs.
 #[must_use]
 pub fn tabs_width(tabs: &[Want], front: usize, more: i32) -> (i32, i32) {
     let front = tabs.get(front).map_or(0, |tab| tab.least);
@@ -198,12 +179,9 @@ pub fn tabs_width(tabs: &[Want], front: usize, more: i32) -> (i32, i32) {
     (least, whole.max(least))
 }
 
-/// How a group's row of tabs shows `room` wide: each tab's width, or none for
-/// one that leaves the row for the drop-down, `more` wide. Every tab stays
-/// while their least widths fit; otherwise the one in front, then the others
-/// in order while they fit beside the drop-down. What is left past the
-/// least widths goes toward the whole ones, in proportion to what each
-/// lacks.
+/// Computes per-tab widths inside `room` (`None` = moved into the overflow menu of width `more`).
+/// Keeps `front` visible first, packs remaining tabs in order, then distributes spare width
+/// proportionally toward each tab's natural width.
 #[must_use]
 pub fn fit_tabs(tabs: &[Want], front: usize, more: i32, room: i32) -> Vec<Option<i32>> {
     let least: i32 = tabs.iter().map(|tab| tab.least).sum();
@@ -218,7 +196,7 @@ pub fn fit_tabs(tabs: &[Want], front: usize, more: i32, room: i32) -> Vec<Option
             let Some(tab) = tabs.get(index) else {
                 continue;
             };
-            // the tab in front stays whatever room is left
+            // Always keep the active tab visible regardless of available width.
             if index != front && used + tab.least > room {
                 break;
             }

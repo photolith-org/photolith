@@ -1,11 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Dragging a part of the dock: what the drag shows under the pointer, and
-//! where the part lands. The interface measures what the pointer is over,
-//! a column or the documents, and asks; the answer is the place to send
-//! with `dock.move` and the mark that shows it, so what is shown is what
-//! happens, alike on every platform.
+//! Dock drag-and-drop hit testing, drop indicators, and drag previews.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,35 +9,31 @@ use super::{ColumnEntry, GroupEntry, Holds, LayoutState};
 use crate::text::Text;
 use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId};
 
-/// How far from a side of the documents a part dropped there lands against
-/// it, as a share of their size that way. Chosen: an easy target that
-/// leaves their middle, where nothing lands, wide.
+/// Share of the documents' size along each side where a dropped column lands. Chosen:
+/// an easy target that leaves their middle, where nothing lands, wide.
 const DOCUMENTS_REACH: f64 = 0.2;
 
-/// How deep the bands reach along a column's long sides, where a part lands
-/// beside it, and at a group's ends, where it lands between groups. Chosen:
-/// an easy target that still leaves the middle of a group for joining it.
+/// Drop band depth in device-independent pixels along column sides and group ends.
+/// Chosen: an easy target that leaves a group's middle for joining it.
 const ZONE: f64 = 16.0;
 
-/// How thick the mark's lines are. Chosen: a little bolder than a 2-pixel
-/// focus ring, so it reads at a glance.
+/// Drop mark thickness in device-independent pixels. Chosen: a little bolder than a
+/// 2-pixel focus ring, so it reads at a glance.
 const LINE: f64 = 3.0;
 
-/// The icon a dragged tools column shows, as it has no panels to show:
-/// the first tool's.
+/// A dragged tools column has no panels to show: the first tool's icon.
 const TOOLS_ICON: &str = "move";
 
-/// A rectangle in device-independent pixels, in the space of whatever the
-/// interface measured it in.
+/// Rectangle in device-independent pixels in the caller's widget coordinate space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
-    /// The left edge.
+    /// Left edge.
     pub x: f64,
-    /// The top edge.
+    /// Top edge.
     pub y: f64,
-    /// The width.
+    /// Width.
     pub width: f64,
-    /// The height.
+    /// Height.
     pub height: f64,
 }
 
@@ -51,7 +43,6 @@ impl Bounds {
             && (self.y..self.y + self.height).contains(&at.y)
     }
 
-    /// Where it starts and ends along `runs`.
     fn span(self, runs: Runs) -> (f64, f64) {
         match runs {
             Runs::Down => (self.y, self.y + self.height),
@@ -60,146 +51,131 @@ impl Bounds {
     }
 }
 
-/// Where the pointer is, in device-independent pixels of what it is over.
+/// Pointer coordinates in device-independent pixels relative to the queried widget.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pointer {
-    /// From the left edge.
+    /// Horizontal offset from left edge.
     pub x: f64,
-    /// From the top edge.
+    /// Vertical offset from top edge.
     pub y: f64,
 }
 
-/// A dock column as the pointer meets it, measured by the interface in the
-/// column's own pixels, its top-left corner at 0, 0.
+/// Measured column geometry in column-local device-independent pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnShape {
-    /// The column.
+    /// Column handle.
     pub column: ColumnId,
-    /// Its width.
+    /// Column width.
     pub width: f64,
-    /// Its height.
+    /// Column height.
     pub height: f64,
-    /// Its groups, from its start; none in the tools' column.
+    /// Panel group bounds in display order (empty for the tool strip).
     pub groups: Vec<GroupShape>,
 }
 
-/// The stage outside the columns, as the pointer meets it there: the
-/// documents and where each column stands, measured by the interface in
-/// one widget's pixels.
+/// Measured stage geometry in stage-local device-independent pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageShape {
-    /// All of the documents: their tabs and the canvas.
+    /// Document tabs and canvas area bounds.
     pub documents: Bounds,
-    /// Where each column of the dock stands.
+    /// Dock column bounds within the stage.
     pub columns: Vec<ColumnBounds>,
 }
 
-/// Where one column stands.
+/// Measured column rectangle within [`StageShape`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnBounds {
-    /// The column.
+    /// Column handle.
     pub column: ColumnId,
-    /// Its whole extent.
+    /// Column bounds.
     pub bounds: Bounds,
 }
 
-/// One group of a measured column.
+/// Measured panel group within [`ColumnShape`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroupShape {
-    /// The group.
+    /// Group handle.
     pub group: GroupId,
-    /// The whole group.
+    /// Whole group bounds.
     pub bounds: Bounds,
-    /// The row of its tabs; none for a folded column's icons.
+    /// Tab strip metrics, or `None` when the column is folded to icons.
     pub tabs: Option<TabRow>,
 }
 
-/// A group's row of tabs.
+/// Measured tab strip and insertion gap x-positions for a panel group.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TabRow {
-    /// The whole row.
+    /// Tab strip rectangle.
     pub bounds: Bounds,
-    /// Where a tab dropped at each index among the group's panels would
-    /// stand across the row: before each tab shown, and after the last.
+    /// Candidate insertion gaps before each visible tab and after the last.
     pub gaps: Vec<TabGap>,
 }
 
-/// One place between tabs.
+/// Insertion gap between panel tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TabGap {
-    /// The index a tab dropped there takes among the group's panels.
+    /// Target tab index in the group's panel list.
     pub index: usize,
-    /// Where across the row it stands.
+    /// Horizontal position in column-local device-independent pixels.
     pub x: f64,
 }
 
-/// Where a dragged part lands, and the mark that shows it.
+/// Resolved drop target and visual indicator geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Landing {
-    /// The place to send with `dock.move`.
+    /// Destination for [`crate::Command::DockMove`].
     pub to: DockPlace,
-    /// What shows it, in the pixels the question was asked in.
+    /// Drop indicator geometry in the queried widget's coordinate space.
     pub mark: Mark,
 }
 
-/// How a landing place shows.
+/// Drop indicator shape.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mark", rename_all = "kebab-case")]
 pub enum Mark {
-    /// A line where the part goes: beside a column or the documents,
-    /// between groups or tabs.
+    /// Insertion bar beside a column/stage or between groups/tabs.
     Line {
-        /// The line.
+        /// Bar rectangle in device-independent pixels.
         bounds: Bounds,
     },
-    /// A ring around the group the part goes into.
+    /// Highlight ring around a target panel group.
     Ring {
-        /// The group.
+        /// Group rectangle in device-independent pixels.
         bounds: Bounds,
-        /// How thick the ring is, inside the group's edge.
+        /// Inner stroke thickness in device-independent pixels.
         width: f64,
     },
 }
 
-/// What a drag shows under the pointer.
+/// Drag-preview badge content.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chip {
-    /// Icons in the project's set: the panels that move.
+    /// Icon names from the project icon set.
     pub icons: Vec<String>,
-    /// The name of what moves.
+    /// Localized label of the dragged item.
     pub name: Text,
 }
 
-/// The way a column runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Runs {
-    /// From top to bottom, at the documents' left or right.
     Down,
-    /// From left to right, above or below the documents.
     Across,
 }
 
-/// Before or after, in screen order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Order {
     Before,
     After,
 }
 
-/// Where a part lands in a column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
-    /// As a column beside it.
     Beside(Order),
-    /// As a group at this index among its groups.
     Between(usize),
-    /// Among the tabs of this group.
     Tabs(usize),
-    /// Into this group, after its tabs.
     Into(usize),
 }
 
-/// A side of the documents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
     Left,
@@ -209,9 +185,7 @@ enum Side {
 }
 
 impl LayoutState {
-    /// What a drag of `item` shows: a panel's icon and name; a group's
-    /// icons and its front panel's name; a column's icons, or the tools',
-    /// and its name. None for an item the dock does not hold.
+    /// Returns drag-preview badge data for `item`, or `None` if not present in this layout.
     #[must_use]
     pub fn chip(&self, item: DockItem) -> Option<Chip> {
         let icons = |groups: &[GroupEntry]| {
@@ -257,13 +231,8 @@ impl LayoutState {
         }
     }
 
-    /// Where `item` lands dropped `at` the pointer over the column `shape`
-    /// measures, in its pixels, and the mark that shows it there. Near a
-    /// long side it goes beside the column; elsewhere only a part that can
-    /// stand among groups, anything but the tools, finds a place: near a
-    /// group's end between groups, on its tabs among them, on its body
-    /// into it. None where nothing lands. `gap` is the space the interface
-    /// leaves between panels, where the line beside a column stands.
+    /// Resolves drop target and mark for `item` hovered at `at` over column `shape` with inter-column
+    /// spacing `gap` (device-independent pixels). Returns `None` if no drop target matches.
     #[must_use]
     pub fn landing_in_column(
         &self,
@@ -330,14 +299,8 @@ impl LayoutState {
         })
     }
 
-    /// Where a part dropped `at` the pointer on the stage outside the
-    /// columns lands: in the documents, as a column against the side of them
-    /// the pointer is nearest, within a share of their size of it; in the
-    /// gap beside a column, beside that column, as its own edge takes it.
-    /// The mark is a line in the middle of the gap where the column will
-    /// stand, the one the column's edge shows, so it stays put as the
-    /// pointer crosses from the gap to the column. None elsewhere. `gap` is
-    /// the space the interface leaves between panels.
+    /// Resolves drop target and mark for a drag hovered over the stage outside dock columns: along
+    /// the edges of `stage.documents` or inside inter-column `gap` gutters (device-independent pixels).
     #[must_use]
     pub fn landing_on_stage(&self, stage: &StageShape, gap: f64, at: Pointer) -> Option<Landing> {
         if let Some(landing) = self.landing_by_documents(stage.documents, gap, at) {
@@ -351,9 +314,6 @@ impl LayoutState {
             .map(|(_, landing)| landing)
     }
 
-    /// Where a part dropped `at` the pointer lands in the gap beside the
-    /// column at `placed`, and how far it is from the column; none when the
-    /// pointer is not in that gap.
     fn landing_in_gap(
         &self,
         placed: &ColumnBounds,
@@ -405,11 +365,6 @@ impl LayoutState {
         Some((distance, Landing { to, mark }))
     }
 
-    /// Where a part dropped `at` the pointer over the documents lands: as a
-    /// column against the side of them the pointer is nearest, within a
-    /// share of their size of it. `documents` is all of them, their tabs
-    /// and the canvas, in the pointer's pixels; the mark stands in
-    /// the middle of the gap outside that side, where the column will.
     fn landing_by_documents(&self, documents: Bounds, gap: f64, at: Pointer) -> Option<Landing> {
         let Bounds {
             x: left,
@@ -417,8 +372,6 @@ impl LayoutState {
             width,
             height,
         } = documents;
-        // the line's start in the gap before the documents' start, or after
-        // their end
         let before = |start: f64| start - gap / 2.0 - LINE / 2.0;
         let after = |end: f64| end + gap / 2.0 - LINE / 2.0;
         let upright = |x| Bounds {
@@ -445,7 +398,6 @@ impl LayoutState {
         })
     }
 
-    /// Every column with the way it runs.
     fn columns(&self) -> impl Iterator<Item = (&ColumnEntry, Runs)> {
         let down = self.left.iter().chain(&self.right).map(|c| (c, Runs::Down));
         let across = self
@@ -471,8 +423,6 @@ impl LayoutState {
         self.groups().find(|group| group.id == id)
     }
 
-    /// Whether `item` is the tools' column, which goes only where a
-    /// column goes.
     fn is_tools(&self, item: DockItem) -> bool {
         let DockItem::Column { column } = item else {
             return false;
@@ -482,10 +432,6 @@ impl LayoutState {
     }
 }
 
-/// Where a part dropped `at` the pointer lands in `shape`, which runs `runs`.
-/// Near a long side it goes beside the column; elsewhere only a part that
-/// can stand among groups (`grouped`) finds a place: near a group's end
-/// between groups, on its head among its tabs, on its body into it.
 fn spot(shape: &ColumnShape, runs: Runs, grouped: bool, at: Pointer) -> Option<Spot> {
     let whole = Bounds {
         x: 0.0,
@@ -500,7 +446,7 @@ fn spot(shape: &ColumnShape, runs: Runs, grouped: bool, at: Pointer) -> Option<S
         Runs::Down => (at.y, at.x, shape.width),
         Runs::Across => (at.x, at.y, shape.height),
     };
-    // a narrow column keeps a middle for its groups
+    // Cap edge bands to 1/4 width so narrow/folded columns keep a center drop zone.
     let band = ZONE.min(thickness / 4.0);
     if across < band {
         return Some(Spot::Beside(Order::Before));
@@ -535,9 +481,6 @@ fn spot(shape: &ColumnShape, runs: Runs, grouped: bool, at: Pointer) -> Option<S
     Some(Spot::Between(shape.groups.len()))
 }
 
-/// Where along a column's run the line stands for a group dropped at
-/// `index`: at the first group's start, at the last one's end, or midway
-/// between two.
 fn boundary(shape: &ColumnShape, runs: Runs, index: usize) -> f64 {
     let span = |at: usize| shape.groups.get(at).map(|group| group.bounds.span(runs));
     let before = index.checked_sub(1).and_then(span);
@@ -549,7 +492,6 @@ fn boundary(shape: &ColumnShape, runs: Runs, index: usize) -> f64 {
     }
 }
 
-/// A line across the column at `at` along its run.
 fn across(shape: &ColumnShape, runs: Runs, at: f64) -> Bounds {
     let start = at - LINE / 2.0;
     match runs {
@@ -568,7 +510,6 @@ fn across(shape: &ColumnShape, runs: Runs, at: f64) -> Bounds {
     }
 }
 
-/// The line beside the column, in the middle of the `gap` there.
 fn beside(shape: &ColumnShape, runs: Runs, gap: f64, order: Order) -> Bounds {
     let thickness = match runs {
         Runs::Down => shape.width,
@@ -595,8 +536,6 @@ fn beside(shape: &ColumnShape, runs: Runs, gap: f64, order: Order) -> Bounds {
     }
 }
 
-/// The side of `documents` the pointer is nearest, while it lies within
-/// [`DOCUMENTS_REACH`] of their size from it.
 fn side(documents: Bounds, at: Pointer) -> Option<Side> {
     if !documents.contains(at) {
         return None;
@@ -635,12 +574,9 @@ mod tests {
         }
     }
 
-    /// The space between panels, as libadwaita's toolbars space their
-    /// controls.
+    /// libadwaita's toolbar spacing.
     const GAP: f64 = 6.0;
 
-    /// A column 300 wide and 600 high: its bar 40 high, then two groups of
-    /// 280, each with a 40-high row of tabs.
     fn down(groups: [GroupId; 2]) -> ColumnShape {
         let group = |group, top: f64| GroupShape {
             group,
@@ -793,7 +729,6 @@ mod tests {
         )
     }
 
-    /// The open column at the documents' right, measured as [`down`].
     fn open_column(layout: &LayoutState) -> ColumnShape {
         let entry = &layout.right[1];
         let Holds::Panels { groups, .. } = &entry.holds else {

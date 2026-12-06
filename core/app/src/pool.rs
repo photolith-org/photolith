@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The workers that do everything slow, away from the actor and the user
-//! interface.
+//! Two-priority worker pool (`Interactive` before `Background`), supporting zero-thread stepping.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -10,38 +9,26 @@ use std::thread::{self, JoinHandle};
 
 use crate::panics::caught;
 
-/// How soon a task is wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Urgency {
-    /// The user is waiting for it: what is on screen, the gesture in
-    /// progress.
     Interactive,
-    /// It can wait for everything interactive: opening, saving, reduced
-    /// copies, thumbnails.
     Background,
 }
 
 type Task = Box<dyn FnOnce() + Send + 'static>;
-
-/// Called with the message of a task's panic.
 type Report = Box<dyn Fn(String) + Send + Sync + 'static>;
 
 #[derive(Default)]
 struct Queues {
     interactive: VecDeque<Task>,
     background: VecDeque<Task>,
-    /// Background tasks running now.
     background_running: usize,
-    /// How many background tasks may run at once. One worker less than the
-    /// pool has, when it has two or more, so that interactive work never
-    /// waits for a long background task to end.
+    /// Leaves at least one worker free for interactive tasks when `threads >= 2`.
     background_limit: usize,
     closed: bool,
 }
 
 impl Queues {
-    /// The most urgent task that may start now, and whether it is
-    /// background work.
     fn next(&mut self) -> Option<(Task, Urgency)> {
         if let Some(task) = self.interactive.pop_front() {
             return Some((task, Urgency::Interactive));
@@ -68,14 +55,11 @@ struct Shared {
 }
 
 impl Shared {
-    /// The queues. A task never runs while they are locked, so a panic
-    /// cannot leave them half changed, and a poisoned lock is still sound.
+    /// Tasks execute outside this lock, so a poisoned mutex still holds intact queues.
     fn queues(&self) -> MutexGuard<'_, Queues> {
         self.queues.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `task`. A panic fails that task alone: it is reported and the
-    /// worker goes on.
     fn run(&self, task: Task) {
         if let Err(panic) = caught(task) {
             (self.report)(panic);
@@ -100,25 +84,20 @@ impl Shared {
             drop(queues);
             self.run(task);
             self.queues().finished(urgency);
-            // A background task may wait for the place this one held.
+            // Wake another worker if a queued background task was throttled by `background_limit`.
             self.wake.notify_one();
         }
     }
 }
 
-/// A fixed set of worker threads with two queues. Interactive tasks are
-/// always taken before background ones.
-///
-/// A pool may have no threads at all, for a host without them: its tasks
-/// then run one at a time when the host calls [`Pool::run_next`].
+/// Priority worker pool (`Interactive` before `Background`); `threads == 0` runs
+/// synchronously via `run_next` for single-threaded hosts and stepped tests.
 pub(crate) struct Pool {
     shared: Arc<Shared>,
     workers: Vec<JoinHandle<()>>,
 }
 
 impl Pool {
-    /// A pool of `threads` workers. `report` is called, on the worker's
-    /// thread, with the message of any panic in a task.
     pub(crate) fn new(threads: usize, report: impl Fn(String) + Send + Sync + 'static) -> Self {
         let queues = Queues {
             background_limit: threads.saturating_sub(1).max(1),
@@ -138,8 +117,6 @@ impl Pool {
         Self { shared, workers }
     }
 
-    /// Queues `task`. It runs on a worker as soon as one is free and nothing
-    /// more urgent waits.
     pub(crate) fn submit(&self, urgency: Urgency, task: impl FnOnce() + Send + 'static) {
         let mut queues = self.shared.queues();
         match urgency {
@@ -150,13 +127,10 @@ impl Pool {
         self.shared.wake.notify_one();
     }
 
-    /// Whether the pool has threads of its own.
     pub(crate) fn has_threads(&self) -> bool {
         !self.workers.is_empty()
     }
 
-    /// Runs the most urgent waiting task on the calling thread. Returns
-    /// whether there was one.
     pub(crate) fn run_next(&self) -> bool {
         let Some((task, urgency)) = self.shared.queues().next() else {
             return false;
@@ -167,14 +141,12 @@ impl Pool {
     }
 }
 
-/// Dropping the pool lets the workers finish what is queued and waits for
-/// them.
 impl Drop for Pool {
     fn drop(&mut self) {
         self.shared.queues().closed = true;
         self.shared.wake.notify_all();
+        // Workers finish queued tasks and cannot panic because every task runs inside `caught`.
         for worker in self.workers.drain(..) {
-            // A worker cannot panic: every task runs inside `caught`.
             let _ = worker.join();
         }
     }
@@ -187,8 +159,6 @@ mod tests {
 
     use super::{Pool, Urgency};
 
-    /// A pool without threads that records what its tasks and its panics
-    /// say.
     fn stepped() -> (Pool, Arc<Mutex<Vec<String>>>) {
         let said = Arc::new(Mutex::new(Vec::new()));
         let reports = Arc::clone(&said);

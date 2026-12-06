@@ -1,26 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Checks in the real window that at 100% each pixel of the display is one
-//! of the image's, unchanged, whatever the display's scale.
+//! Verifies 1:1 device-pixel rendering at 100% zoom across four display scales.
 
 use crate::command::{Failure, Result};
 use crate::{sample, ui_shot, workspace};
 
-/// The display scales checked, in quarters: 1, 1.25, 1.5 and 2.
+/// Display scales in quarter steps: 1, 1.25, 1.5, and 2.
 const SCALES: [u32; 4] = [4, 5, 6, 8];
 
-/// The window's size, in its own measure.
 const WINDOW: &str = "1000x700";
 
-/// The part of the window checked, in its own measure: x, y, width and
-/// height. It is inside the canvas as the panels stand at first, clear of
-/// its rounded corners and scroll bars. Quarters of each are whole, so it
-/// is whole pixels at every scale.
+/// `[x, y, width, height]` inside the initial clear canvas, clear of rounded corners and scrollbars.
+/// Multiples of 4 so every scale in `SCALES` yields integer device coordinates.
 const AREA: [u32; 4] = [88, 168, 480, 440];
 
-/// Takes a screenshot at each scale and checks its pixels. `options` may
-/// name the app to show, as `ui-shot`'s `--app` does.
 pub(crate) fn run(options: &[String]) -> Result<()> {
     let app = match options {
         [] => &[],
@@ -51,7 +45,6 @@ pub(crate) fn run(options: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// [`AREA`] in the display's pixels, at a scale in quarters.
 fn at_scale(quarters: u32) -> [u32; 4] {
     AREA.map(|side| side / 4 * quarters)
 }

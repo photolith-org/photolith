@@ -1,9 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The dock's arrangement in the settings files. Where everything stands is
-//! in one, which an export carries; the sizes the user gave the dock's parts
-//! are in another, which describes this machine.
+//! Workspace arrangement (`workspace.toml`) and dock sizes (`state.toml`) serialization.
 
 use std::collections::HashSet;
 
@@ -13,22 +11,15 @@ use toml::{Table, Value};
 use super::{Column, ColumnId, Edge, Group, Holding, Lanes, Workspace};
 use crate::layout::{self, DOCK, Fold, Panel, SizeRange};
 
-/// The key of the columns in the workspace file.
 const COLUMNS: &str = "columns";
 
-/// The key of the sizes in the state file, and in there the keys of the
-/// columns' sizes across and the groups' along their columns. Ids last only
-/// while the app runs, so each size stands under the first panel of its
-/// part.
+/// Runtime IDs are ephemeral, so persisted sizes are keyed by each column/group's first panel ID.
 const SIZES: &str = "dock";
 const COLUMN_SIZE: &str = "columns";
 const GROUP_SIZE: &str = "groups";
 
-/// The edges, in the order the file lists their columns.
 const EDGES: [Edge; 4] = [Edge::Start, Edge::End, Edge::Top, Edge::Bottom];
 
-/// A column in the file. Those at one edge are listed from the documents
-/// outward.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "holds", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredColumn {
@@ -43,7 +34,6 @@ enum StoredColumn {
     },
 }
 
-/// A group of panels in the file.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredGroup {
@@ -52,14 +42,10 @@ struct StoredGroup {
     collapsed: bool,
 }
 
-/// Fails, saying why, when `table` holds no arrangement the dock can take.
 pub(crate) fn check(table: &Table) -> Result<(), String> {
     read(table).map(drop)
 }
 
-/// The arrangement in `table`, without sizes; the default where it holds
-/// none. Fails, saying why, when the dock cannot take it as it is: with
-/// anything unknown, a panel twice, or not one column of tools.
 pub(crate) fn read(table: &Table) -> Result<Workspace, String> {
     let Some(columns) = table.get(COLUMNS) else {
         return Ok(Workspace::default());
@@ -113,7 +99,6 @@ pub(crate) fn read(table: &Table) -> Result<Workspace, String> {
     Ok(workspace)
 }
 
-/// The group `stored` describes, new in `workspace`.
 fn restored(workspace: &mut Workspace, stored: &StoredGroup) -> Result<Group, String> {
     if !stored.panels.contains(&stored.front) {
         return Err(format!("{:?} in front of a group without it", stored.front));
@@ -125,8 +110,6 @@ fn restored(workspace: &mut Workspace, stored: &StoredGroup) -> Result<Group, St
     Ok(group)
 }
 
-/// Puts where `workspace` has everything in `table`, which holds nothing
-/// for the default. Fails, saying why, when it cannot be written as TOML.
 pub(crate) fn write(workspace: &Workspace, table: &mut Table) -> Result<(), String> {
     let columns = stored(workspace);
     if columns == stored(&Workspace::default()) {
@@ -165,8 +148,6 @@ fn stored(workspace: &Workspace) -> Vec<StoredColumn> {
     columns
 }
 
-/// Gives the parts of `workspace` the sizes `table` holds for them, kept
-/// within the dock's limits. A size that is not a number is left out.
 pub(crate) fn read_sizes(workspace: &mut Workspace, table: &Table) {
     let size = |part: &str, panel: Option<&Panel>, range: SizeRange| {
         let sizes = table.get(SIZES)?.get(part)?;
@@ -188,8 +169,6 @@ pub(crate) fn read_sizes(workspace: &mut Workspace, table: &Table) {
     }
 }
 
-/// Puts the sizes the parts of `workspace` were given in `table`, instead
-/// of those of panels this build knows; any other stays.
 pub(crate) fn write_sizes(workspace: &Workspace, table: &mut Table) {
     let mut columns = Vec::new();
     let mut groups = Vec::new();
@@ -219,7 +198,7 @@ pub(crate) fn write_sizes(workspace: &Workspace, table: &mut Table) {
     }
 }
 
-/// Replaces the sizes of known panels under `part` of `dock` with `sizes`.
+/// Preserves entries for panel IDs unknown to this build.
 fn put(dock: &mut Table, part: &str, sizes: Vec<(Panel, u32)>) {
     let mut kept = match dock.remove(part) {
         Some(Value::Table(kept)) => kept,
@@ -249,8 +228,6 @@ mod tests {
     use crate::settings::{WORKSPACE_FILE, render};
     use crate::workspace::{DockItem, DockPlace, Edge, Holding, Lanes, Workspace};
 
-    /// The tools in two lanes, History in a column of its own at the start,
-    /// the layers group collapsed behind Paths.
     fn rearranged() -> Workspace {
         let mut workspace = Workspace::default();
         workspace.arrange_tools(Lanes::Two);
@@ -364,9 +341,7 @@ panels = ["layers", "channels", "paths"]
         assert!(check(&table(&column(&layers))).is_ok());
     }
 
-    /// An older build leaves a file of a newer version alone, and sets
-    /// aside one of its own version that names something unknown to it. So
-    /// a new panel raises the version; then both numbers change here.
+    /// Adding a panel must raise the `WORKSPACE_FILE` version, or an older build sets the file aside.
     #[test]
     fn a_new_panel_raises_the_version_of_the_file() {
         assert_eq!(

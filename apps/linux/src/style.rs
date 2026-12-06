@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The app's stylesheet: libadwaita's color variables from the published
-//! palette and accent, and the few rules for pieces of our own, which line
-//! up with libadwaita's own sizes. Lines and shadows stay libadwaita's.
+//! Dynamic CSS generation mapping core appearance tokens onto libadwaita
+//! variables and app-specific layout classes.
 
 use std::fmt::Write as _;
 
@@ -15,8 +14,7 @@ use crate::metrics::{
     CARD_RADIUS, CONTROL, CORNER_ICON, FOCUS_RING, GAP, PADDING, SWATCH_RADIUS, TAB_BOX_SPACING,
 };
 
-/// Which libadwaita variables each surface role sets. The surround is
-/// ours alone: [`class::CANVAS`].
+/// Surface token suffix -> libadwaita CSS variables.
 const SURFACES: [(&str, &[&str]); 9] = [
     (
         "window",
@@ -56,8 +54,7 @@ const SURFACES: [(&str, &[&str]); 9] = [
     ),
 ];
 
-/// Which libadwaita variables the accent and each status set: background,
-/// the text on it, standalone text. Errors also mark what destroys.
+/// Accent/status token prefix -> `[background, foreground, text]` libadwaita variables.
 const MODED: [(&str, [&str; 3]); 5] = [
     (
         "accent",
@@ -93,85 +90,44 @@ const MODED: [(&str, [&str; 3]); 5] = [
     ),
 ];
 
-/// Style classes of our own, for the code that builds those pieces.
 pub(crate) mod class {
-    /// A document's canvas: the theme's surround, or without one the view's
-    /// color.
     pub(crate) const CANVAS: &str = "canvas";
-    /// The documents under the chrome: the empty page's surface. Its corners
-    /// round well inside the window's, so none of the image shows along
-    /// the edge of the window's corners, where libadwaita's clip blends
-    /// what lies under the chrome's tint into the edge.
+    /// Clipped well inside window corners so backdrop bleed cannot show at rounded window edges.
     pub(crate) const DOCUMENTS: &str = "documents";
-    /// Over the canvas's clear part, rounding its corners: tints all
-    /// around it in the window's tone, whole or, when the transparency
-    /// tokens are published, their base share of it.
     pub(crate) const SURROUND: &str = "surround";
-    /// The surround under the document tabs, which round its upper
-    /// corners.
     pub(crate) const BELOW_TABS: &str = "below-tabs";
-    /// The bars across the main window, which turn translucent with the
-    /// panels; libadwaita's elsewhere, in dialogs, stay as they are.
+    /// Scopes transparent-bar rules to the main window so dialogs keep native backgrounds.
     pub(crate) const CHROME: &str = "chrome";
-    /// A panel on the window's ground, in libadwaita's sidebar colors, its
-    /// corners the canvas's: the dock's columns and the document tabs. A
-    /// dock column stands apart and takes libadwaita's card for its edge;
-    /// the tabs head the canvas and have none. A panel also keeps what it
-    /// holds to its corners, which the stylesheet cannot ask.
+    /// Rounded-corner clipping requires `Overflow::Hidden` on the widget (not expressible in GTK CSS).
     pub(crate) const PANEL: &str = "panel";
-    /// The document tabs, the head of the canvas's clear part: its upper
-    /// corners round, its tabs inset by the padding all round as a row's
-    /// controls are.
     pub(crate) const DOCUMENT_TABS: &str = "document-tabs";
-    /// A row of controls in a panel, or a strip of its buttons: padded
-    /// as libadwaita's compact bars, so a row of buttons is as high as a
-    /// strip of them is wide.
     pub(crate) const ROW: &str = "control-row";
-    /// The status bar: a control high even when it shows none.
+    /// Reserves one control height even when empty so layout above does not shift.
     pub(crate) const STATUS: &str = "status";
-    /// A column bar's grip: in a square a control's size, so its icon
-    /// stands where a button's would.
     pub(crate) const GRIP: &str = "grip";
-    /// A panel group's tabs: flat toggles, their names in regular weight.
     pub(crate) const TABS: &str = "dock-tabs";
-    /// A color swatch, rounded as libadwaita rounds its own.
     pub(crate) const SWATCH: &str = "swatch";
-    /// A button no larger than what it shows, its icon small: the swatches
-    /// and their corner buttons under the tools.
     pub(crate) const TIGHT: &str = "tight";
-    /// A preference's name over the colors it offers, as far inside its row
-    /// as libadwaita keeps a row's name.
     pub(crate) const COLORS: &str = "colors";
-    /// A color a preference offers: a round button a control's size, its
-    /// edge showing around the color while it is pressed or pointed at.
     pub(crate) const COLOR: &str = "color";
-    /// The color itself, or its icon, round.
     pub(crate) const DISC: &str = "disc";
-    /// The check mark on the chosen color: in the accent, so it reads on
-    /// any color.
     pub(crate) const CHECK: &str = "check";
-    /// A dock column or the documents, where a dragged part can land: the
-    /// mark shows where, so libadwaita's ring around the whole stays off.
+    /// Suppresses GTK's default drop-target outline because `DROP_MARK` draws the indicator.
     pub(crate) const DROP_AREA: &str = "drop-area";
-    /// The mark that shows where a dragged part would land, in the accent.
     pub(crate) const DROP_MARK: &str = "drop-mark";
-    /// A handle that resizes a part of the dock: shows the focus, which
-    /// libadwaita draws on no separator.
+    /// Draws a focus outline on resize handles, which libadwaita omits for separators.
     pub(crate) const HANDLE: &str = "resize-handle";
-    /// Never drawn: hold the ground's, the header's and the panels' colors
-    /// as their `color`, for the backdrop to draw them with transparency
-    /// effects on.
+    /// Hidden probes used by `Backdrop` to read theme-resolved chrome colors.
     pub(crate) const GLASS_GROUND: &str = "glass-ground";
     pub(crate) const GLASS_HEADER: &str = "glass-header";
     pub(crate) const GLASS_PANEL: &str = "glass-panel";
 }
 
-/// Sets the toolkit's mode and the stylesheet the published tokens ask for.
 pub(crate) fn apply(style: &gtk::CssProvider, state: &AppearanceState) {
     let scheme = match state.mode {
         Some(Mode::Dark) => adw::ColorScheme::ForceDark,
         Some(Mode::Light) => adw::ColorScheme::ForceLight,
-        // the system theme follows the desktop
+        // `PreferLight` follows the desktop dark-mode portal rather than forcing light.
         None => adw::ColorScheme::PreferLight,
     };
     adw::StyleManager::default().set_color_scheme(scheme);
@@ -180,14 +136,11 @@ pub(crate) fn apply(style: &gtk::CssProvider, state: &AppearanceState) {
     style.load_from_string(&css);
 }
 
-/// libadwaita's color variables, set from the surface, accent and status
-/// tokens. Dimmed text follows the theme only while the desktop asks for no
-/// more contrast; with more, libadwaita's own share holds.
+/// Maps color tokens to libadwaita variables; respects high-contrast `--dim-opacity`.
 fn stylesheet(tokens: &[TokenEntry]) -> String {
     let mut css = String::from(":root {\n");
     let mut set = |variable: &str, value: TokenValue| {
         if let TokenValue::Color(rgba) = value {
-            // writing to a String cannot fail
             let _ = writeln!(css, "  {variable}: {};", css_color(rgba));
         }
     };
@@ -213,7 +166,6 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
     }
     css.push('}');
     if let Some(dim) = percent(tokens, "surface.dim") {
-        // a share of what is written, which no rgba() needs here
         let _ = write!(
             css,
             "\n@media (prefers-contrast: no-preference) {{ :root {{ --dim-opacity: {dim}%; }} }}"
@@ -222,7 +174,6 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
     css
 }
 
-/// The rules for our own pieces, in libadwaita's colors and sizes.
 fn rules(tokens: &[TokenEntry]) -> String {
     let (gap, pad, ring, radius) = (GAP, PADDING, FOCUS_RING, CARD_RADIUS);
     let (swatch_radius, corner) = (SWATCH_RADIUS, CORNER_ICON);
@@ -246,25 +197,17 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let area = class::DROP_AREA;
     let mark = class::DROP_MARK;
     let handle = class::HANDLE;
-    // the tab row's tabs as far from its ends as from its top and foot:
-    // libadwaita's tab box keeps them further, so it is pulled out by the
-    // difference; as wide as it is pulled at least, so its least width
-    // stays above nothing, which GTK requires
+    // Offset libadwaita's tabbox spacing to match PADDING; `pulled` keeps min-width >= 0.
     let pull = TAB_BOX_SPACING - pad;
     let pulled = 2 * pull;
-    // libadwaita keeps a row's name 12 pixels in, two gaps
+    // Matches libadwaita's 12px horizontal row inset.
     let inset = 2 * gap;
-    // a color inside its button's edge
     let color_size = CONTROL - 2 * pad;
     let around = color_token(tokens, "surface.surround")
         .unwrap_or_else(|| "var(--view-bg-color)".to_owned());
     let (glass_ground, glass_header, glass_panel) =
         (class::GLASS_GROUND, class::GLASS_HEADER, class::GLASS_PANEL);
-    // around the clear part the window's own tone: the ground, which the
-    // options and status bars stand on with no material of their own. With
-    // transparency effects on, the backdrop draws it and the header's and
-    // panels' surfaces, the image blurred through them, so their own
-    // widgets are clear
+    // When transparency is enabled, `Backdrop` paints chrome surfaces so widgets go transparent.
     let (tint, clear) = if percent(tokens, "transparency.base").is_some() {
         (
             "transparent",
@@ -308,13 +251,9 @@ button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding
     )
 }
 
-/// How far the surround's tint spreads from the clear part: past the edge
-/// of any window, so it covers all of the canvas outside that part in one
-/// shape, whose inner corners are the clear part's rounded ones.
+/// Box-shadow spread larger than any window so the surround masks everything outside the clear rect.
 const PAST_ANY_EDGE: i32 = 32_768;
 
-/// How the image shows through the chrome, when the transparency tokens
-/// are published: transparency effects are on.
 pub(crate) fn glass(tokens: &[TokenEntry]) -> Option<Glass> {
     let share = |key| percent(tokens, key).map(|share| f32::from(share) / 100.0);
     Some(Glass {
@@ -323,13 +262,11 @@ pub(crate) fn glass(tokens: &[TokenEntry]) -> Option<Glass> {
     })
 }
 
-/// A color as CSS writes it.
 fn css_color([red, green, blue, alpha]: [u8; 4]) -> String {
     let alpha = f64::from(alpha) / 255.0;
     format!("rgba({red}, {green}, {blue}, {alpha:.3})")
 }
 
-/// A color token as CSS writes it, if published.
 fn color_token(tokens: &[TokenEntry], key: &str) -> Option<String> {
     tokens
         .iter()
@@ -340,7 +277,6 @@ fn color_token(tokens: &[TokenEntry], key: &str) -> Option<String> {
         })
 }
 
-/// A percentage token, if published.
 fn percent(tokens: &[TokenEntry], key: &str) -> Option<u8> {
     tokens
         .iter()
@@ -433,7 +369,6 @@ mod tests {
     #[test]
     fn no_tokens_leave_the_platform_colors_alone() {
         assert_eq!(stylesheet(&[]), ":root {\n}");
-        // our own pieces keep their shapes, in libadwaita's colors
         let css = rules(&[]);
         assert!(css.contains(".control-row"), "{css}");
         assert!(!css.contains("rgba("), "{css}");
@@ -451,13 +386,11 @@ mod tests {
             token("transparency.base", TokenValue::Percent(88)),
             token("transparency.surface", TokenValue::Percent(38)),
         ]);
-        // the ground's tint gone, the header's and the panels' clear
         assert!(glass.contains("px transparent;"), "{glass}");
         assert!(
             glass.contains(".top-bar.raised:backdrop, .panel { background-color: transparent; }"),
             "{glass}"
         );
-        // the colors the backdrop draws them in, from libadwaita
         assert!(
             glass.contains(".glass-panel { color: var(--sidebar-bg-color); }"),
             "{glass}"

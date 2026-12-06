@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The user's preferences, the appearance they choose, and the platform's
-//! settings the app follows.
+//! Preference, appearance, and platform environment handlers.
 
 use super::Application;
 use crate::appearance::Mode;
@@ -49,8 +48,6 @@ impl Application {
         ));
     }
 
-    /// Takes on the user's settings. A change of language says every
-    /// published text again in the new language.
     pub(super) fn environment(&mut self, environment: &Environment) {
         if environment.direction != self.direction {
             self.direction = environment.direction;
@@ -59,7 +56,7 @@ impl Application {
         if environment.dark != self.platform_dark {
             self.platform_dark = environment.dark;
             self.publish_appearance();
-            // the accents offered are in the shades for the mode in use
+            // Accent preview swatches depend on the resolved light/dark mode.
             self.publish_preferences();
         }
         if environment.languages == self.languages {
@@ -91,7 +88,6 @@ impl Application {
         self.publish_tools();
     }
 
-    /// The system's own mode.
     const fn platform(&self) -> Mode {
         if self.platform_dark {
             Mode::Dark

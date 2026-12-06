@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The preferences: one table defines each, and only values that differ
-//! from the default are stored.
+//! Preference schema and sparse TOML storage (only non-default values are written).
 
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
@@ -14,19 +13,18 @@ use crate::topics::{
     ColorEntry, PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesState,
 };
 
-/// A value of a preference, as a command carries it.
+/// Typed preference value carried by [`crate::Command::PreferenceSet`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PreferenceValue {
-    /// A whole number.
+    /// Integer value.
     Number(i64),
-    /// One of a fixed set of words.
+    /// String choice identifier.
     Choice(String),
-    /// On or off.
+    /// Boolean toggle.
     Switch(bool),
 }
 
-/// One value to choose from, with its name for the user.
 pub(crate) struct Choice {
     pub(crate) id: &'static str,
     name: Message,
@@ -38,52 +36,44 @@ impl Choice {
     }
 }
 
-/// What values a preference takes, and its default.
 enum Kind {
-    /// One of `among`.
     Color {
         among: Colors,
         default: &'static str,
     },
-    /// A whole number from `min` to `max`.
-    Number { min: i64, max: i64, default: i64 },
-    /// On or off.
-    Switch { default: bool },
+    Number {
+        min: i64,
+        max: i64,
+        default: i64,
+    },
+    Switch {
+        default: bool,
+    },
 }
 
-/// What explains a preference to the user.
 #[derive(Clone, Copy)]
 enum Explained {
-    /// Its name says it all.
     ByName,
-    /// Its description, shown under its name.
     ByDescription,
 }
 
-/// One preference.
 struct Preference {
-    /// Its key in the file: the area, a dot, then the name in the area.
+    /// Dot-separated `<section>.<name>` key in settings.toml.
     key: &'static str,
     kind: Kind,
     label: Message,
-    /// One short sentence.
     description: Message,
     explained: Explained,
 }
 
-/// A category of preferences, one entry of a preferences window's sidebar.
 struct Category {
     id: &'static str,
     name: Message,
-    /// Its icon in the project's set.
     icon: &'static str,
-    /// Its preferences, in groups of those that belong together.
     groups: &'static [&'static [Preference]],
 }
 
-/// Every preference, where a preferences window shows it. Adding one means
-/// adding its entry in its place; the window and the export are made from
-/// this table.
+/// Single source of truth for preferences UI layout, validation, and settings.toml keys.
 static CATEGORIES: [Category; 2] = [
     Category {
         id: "appearance",
@@ -139,7 +129,6 @@ static CATEGORIES: [Category; 2] = [
     },
 ];
 
-/// Every preference, in the table's order.
 fn every() -> impl Iterator<Item = &'static Preference> {
     CATEGORIES
         .iter()
@@ -148,7 +137,6 @@ fn every() -> impl Iterator<Item = &'static Preference> {
         .flatten()
 }
 
-/// Why a preference could not be set.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     UnknownKey,
@@ -159,7 +147,6 @@ fn find(key: &str) -> Option<&'static Preference> {
     every().find(|preference| preference.key == key)
 }
 
-/// The area and the name of `key`.
 fn split(key: &str) -> (&str, &str) {
     key.split_once('.').unwrap_or(("", key))
 }
@@ -204,8 +191,7 @@ fn to_toml(value: PreferenceValue) -> Value {
     }
 }
 
-/// The user's preferences, together with every key of the file that this
-/// build does not know.
+/// Retains unknown TOML keys from other versions for round-trip preservation.
 #[derive(Debug, Default)]
 pub(crate) struct Preferences {
     table: Table,
@@ -216,13 +202,10 @@ impl Preferences {
         Self { table }
     }
 
-    /// Everything to write back, unknown keys included.
     pub(crate) const fn table(&self) -> &Table {
         &self.table
     }
 
-    /// The value of `key`: the stored one when it is valid, else the
-    /// default. `None` for a key no preference has.
     pub(crate) fn value(&self, key: &str) -> Option<PreferenceValue> {
         let preference = find(key)?;
         let (area, name) = split(key);
@@ -237,9 +220,6 @@ impl Preferences {
         Some(valid.unwrap_or_else(|| preference.default()))
     }
 
-    /// Every preference with its value, by category, in the words of
-    /// `catalog`. The colors offered look as `tokens` have them, accents in
-    /// the shade for the mode in use; `platform` is the system's own mode.
     pub(crate) fn state(
         &self,
         catalog: &Catalog,
@@ -306,17 +286,14 @@ impl Preferences {
         }
     }
 
-    /// The interface theme's id.
     pub(crate) fn theme(&self) -> String {
         self.choice("appearance.theme")
     }
 
-    /// The accent's id.
     pub(crate) fn accent(&self) -> String {
         self.choice("appearance.accent")
     }
 
-    /// Whether the bars and panels over the canvas let it show through.
     pub(crate) fn transparency(&self) -> Transparency {
         match self.value("appearance.transparency") {
             Some(PreferenceValue::Switch(true)) => Transparency::On,
@@ -331,7 +308,6 @@ impl Preferences {
         }
     }
 
-    /// The share of the machine's memory the app may use, in percent.
     pub(crate) fn memory_limit(&self) -> u32 {
         match self.value("memory.limit") {
             Some(PreferenceValue::Number(percent)) => u32::try_from(percent).unwrap_or(0),
@@ -339,7 +315,7 @@ impl Preferences {
         }
     }
 
-    /// Sets `key` to `value`. Returns whether anything changed.
+    /// Returns `Ok(true)` if the effective value changed.
     pub(crate) fn set(&mut self, key: &str, value: PreferenceValue) -> Result<bool, Refusal> {
         let preference = find(key).ok_or(Refusal::UnknownKey)?;
         if !preference.accepts(&value) {

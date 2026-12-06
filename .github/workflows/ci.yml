@@ -16,9 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The check runs in an image built from tools/ci/Containerfile. The image is
-  # tagged with a hash of its inputs and built only when no image with that
-  # tag exists yet, so an unchanged definition is never rebuilt.
+  # Content-addressed CI image built from tools/ci/Containerfile only when inputs change.
   image:
     name: CI image
     runs-on: ubuntu-24.04
@@ -62,8 +60,7 @@ jobs:
       run:
         shell: bash
     env:
-      # A pull request from a fork cannot read the secret that holds the list
-      # of banned names, so the names step is left to the run after merging.
+      # Fork PRs lack access to the banned-terms secret; skip names check until merge.
       FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,10 +78,9 @@ jobs:
           echo "::notice title=Banned-names check::skipped; runs on merge"
           cargo xtask check --without-names
 
-  # Shows the app in a window, without a display, and checks its pixels. The
-  # runner has Podman but not the app's libraries, so the app is built in the
-  # CI image. The image it is shown in is built here and never published. A
-  # job of its own, as that needs packages from Fedora's servers each time.
+  # Headless pixel check: the app is built in the CI image and shown in the
+  # screenshot container, built here and never published. A job of its own, as
+  # that container needs packages from Fedora's servers each time.
   window:
     name: Window
     needs: image
@@ -98,19 +94,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # the whole checkout goes into the container that builds the app
+          # Checkout is bind-mounted into the build container; keep tokens out of .git/config.
           persist-credentials: false
       - name: Get the CI image
         env:
           ACTOR: ${{ github.actor }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # signed out again before anything from the repository runs
+        # Log out before running any repo code.
         run: |
           echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
           docker pull --quiet "$IMAGE"
           docker logout ghcr.io
       - name: Build the app
-        # the folder is made first, or it and target would be root's
+        # made first, or it and target would be root's
         run: |
           mkdir -p target/window
           docker run --rm --volume "$PWD:/work" --workdir /work "$IMAGE" \

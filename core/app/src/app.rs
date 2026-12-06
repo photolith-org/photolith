@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Starting the core and talking to it.
+//! Core lifecycle and entry points ([`App`], [`Setup`], [`Stepper`]).
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -17,31 +17,29 @@ use crate::input::{InputEvent, KeyPress};
 use crate::pool::Pool;
 use crate::services::{Clock, Files, Store};
 
-/// How many commands may wait for the core before more are refused. Chosen
-/// to absorb a burst of input events; nothing depends on the exact value.
+/// Queued external inputs before more are refused. Chosen to absorb input bursts;
+/// nothing depends on the exact value.
 const CAPACITY: usize = 256;
 
-/// What the core needs from its host to start.
+/// Host services and startup parameters required to initialize [`App`].
 pub struct Setup {
-    /// Access to the files the user chooses.
+    /// User document file access.
     pub files: Arc<dyn Files>,
-    /// The app's own files: preferences, state.
+    /// Application config/state/cache storage.
     pub store: Arc<dyn Store>,
-    /// A monotonic clock.
+    /// Monotonic clock.
     pub clock: Arc<dyn Clock>,
-    /// The machine's memory in bytes; the `memory.limit` preference takes
-    /// its share of this.
+    /// Total system RAM in bytes, scaled by `memory.limit`.
     pub memory: u64,
-    /// The user's settings at start; `environment.change` reports later
-    /// changes.
+    /// Initial platform environment; updates arrive via [`Command::EnvironmentChange`].
     pub environment: Environment,
-    /// Where the log is written, to tell the user after a failure.
+    /// Log file path shown to the user on defect notices.
     pub log: String,
-    /// Told of every change to the published state.
+    /// Notification callback invoked on published state changes.
     pub signal: Signal,
 }
 
-/// The running core. Dropping it stops the core.
+/// Running core handle; dropping stops the actor and joins its thread.
 pub struct App {
     mailbox: Mailbox<Input>,
     tickets: AtomicU64,
@@ -49,14 +47,13 @@ pub struct App {
     actor: Option<JoinHandle<()>>,
 }
 
-/// Runs a core that has no threads of its own, a slice at a time.
+/// Cooperative driver for a single-threaded [`App::stepped`] instance.
 pub struct Stepper {
     actor: Actor<Application>,
 }
 
 impl Stepper {
-    /// Handles every command that is waiting and runs one piece of slow
-    /// work. Never blocks.
+    /// Processes all pending inputs and, if idle, runs one worker task without blocking.
     pub fn step(&mut self) -> Step {
         self.actor.step()
     }
@@ -87,9 +84,7 @@ fn build(setup: Setup, threads: usize) -> (App, Actor<Application>) {
 }
 
 impl App {
-    /// Starts the core on threads of its own: one for the actor and one
-    /// fewer than the processor has for the workers, but at least two, so
-    /// that one worker is always free for interactive work.
+    /// Starts the core with an actor thread and a worker pool (`max(cores - 1, 2)` threads).
     #[must_use]
     pub fn start(setup: Setup) -> Self {
         let cores = thread::available_parallelism().map_or(2, NonZeroUsize::get);
@@ -98,47 +93,43 @@ impl App {
         app
     }
 
-    /// A core that runs only when its [`Stepper`] is stepped, for a host
-    /// without threads and for tests that must be repeatable.
+    /// Creates a threadless core driven deterministically via [`Stepper`].
     #[must_use]
     pub fn stepped(setup: Setup) -> (Self, Stepper) {
         let (app, actor) = build(setup, 0);
         (app, Stepper { actor })
     }
 
-    /// Hands `command` to the core. Never blocks. If the core turns it
-    /// down, the rejection appears on the board under the returned ticket.
+    /// Enqueues `command` without blocking. Rejections publish on the rejections topic by ticket.
     ///
     /// # Errors
     ///
-    /// Refused when the core is behind by many commands or has stopped.
+    /// Returns [`Refused::Full`] if the mailbox is saturated, or [`Refused::Stopped`] after shutdown.
     pub fn send(&self, command: Command) -> Result<Ticket, Refused> {
         let ticket = Ticket(self.tickets.fetch_add(1, Ordering::Relaxed));
         self.mailbox.offer(Input::Command { ticket, command })?;
         Ok(ticket)
     }
 
-    /// Hands raw input on `document`'s view to the core, which decides what
-    /// it means. Never blocks.
+    /// Enqueues raw viewport input events for `document` without blocking.
     ///
     /// # Errors
     ///
-    /// Refused when the core is behind by many inputs or has stopped.
+    /// Returns [`Refused::Full`] if the mailbox is saturated, or [`Refused::Stopped`] after shutdown.
     pub fn input(&self, document: DocumentId, events: Vec<InputEvent>) -> Result<(), Refused> {
         self.mailbox.offer(Input::View { document, events })
     }
 
-    /// Hands a key press to the core, which decides what it means. Not for
-    /// keys typed into a text field, a menu or a dialog. Never blocks.
+    /// Enqueues a non-widget key press without blocking.
     ///
     /// # Errors
     ///
-    /// Refused when the core is behind by many inputs or has stopped.
+    /// Returns [`Refused::Full`] if the mailbox is saturated, or [`Refused::Stopped`] after shutdown.
     pub fn key(&self, pressed: KeyPress) -> Result<(), Refused> {
         self.mailbox.offer(Input::Key(pressed))
     }
 
-    /// The published state.
+    /// Shared read-only view of all published state topics and frames.
     #[must_use]
     pub fn board(&self) -> &Board {
         &self.board
@@ -149,7 +140,7 @@ impl Drop for App {
     fn drop(&mut self) {
         self.mailbox.deliver(Input::Stop);
         if let Some(actor) = self.actor.take() {
-            // The actor catches its own panics, so it ends normally.
+            // the actor catches its own panics, so it ends normally
             let _ = actor.join();
         }
     }

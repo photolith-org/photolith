@@ -1,32 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A picture whose every pixel says where in it it is, and the check that
-//! part of a screenshot shows such a picture pixel for pixel. The check
-//! needs no knowledge of how the window is laid out or what it shows of
-//! the picture.
+//! Coordinate-encoded test pattern and exact 1:1 pixel verification.
 
 use std::error::Error;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-/// The pixel at `x`, `y`, both under 4096: the low eight bits of each in
-/// red and green, the high four of both in blue. The low bits are in
-/// reverse, so neighbors are far apart: in plain order a mix of two would
-/// be the value of one of them, and a blurred picture would pass.
+/// Encodes 12-bit `(x, y)` coordinates (< 4096) in RGB: bit-reversed low bytes
+/// in R/G (maximizing neighbor distance so any resampling/blur fails) and high nibbles in B.
 pub(crate) fn pixel(x: u32, y: u32, _width: u32, _height: u32) -> [u8; 3] {
     let ([x, across, ..], [y, down, ..]) = (x.to_le_bytes(), y.to_le_bytes());
     [x.reverse_bits(), y.reverse_bits(), across << 4 | down]
 }
 
-/// Where the pixel with this color is.
 fn place([red, green, blue]: [u8; 3]) -> [u32; 2] {
     [(red, blue >> 4), (green, blue & 15)]
         .map(|(low, high)| u32::from_le_bytes([low.reverse_bits(), high, 0, 0]))
 }
 
-/// Part of a picture, in its pixels.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Area {
     pub(crate) x: u32,
@@ -35,20 +28,13 @@ pub(crate) struct Area {
     pub(crate) height: u32,
 }
 
-/// A picture read from a file.
 pub(crate) struct Picture {
     width: u32,
     height: u32,
-    /// Row by row from the top.
     pixels: Vec<[u8; 3]>,
 }
 
 impl Picture {
-    /// Reads the PNG at `path`, its alpha left out.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot be read, or is not in color with eight bits a channel.
     pub(crate) fn read(path: &Path) -> Result<Self, Box<dyn Error>> {
         let mut reader = png::Decoder::new(BufReader::new(File::open(path)?)).read_info()?;
         let size = reader.output_buffer_size().ok_or("it is too large")?;
@@ -76,12 +62,7 @@ impl Picture {
     }
 }
 
-/// Checks that `area` of `picture` shows [`pixel`]s one for one, and gives
-/// the place of its first.
-///
-/// # Errors
-///
-/// Says how many pixels are wrong, and which is the first.
+/// Verifies `area` matches contiguous `pixel` coordinates starting from its top-left pixel.
 pub(crate) fn check(picture: &Picture, area: Area) -> Result<[u32; 2], String> {
     let Area {
         x,
@@ -130,11 +111,8 @@ mod tests {
         height: 270,
     };
 
-    /// What a view shows at each of its pixels.
     type Shown = fn(u32, u32) -> [u8; 3];
 
-    /// What a view of 400 by 300 shows when each of its pixels is what
-    /// `shown` gives for it.
     fn view(shown: impl Fn(u32, u32) -> [u8; 3]) -> Picture {
         let shown = &shown;
         Picture {
@@ -146,8 +124,7 @@ mod tests {
         }
     }
 
-    /// The picture's pixel where the view stands over it, across a change
-    /// in the high bits of both coordinates.
+    /// Offset straddles 256-pixel boundaries on both axes to exercise high-nibble encoding.
     fn source(x: u32, y: u32) -> [u8; 3] {
         pixel(1900 + x, 1100 + y, 0, 0)
     }
@@ -170,7 +147,6 @@ mod tests {
     #[test]
     fn a_view_of_the_picture_itself_passes() {
         assert_eq!(check(&view(source), AREA), Ok([1910, 1120]));
-        // what is around the area does not matter
         let framed = view(|x, y| match (x, y) {
             (10..310, 20..290) => source(x, y),
             _ => [0; 3],
@@ -190,7 +166,6 @@ mod tests {
             assert!(problem.starts_with("1 of 81000 pixels"), "{problem}");
             assert!(problem.contains(&format!("at {x}, {y}:")), "{problem}");
         }
-        // the first pixel says where all the others should be from
         let spoiled = view(|x, y| {
             if (x, y) == (10, 20) {
                 [1; 3]
@@ -203,7 +178,6 @@ mod tests {
 
     #[test]
     fn a_blurred_stretched_or_torn_view_fails() {
-        // between two pixels, even a little, either way
         for share in [1, 10, 50, 90] {
             let across = view(|x, y| mix(source(x, y), source(x + 1, y), share));
             assert!(check(&across, AREA).is_err(), "{share}% across");

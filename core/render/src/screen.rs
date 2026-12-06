@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Making one screen tile: the composite resampled to device pixels, laid
-//! over the transparency checkerboard, in the format a presenter draws.
+//! Screen tile rendering: resampling from the compositor and compositing over the transparency
+//! checkerboard into display RGBA.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -14,37 +14,31 @@ use crate::composite::Compositor;
 use crate::mip::{Mip, level_size};
 use crate::view::{ScreenGrid, ScreenTileCoord, Zoomed};
 
-/// The pattern shown where the document is transparent.
+/// Transparency checkerboard parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Checker {
-    /// The color of the square at the canvas's top-left corner, as red,
-    /// green and blue encoded for the display.
+    /// Light square sRGB color (at the canvas top-left).
     pub light: [u8; 3],
-    /// The color of the squares next to it.
+    /// Dark square sRGB color.
     pub dark: [u8; 3],
-    /// The edge of a square in device pixels.
+    /// Square edge length in device pixels.
     pub square: NonZeroU32,
 }
 
-/// The pixels of one screen tile: row by row from the top, four bytes per
-/// pixel in the order red, green, blue, alpha, premultiplied by alpha and
-/// encoded for the display. Shared, never copied, on the way to the screen.
+/// Display-ready screen tile in row-major premultiplied RGBA8.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenTile {
-    /// The number of pixel columns.
+    /// Width in device pixels.
     pub width: u32,
-    /// The number of pixel rows.
+    /// Height in device pixels.
     pub height: u32,
-    /// `width * height * 4` bytes.
+    /// `width * height * 4` bytes, shared via `Arc` across frames.
     pub pixels: Arc<[u8]>,
 }
 
-/// Bytes per pixel of a screen tile.
 const SCREEN_BYTES: usize = 4;
 
-/// For one device pixel along one axis: the two source pixels it lies
-/// between, counted from the start of the source region, and how far it is
-/// from the first toward the second.
+/// 1D bilinear tap relative to the fetched source region.
 #[derive(Clone, Copy)]
 struct Tap {
     near: usize,
@@ -52,24 +46,18 @@ struct Tap {
     toward_far: f32,
 }
 
-/// The source pixels one axis of a tile needs.
 struct Axis {
-    /// The first source pixel, in level coordinates.
     first: i32,
-    /// The source pixel past the last.
     past: i32,
     taps: Vec<Tap>,
 }
 
 impl Axis {
-    /// The taps for the device pixels `start..start + count` of a grid in
-    /// which one source pixel is `scale` device pixels long and the source
-    /// is `length` pixels long. Positions past either end of the source use
-    /// the pixel at that end.
+    /// Builds resampling taps along one axis; out-of-bounds positions clamp to edge pixels.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "positions are clamped to the source before they are converted"
+        reason = "positions are clamped to [0, length - 1] before casting"
     )]
     fn new(start: i32, count: u32, scale: f64, length: u32) -> Self {
         let last = f64::from(length - 1);
@@ -78,8 +66,7 @@ impl Axis {
             .map(|offset| {
                 let center = (f64::from(start) + f64::from(offset) + 0.5) / scale;
                 if exact {
-                    // At full size and above each device pixel shows the one
-                    // source pixel its center falls in, unfiltered.
+                    // Nearest-neighbor at >= 100% zoom to keep pixel edges sharp.
                     let nearest = center.floor().clamp(0.0, last);
                     (nearest, nearest, 0.0)
                 } else {
@@ -112,20 +99,15 @@ impl Axis {
     }
 }
 
-/// What every pixel of one tile shares.
 struct Layout {
     columns: Axis,
     rows: Axis,
-    /// Whether each device pixel shows exactly one source pixel.
     exact: bool,
-    /// The tile's top-left device pixel in its grid.
     corner: Point<Zoomed>,
     checker: Checker,
 }
 
 impl Layout {
-    /// For each column of the tile, whether it lies in an odd square of the
-    /// checkerboard counted from the left.
     fn odd_columns(&self) -> Vec<bool> {
         let square = self.checker.square.get();
         let first = self.corner.x.cast_unsigned();
@@ -147,10 +129,10 @@ impl Layout {
     }
 }
 
-/// A pixel with straight alpha laid over an opaque backdrop.
+/// Straight-alpha pixel composited over an opaque RGB backdrop.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "a mix of two bytes with weights that sum to 255, divided by 255, is a byte"
+    reason = "weighted sum of two u8 values divided by 255 fits in u8"
 )]
 fn over(pixel: [u8; 4], backdrop: [u8; 3]) -> [u8; 4] {
     let alpha = u32::from(pixel[3]);
@@ -165,13 +147,11 @@ fn over(pixel: [u8; 4], backdrop: [u8; 3]) -> [u8; 4] {
     ]
 }
 
-/// Four pixels with straight alpha, mixed by `weights`, laid over an opaque
-/// backdrop. The colors are weighted by their alpha, so that a transparent
-/// pixel lends no color to the mix.
+/// Alpha-weighted bilinear mix of four straight-alpha pixels over an opaque RGB backdrop.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the value is a weighted mean of bytes plus one half, between 0 and 256"
+    reason = "weighted mean of u8 values plus 0.5 stays within [0, 256)"
 )]
 fn mixed_over(pixels: [[u8; 4]; 4], weights: [f32; 4], backdrop: [u8; 3]) -> [u8; 4] {
     let mut color = [0.0_f32; 3];
@@ -193,8 +173,6 @@ fn mixed_over(pixels: [[u8; 4]; 4], weights: [f32; 4], backdrop: [u8; 3]) -> [u8
     ]
 }
 
-/// Fills `out`, the pixels of the tile, from `source`. `straight` reads one
-/// source pixel as red, green, blue and straight alpha.
 fn fill(
     layout: &Layout,
     source: &PixelBuffer<Mip>,
@@ -243,17 +221,14 @@ fn fill(
     }
 }
 
-/// Makes the screen tile at `coord` of `grid` from what `compositor` shows.
+/// Renders the opaque RGBA8 screen tile at `coord` in `grid`.
 ///
-/// From 100% up, each device pixel shows one document pixel unfiltered.
-/// Below 100% the tile is filtered from the reduced copy just larger than
-/// the tile needs. Where the document is transparent the checkerboard shows
-/// through; a finished tile is opaque.
+/// Uses nearest-neighbor at >= 100% zoom and bilinear filtering from the smallest mip level above
+/// target resolution below 100%, composited over `checker`.
 ///
 /// # Errors
 ///
-/// Fails with [`RenderError::OutsideGrid`] when the grid has no tile at
-/// `coord`, and when the compositor fails.
+/// Returns [`RenderError::OutsideGrid`] if `coord` is outside `grid`, or propagates compositor errors.
 pub fn produce(
     compositor: &dyn Compositor,
     grid: &ScreenGrid,
@@ -265,8 +240,7 @@ pub fn produce(
         return Err(RenderError::OutsideGrid);
     }
 
-    // The most reduced copy that is still at least as large as the screen
-    // needs: one of its pixels covers between one and two device pixels.
+    // Pick the highest mip level whose scale stays <= 1.0 (1..2 source pixels per device pixel).
     let zoom = grid.zoom().factor();
     let mut level = 0;
     let mut scale = zoom;
@@ -345,8 +319,6 @@ mod tests {
         produce(image, &grid, ScreenTileCoord { x, y }, checker(square)).unwrap()
     }
 
-    /// The first tile of a gray image at `zoom`, as one gray value per
-    /// pixel, after checking that every pixel is gray and opaque.
     fn shades(
         format: PixelFormat,
         width: u32,

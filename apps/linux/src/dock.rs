@@ -1,15 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The dock: the core's columns of panels, built from libadwaita's widgets.
-//! Columns stand at the left and right of the documents and lie across
-//! above and below them. Each is one panel along its side: the bar that
-//! folds and drags it, then the tools, its groups of panels, or when folded
-//! their icons, parted by separators. Every button is one size, so a folded
-//! column is as wide as a row is high. A strip too long for its column
-//! scrolls without a scroll bar, which would cover its buttons;
-//! libadwaita's undershoot shades the end. Every change goes to the core as
-//! a command, and the core sends the result.
+//! Dock columns around the document stage (tools, open panel groups, and
+//! icon-folded columns).
 
 mod drag;
 mod resize;
@@ -42,7 +35,6 @@ use crate::style::class;
 use crate::tabs::Tabs;
 use crate::toolstrip::ToolStrip;
 
-/// A side of the documents, as the user sees it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flank {
     Left,
@@ -52,8 +44,6 @@ enum Flank {
 }
 
 impl Flank {
-    /// The way its columns run: down at the left and right, across above
-    /// and below the documents.
     fn runs(self) -> gtk::Orientation {
         match self {
             Self::Left | Self::Right => gtk::Orientation::Vertical,
@@ -61,13 +51,10 @@ impl Flank {
         }
     }
 
-    /// Whether it comes after the documents in screen order, at their
-    /// right or below them.
     fn after_documents(self) -> bool {
         matches!(self, Self::Right | Self::Bottom)
     }
 
-    /// The way from it to the documents, for what opens from it.
     fn toward_documents(self) -> gtk::PositionType {
         match self {
             Self::Left => gtk::PositionType::Right,
@@ -78,7 +65,6 @@ impl Flank {
     }
 }
 
-/// The other way.
 fn across(orientation: gtk::Orientation) -> gtk::Orientation {
     match orientation {
         gtk::Orientation::Vertical => gtk::Orientation::Horizontal,
@@ -86,47 +72,35 @@ fn across(orientation: gtk::Orientation) -> gtk::Orientation {
     }
 }
 
-/// A built group, for changes that need no rebuild.
 struct GroupView {
     tabs: Rc<Tabs>,
     pages: gtk::Stack,
-    /// The tab in front, as last published.
     front: Rc<Cell<Panel>>,
     collapsed: Rc<Cell<bool>>,
-    /// The whole group, to find the focus in.
     widget: gtk::Box,
-    /// The button that opens the menu of the panel in front.
     button: gtk::MenuButton,
     menu: PartMenu,
-    /// Its column's layout and its place there, for its size.
     place: (GroupsLayout, usize),
-    /// The separator after it that resizes it, but after the last group.
     handle: Option<gtk::Separator>,
 }
 
-/// A built open column, for its size and which group fills it.
 struct ColumnView {
     widget: gtk::Overlay,
-    /// The handle that resizes it.
     handle: gtk::Widget,
     layout: GroupsLayout,
     runs: gtk::Orientation,
 }
 
-/// A panel in a folded column: the icon that opens it, and the menu in
-/// its popover.
 struct IconView {
     button: gtk::MenuButton,
     menu: PartMenu,
 }
 
-/// A column's bar: the button at its end, and the menu that opens there.
 struct BarView {
     button: gtk::Button,
     menu: PartMenu,
 }
 
-/// The part of the dock the keyboard is on, which a rebuild keeps it on.
 #[derive(Clone, Copy)]
 enum Focus {
     Panel(Panel),
@@ -134,25 +108,21 @@ enum Focus {
 }
 
 pub(crate) struct Dock {
-    /// Where the columns stand, around the documents.
     stage: Rc<Stage>,
     tools: Rc<ToolStrip>,
-    /// Each panel's content, kept while the dock is rebuilt around it.
+    /// Retained across dock rebuilds so panel state survives layout changes.
     contents: RefCell<HashMap<Panel, Content>>,
-    /// What the last rebuild showed, without what changes in place.
+    /// Normalized structural snapshot used to skip unnecessary rebuilds.
     built: RefCell<Option<LayoutState>>,
     groups: RefCell<HashMap<GroupId, GroupView>>,
     columns: RefCell<HashMap<ColumnId, ColumnView>>,
     icons: RefCell<HashMap<Panel, IconView>>,
     bars: RefCell<HashMap<ColumnId, BarView>>,
     drag: Rc<Drag>,
-    /// Each column as last built, for the stage's drop targets to measure.
     placed: Rc<RefCell<Vec<(ColumnId, gtk::Widget)>>>,
 }
 
 impl Dock {
-    /// A dock standing its columns on `stage`, holding `tools` in its
-    /// tools column.
     pub(crate) fn new(stage: Rc<Stage>, tools: Rc<ToolStrip>, mark: Mark) -> Self {
         let dock = Self {
             stage,
@@ -172,15 +142,14 @@ impl Dock {
         dock
     }
 
-    /// Lets a part land on `area`, which lies on the stage outside the
-    /// columns, where the stage's rule says: against the documents, their
-    /// tabs too, or beside a column from the gap next to it. Measured in
-    /// the stage's pixels, so every such area answers alike.
+    /// Registers a non-column stage region as a drop target in stage coordinates.
     fn on_stage(&self, area: &impl IsA<gtk::Widget>) {
         area.add_css_class(class::DROP_AREA);
-        let (stage, placed) = (Rc::clone(&self.stage), Rc::clone(&self.placed));
+        // Weak ref avoids a cycle because `area` lives inside `self.stage`.
+        let (stage, placed) = (Rc::downgrade(&self.stage), Rc::clone(&self.placed));
         self.drag
             .target(area, self.stage.widget(), move |layout, _, pointer| {
+                let stage = stage.upgrade()?;
                 let space = stage.widget();
                 let columns = placed
                     .borrow()
@@ -200,17 +169,13 @@ impl Dock {
             });
     }
 
-    /// Calls `settled` once a drag has ended and GTK is done with it; the
-    /// dock waits for that to show what changed meanwhile.
     pub(crate) fn connect_settled(&self, settled: impl Fn() + 'static) {
         self.drag.connect_settled(settled);
     }
 
-    /// Shows the dock as `layout` has it. Fronts, collapses, sizes and
-    /// menus change in place; anything else rebuilds it and puts the focus
-    /// back on the part it was on.
+    /// Structural changes rebuild and restore focus; fronts, collapses, sizes, and menus update in place.
     pub(crate) fn show(&self, layout: &Arc<LayoutState>) {
-        // what started a drag stays until the drag ends
+        // Defer rebuilds until drag ends so the drag source widget stays alive.
         if self.drag.active() {
             return;
         }
@@ -237,12 +202,10 @@ impl Dock {
                 }
             }
             if let Some(view) = self.columns.borrow().get(&column.id) {
-                // its size across: a width standing, a height lying across
                 match view.runs {
                     gtk::Orientation::Vertical => view.widget.set_width_request(pixels(*size)),
                     _ => view.widget.set_height_request(pixels(*size)),
                 }
-                // by the first panel it shows
                 if let Some(first) = groups.first().and_then(front) {
                     describe(&view.handle, &first.name);
                 }
@@ -257,7 +220,6 @@ impl Dock {
         }
     }
 
-    /// The part the keyboard focus is on.
     fn focus(&self) -> Option<Focus> {
         let focus = self.tools.slots().root()?.focus()?;
         let on = |widget: &gtk::Widget| focus == *widget || focus.is_ancestor(widget);
@@ -282,8 +244,6 @@ impl Dock {
         group.or_else(icon).or_else(bar)
     }
 
-    /// Puts the keyboard focus on `part`, if it is still in the dock: on
-    /// the button its menu opens from.
     fn grab(&self, part: Focus) {
         match part {
             Focus::Panel(panel) => {
@@ -303,7 +263,7 @@ impl Dock {
     }
 
     fn rebuild(&self, layout: &LayoutState) {
-        // what outlives the rebuild leaves its old place first
+        // Detach persistent widgets before their old containers are dropped.
         detach(self.tools.slots());
         detach(self.tools.foot());
         for content in self.contents.borrow().values() {
@@ -327,12 +287,9 @@ impl Dock {
         });
     }
 
-    /// The content of `panel`, made on first sight; it scrolls in a group
-    /// too small for it, as a panel's list does.
     fn content(&self, panel: &PanelEntry, unavailable: &Text) -> gtk::Widget {
         let mut contents = self.contents.borrow_mut();
         let content = contents.entry(panel.panel).or_insert_with(|| {
-            // what it scrolls in is named, its own scroller is not
             let note = adw::StatusPage::builder()
                 .css_classes(["compact"])
                 .can_focus(false)
@@ -347,20 +304,16 @@ impl Dock {
         });
         let name = gtk::accessible::Property::Label(panel.name.as_str());
         content.widget.update_property(&[name]);
-        // none is built yet, so each says so
         content.note.set_description(Some(unavailable.as_str()));
         content.widget.clone().upcast()
     }
 }
 
-/// A panel's content, kept while the dock is rebuilt around it.
 struct Content {
     widget: gtk::ScrolledWindow,
-    /// What it shows while the panel is not built.
     note: adw::StatusPage,
 }
 
-/// Every column of `layout`, at any side.
 fn all_columns(layout: &LayoutState) -> impl Iterator<Item = &ColumnEntry> {
     layout
         .left
@@ -370,34 +323,27 @@ fn all_columns(layout: &LayoutState) -> impl Iterator<Item = &ColumnEntry> {
         .chain(&layout.bottom)
 }
 
-/// What a rebuild needs at hand.
 struct Build<'a> {
     dock: &'a Dock,
     words: &'a DockWords,
     sizes: DockSizes,
 }
 
-/// A column's panel as built: its bar, which drags it, and what its drop
-/// target measures.
 struct Built {
     panel: gtk::Box,
     bar: gtk::Box,
-    /// The layout that shares out an open column's length.
     layout: Option<GroupsLayout>,
     landings: Vec<Landing>,
 }
 
-/// One group of a column, as its drop target measures it.
 struct Landing {
     group: GroupId,
     widget: gtk::Widget,
-    /// The row of its tabs; none for a folded group's icons.
     head: Option<gtk::Widget>,
     tabs: Option<Rc<Tabs>>,
 }
 
 impl Build<'_> {
-    /// One side of the dock: its columns in screen order.
     fn side(&self, columns: &[ColumnEntry], flank: Flank) -> Vec<Column> {
         columns
             .iter()
@@ -405,8 +351,6 @@ impl Build<'_> {
             .collect()
     }
 
-    /// A column: its panel, dragged by its bar, a drop target over all of
-    /// it, and for an open one the handle that resizes it.
     fn column(&self, entry: &ColumnEntry, flank: Flank) -> Column {
         let built = match &entry.holds {
             Holds::Tools { lanes } => self.tools(entry, *lanes, flank),
@@ -428,7 +372,7 @@ impl Build<'_> {
         self.dock.placed.borrow_mut().push((entry.id, widget));
         let handle = built.layout.map(|layout| {
             let handle = resize::column(&column, entry, flank, self.sizes, self.words);
-            // it lies in the gap beside the column, which takes a drop there
+            // Resize handle sits in the inter-column gap, which is also a stage drop zone.
             self.dock.on_stage(&handle);
             let view = ColumnView {
                 widget: column.clone(),
@@ -445,9 +389,6 @@ impl Build<'_> {
         }
     }
 
-    /// The drop target over `column`, which measures it for the layout to
-    /// say where a part lands: beside it, between its groups, among a
-    /// group's tabs or into a group.
     fn landing(&self, column: &gtk::Overlay, id: ColumnId, landings: Vec<Landing>) {
         let target = ColumnTarget {
             id,
@@ -461,8 +402,6 @@ impl Build<'_> {
             });
     }
 
-    /// The tools under a bar whose button stands them in one lane or two,
-    /// then their foot, which stays whole while the slots scroll.
     fn tools(&self, column: &ColumnEntry, lanes: Lanes, flank: Flank) -> Built {
         let button = toggle(&column.toggle);
         let (tools, runs) = (&self.dock.tools, flank.runs());
@@ -481,8 +420,6 @@ impl Build<'_> {
         }
     }
 
-    /// An open column: its bar, then its groups from its start, separators
-    /// between them; with the layout that shares out its length.
     fn open(&self, column: &ColumnEntry, groups: &[GroupEntry], flank: Flank) -> Built {
         let fold = toggle(&column.toggle);
         let runs = flank.runs();
@@ -523,9 +460,6 @@ impl Build<'_> {
         }
     }
 
-    /// A column folded to icons: its bar, then each group's icons, a
-    /// separator between groups, each opening its panel toward the
-    /// documents.
     fn icons(&self, column: &ColumnEntry, groups: &[GroupEntry], flank: Flank) -> Built {
         let unfold = toggle(&column.toggle);
         let runs = flank.runs();
@@ -552,7 +486,6 @@ impl Build<'_> {
         }
     }
 
-    /// One group's icons, each opening its panel.
     fn icon_group(&self, group: &GroupEntry, flank: Flank) -> (gtk::Widget, Landing) {
         let icons = gtk::Box::builder()
             .orientation(flank.runs())
@@ -572,7 +505,6 @@ impl Build<'_> {
             let head = gtk::Box::builder().spacing(PADDING).build();
             head.append(&heading);
             head.append(&more);
-            // as large as a panel starts in an open column
             let body = gtk::Box::builder()
                 .orientation(gtk::Orientation::Vertical)
                 .width_request(pixels(self.sizes.column.start))
@@ -606,8 +538,6 @@ impl Build<'_> {
         (icons.upcast(), landing)
     }
 
-    /// One group, at `place` in its column: its tabs and menu over the
-    /// panel in front.
     fn group(
         &self,
         entry: &GroupEntry,
@@ -645,9 +575,7 @@ impl Build<'_> {
         widget.append(&head);
         widget.append(&pages);
 
-        // one drag source for the whole head, so one move starts one drag:
-        // a tab carries its panel, anywhere else the whole group; the head
-        // weakly, as the source is its own
+        // Single drag source on `head`: hitting a tab drags that panel, empty space drags the group.
         let (from, under) = (
             head.upcast_ref::<gtk::Widget>().downgrade(),
             Rc::clone(&tabs),
@@ -687,7 +615,6 @@ impl Build<'_> {
         (widget, view, landing)
     }
 
-    /// A button that opens a panel's menu, and the menu, still empty.
     fn menu_button(&self) -> (gtk::MenuButton, PartMenu) {
         let button = gtk::MenuButton::builder()
             .icon_name(icon::named("ellipsis-vertical"))
@@ -700,8 +627,6 @@ impl Build<'_> {
         (button, menu)
     }
 
-    /// The bar at a column's head, `button` at the window's edge; a `wide`
-    /// column has room for the grip at its other end.
     fn bar(&self, id: ColumnId, button: &gtk::Button, flank: Flank, wide: bool) -> gtk::Box {
         let way = across(flank.runs());
         let bar = gtk::Box::builder()
@@ -719,8 +644,7 @@ impl Build<'_> {
                 .icon_name(icon::named(grip))
                 .css_classes(["dimmed", class::GRIP])
                 .build();
-            // the button where it stands in a narrow column, at the window's
-            // edge, and the grip at the bar's other end
+            // Keep the toggle button at the outer window edge and the drag grip opposite it.
             let (first, last, toward): (&gtk::Widget, &gtk::Widget, _) = if flank.after_documents()
             {
                 (grip.upcast_ref(), button.upcast_ref(), gtk::Align::Start)
@@ -743,8 +667,6 @@ impl Build<'_> {
         bar
     }
 
-    /// The menu of the column `id`, opened at `button` by a secondary
-    /// click on its `bar`, or by the menu keys on the button.
     fn bar_menu(&self, id: ColumnId, bar: &gtk::Box, button: &gtk::Button, flank: Flank) {
         let menu = PartMenu::new(button);
         let popover = gtk::PopoverMenu::from_model(Some(menu.model()));
@@ -758,17 +680,14 @@ impl Build<'_> {
     }
 }
 
-/// A column as a drop target, which it measures at each move of the
-/// pointer.
 struct ColumnTarget {
     id: ColumnId,
-    /// Weakly, as the target is the column's own.
+    /// Weak ref avoids a cycle because the `DropTarget` is attached to the column.
     area: glib::WeakRef<gtk::Widget>,
     landings: Vec<Landing>,
 }
 
 impl ColumnTarget {
-    /// The column and its groups as they stand now, in the column's pixels.
     fn shape(&self) -> Option<ColumnShape> {
         let area = self.area.upgrade()?;
         let bounds = |widget: &gtk::Widget| widget.compute_bounds(&area).map(measured);
@@ -798,7 +717,6 @@ impl ColumnTarget {
         })
     }
 
-    /// The gaps between `tabs`, moved into the pixels of `area`, the column.
     fn gaps(tabs: &Tabs, area: &gtk::Widget) -> Option<Vec<TabGap>> {
         tabs.gaps()
             .into_iter()
@@ -814,7 +732,6 @@ impl ColumnTarget {
     }
 }
 
-/// A rectangle GSK measured, as the core takes it.
 fn measured(bounds: graphene::Rect) -> Bounds {
     Bounds {
         x: f64::from(bounds.x()),
@@ -825,14 +742,12 @@ fn measured(bounds: graphene::Rect) -> Bounds {
 }
 
 impl GroupView {
-    /// Brings the group to `entry`'s front, collapse and size.
     fn update(&self, entry: &GroupEntry) {
         self.front.set(entry.front);
         self.collapsed.set(entry.collapsed);
         self.show_front(entry);
         self.pages.set_visible(!entry.collapsed);
-        // the group that fills, or one collapsed to its tabs, takes no
-        // size of its own
+        // Filler and collapsed groups take automatic layout sizing rather than an explicit length.
         let own = !entry.fills && !entry.collapsed;
         let (layout, place) = &self.place;
         layout.set_size(*place, own.then_some(pixels(entry.size)));
@@ -849,7 +764,6 @@ impl GroupView {
         }
     }
 
-    /// Brings `entry`'s front panel to the front: its tab and its page.
     fn show_front(&self, entry: &GroupEntry) {
         self.tabs.show_front(entry.front);
         if let Some(index) = entry
@@ -862,13 +776,8 @@ impl GroupView {
     }
 }
 
-/// A column's panel, running `runs`: `parts` from its head, a separator
-/// between each. What the parts leave of its length stays empty at its end.
-/// It keeps what it holds to its rounded corners, as every panel does: what
-/// scrolls in it, the shade at a strip's end, a list's scroll bar.
 fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
-    // a card for libadwaita's edge of a surface that stands apart on the
-    // window: a hairline and a soft shadow, a ring under high contrast
+    // `.card` supplies libadwaita's surface edge (hairline/shadow, high-contrast ring).
     let panel = gtk::Box::builder()
         .orientation(runs)
         .css_classes([class::PANEL, "card"])
@@ -884,10 +793,7 @@ fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
     panel
 }
 
-/// `strip`, buttons running `runs` with their padding, in a scroller as
-/// long as the strip while its column has room. A shorter column scrolls it
-/// along with no scroll bar, by wheel, touch or keyboard focus, and
-/// libadwaita's undershoot shades each end while more lies past it.
+/// Scrolls overflowing strips without visible scrollbars; undershoot shades signal overflow.
 fn scroller(strip: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> gtk::ScrolledWindow {
     let (never, external) = (gtk::PolicyType::Never, gtk::PolicyType::External);
     let (across, along, ends) = if runs == gtk::Orientation::Vertical {
@@ -897,7 +803,7 @@ fn scroller(strip: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> gtk::Scrol
     };
     let scroller = gtk::ScrolledWindow::builder()
         .child(strip)
-        // its buttons take the focus, and scroll it
+        // Buttons receive focus directly and scroll into view.
         .focusable(false)
         .hscrollbar_policy(across)
         .vscrollbar_policy(along)
@@ -910,13 +816,11 @@ fn scroller(strip: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> gtk::Scrol
     scroller
 }
 
-/// A group's place among its open column's children: the separator after
-/// each but the last.
+/// Groups alternate with separator widgets in an open column.
 fn place_of_group(index: usize) -> usize {
     index * 2
 }
 
-/// Takes a widget that outlives a rebuild out of its old place.
 fn detach(widget: &impl IsA<gtk::Widget>) {
     let Some(parent) = widget.parent() else {
         return;
@@ -930,8 +834,7 @@ fn detach(widget: &impl IsA<gtk::Widget>) {
     }
 }
 
-/// What a rebuild depends on: the layout without fronts, collapses, sizes
-/// and menus, which change in place.
+/// Strips fields that update in place (menus, fronts, collapses, sizes) to detect structural changes.
 fn shape(layout: &LayoutState) -> LayoutState {
     let mut shape = layout.clone();
     for column in shape
@@ -958,28 +861,23 @@ fn shape(layout: &LayoutState) -> LayoutState {
     shape
 }
 
-/// Says which panel `control` is for, as others have the same name.
 fn describe(control: &impl IsA<gtk::Widget>, panel: &Text) {
     control
         .upcast_ref::<gtk::Widget>()
         .update_property(&[gtk::accessible::Property::Description(panel.as_str())]);
 }
 
-/// The panel in front of `group`.
 fn front(group: &GroupEntry) -> Option<&PanelEntry> {
     let mut panels = group.panels.iter();
     panels.find(|panel| panel.panel == group.front)
 }
 
-/// The button at a column bar's outer end, as the core has it: flat, named
-/// by its tooltip.
 fn toggle(toggle: &Toggle) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name(icon::named(&toggle.icon))
         .tooltip_text(toggle.name.as_str())
         .build();
-    // added, as classes set in the builder would drop the one that makes
-    // an icon button square
+    // Added after build so `css_classes` does not overwrite GTK's `image-button` class.
     button.add_css_class("flat");
     button.update_property(&[gtk::accessible::Property::Label(toggle.name.as_str())]);
     let command = toggle.command.clone();
@@ -987,12 +885,10 @@ fn toggle(toggle: &Toggle) -> gtk::Button {
     button
 }
 
-/// The panel's icon from the app's bundled set.
 fn icon(panel: &PanelEntry) -> String {
     icon::named(&panel.icon)
 }
 
-/// Pixels for a size the core gives in device-independent pixels.
 fn pixels(size: u32) -> i32 {
     i32::try_from(size).unwrap_or(i32::MAX)
 }

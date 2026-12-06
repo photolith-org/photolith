@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The menu bar and its shortcuts, built from the core's menus: one
-//! application action per item, which sends what the item says.
+//! Menu bar, part context menus, and `GAction` bindings driven by core menu state.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -19,13 +18,10 @@ pub(crate) struct Menu {
     bar_model: gio::Menu,
     app: adw::Application,
     window: adw::ApplicationWindow,
-    /// Every item as last published; actions look theirs up here.
     items: Rc<RefCell<Vec<MenuItem>>>,
-    /// The ids and names the menus were built from.
     built: RefCell<Vec<(String, String)>>,
 }
 
-/// GTK's accelerator for `chord`.
 pub(crate) fn accelerator(chord: &Chord) -> String {
     let mut accelerator = String::new();
     for (held, name) in [
@@ -55,12 +51,10 @@ impl Menu {
         }
     }
 
-    /// The menu bar, for the start of the header bar.
     pub(crate) fn bar(&self) -> &gtk::PopoverMenuBar {
         &self.bar
     }
 
-    /// Brings the menus, their actions and shortcuts up to `state`.
     pub(crate) fn show(&self, state: &MenuState) {
         self.bar
             .update_property(&[gtk::accessible::Property::Label(state.name.as_str())]);
@@ -71,7 +65,7 @@ impl Menu {
         for item in &items {
             self.action(item);
         }
-        // rebuilt only when it changed, so an open menu stays open
+        // Rebuild the menu model only on structural/label changes so open menus stay open.
         let built: Vec<(String, String)> = state
             .bar
             .iter()
@@ -93,8 +87,6 @@ impl Menu {
         self.items.replace(items);
     }
 
-    /// The item's action, made on first sight; enabled, and on or off, as
-    /// the core says.
     fn action(&self, item: &MenuItem) {
         let name = format!("app.{}", item.id);
         let action = self
@@ -139,7 +131,6 @@ impl Menu {
     }
 }
 
-/// The item `id` of the menu bar.
 pub(crate) fn item(state: &MenuState, id: &str) -> Option<MenuItem> {
     let mut items = Vec::new();
     for menu in &state.bar {
@@ -148,7 +139,6 @@ pub(crate) fn item(state: &MenuState, id: &str) -> Option<MenuItem> {
     items.into_iter().find(|item| item.id == id)
 }
 
-/// Every item of `menu`, through its submenus.
 fn collect(menu: &MenuEntry, items: &mut Vec<MenuItem>) {
     for node in menu.sections.iter().flatten() {
         match node {
@@ -158,14 +148,12 @@ fn collect(menu: &MenuEntry, items: &mut Vec<MenuItem>) {
     }
 }
 
-/// GTK's menu model for `sections`, each item naming its action in `group`.
 pub(crate) fn model(group: &str, sections: &[Vec<MenuNode>]) -> gio::Menu {
     let built = gio::Menu::new();
     fill(&built, group, sections);
     built
 }
 
-/// Puts `sections` in `built`, each item naming its action in `group`.
 fn fill(built: &gio::Menu, group: &str, sections: &[Vec<MenuNode>]) {
     for section in sections {
         let part = gio::Menu::new();
@@ -184,8 +172,7 @@ fn fill(built: &gio::Menu, group: &str, sections: &[Vec<MenuNode>]) {
     }
 }
 
-/// The menu of one part of the window. Its actions go on the widget it
-/// opens from, so every part can have the same items.
+/// Per-widget menu whose actions are scoped to `from` so parts can share action IDs.
 pub(crate) struct PartMenu {
     model: gio::Menu,
     from: gtk::Widget,
@@ -193,10 +180,8 @@ pub(crate) struct PartMenu {
 }
 
 impl PartMenu {
-    /// The name of the actions' group.
     const GROUP: &'static str = "part";
 
-    /// An empty menu that opens from `from`.
     pub(crate) fn new(from: &impl IsA<gtk::Widget>) -> Self {
         Self {
             model: gio::Menu::new(),
@@ -205,14 +190,12 @@ impl PartMenu {
         }
     }
 
-    /// The model, for the widget that shows the menu.
     pub(crate) fn model(&self) -> &gio::Menu {
         &self.model
     }
 
-    /// Brings the menu up to `sections`.
     pub(crate) fn show(&self, sections: &[Vec<MenuNode>]) {
-        // left alone while it is the same, so an open menu stays open
+        // Skip unchanged updates so open menus stay open.
         if *self.shown.borrow() == sections {
             return;
         }
@@ -225,8 +208,6 @@ impl PartMenu {
     }
 }
 
-/// Adds an action to `actions` for each item of `sections`, through their
-/// submenus, which sends the item's command.
 fn add_actions(actions: &gio::SimpleActionGroup, sections: &[Vec<MenuNode>]) {
     for node in sections.iter().flatten() {
         match node {
