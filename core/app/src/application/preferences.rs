@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Photolith contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The user's preferences, the appearance they choose, and the platform's
+//! settings the app follows.
+
+use super::Application;
+use crate::appearance::Mode;
+use crate::budget;
+use crate::catalog::Catalog;
+use crate::command::Environment;
+use crate::preferences::{PreferenceValue, Refusal};
+use crate::topics::{JobState, Rejection};
+
+impl Application {
+    pub(super) fn set_preference(
+        &mut self,
+        key: &str,
+        value: PreferenceValue,
+    ) -> Result<(), Rejection> {
+        let key = key.to_owned();
+        let changed = self
+            .preferences
+            .set(&key, value)
+            .map_err(|refusal| match refusal {
+                Refusal::UnknownKey => Rejection::UnknownPreference { key: key.clone() },
+                Refusal::OutOfRange => Rejection::BadPreferenceValue { key: key.clone() },
+            })?;
+        if changed {
+            self.budget
+                .set_limit(budget::share(self.memory, self.preferences.memory_limit()));
+            self.publish_preferences();
+            if key.starts_with("appearance.") {
+                self.publish_appearance();
+            }
+            let save = self
+                .preferences_saver
+                .save(self.preferences.table(), &self.store);
+            self.write(save);
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_preferences(&self) {
+        self.board.publish_preferences(self.preferences.state(
+            &self.catalog,
+            &self.tokens,
+            self.platform(),
+        ));
+    }
+
+    /// Takes on the user's settings. A change of language says every
+    /// published text again in the new language.
+    pub(super) fn environment(&mut self, environment: &Environment) {
+        if environment.direction != self.direction {
+            self.direction = environment.direction;
+            self.publish_layout();
+        }
+        if environment.dark != self.platform_dark {
+            self.platform_dark = environment.dark;
+            self.publish_appearance();
+            // the accents offered are in the shades for the mode in use
+            self.publish_preferences();
+        }
+        if environment.languages == self.languages {
+            return;
+        }
+        self.languages.clone_from(&environment.languages);
+        let languages: Vec<&str> = self.languages.iter().map(String::as_str).collect();
+        self.catalog = Catalog::new(&languages);
+        for job in &mut self.jobs {
+            job.entry.label = self.catalog.text(&job.label);
+            let said = job.said.as_ref().map(|message| self.catalog.text(message));
+            match (&mut job.entry.state, said) {
+                (JobState::Preparing { stage } | JobState::Running { stage, .. }, Some(said)) => {
+                    *stage = said;
+                }
+                (JobState::Failed { reason }, Some(said)) => *reason = said,
+                _ => {}
+            }
+        }
+        for (entry, message) in &mut self.notices {
+            entry.text = self.catalog.text(message);
+        }
+        self.publish_documents();
+        self.publish_jobs();
+        self.publish_notices();
+        self.publish_commands();
+        self.publish_preferences();
+        self.publish_layout();
+        self.publish_tools();
+    }
+
+    /// The system's own mode.
+    const fn platform(&self) -> Mode {
+        if self.platform_dark {
+            Mode::Dark
+        } else {
+            Mode::Light
+        }
+    }
+
+    pub(super) fn publish_appearance(&self) {
+        let state = self.tokens.state(
+            &self.preferences.theme(),
+            &self.preferences.accent(),
+            self.preferences.transparency(),
+            self.platform(),
+        );
+        self.board.publish_appearance(state);
+    }
+}
