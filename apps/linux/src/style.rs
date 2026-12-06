@@ -9,13 +9,13 @@ use std::fmt::Write as _;
 
 use photolith::{AppearanceState, Mode, TokenEntry, TokenValue};
 
-/// Which libadwaita variables each surface role sets.
-const SURFACES: [(&str, &[&str]); 10] = [
+/// Which libadwaita variables each surface role sets. The surround is
+/// ours alone: [`class::CANVAS`].
+const SURFACES: [(&str, &[&str]); 15] = [
     (
         "window",
         &["--window-bg-color", "--headerbar-backdrop-color"],
     ),
-    ("view", &["--view-bg-color"]),
     ("header", &["--headerbar-bg-color"]),
     (
         "sidebar",
@@ -27,9 +27,11 @@ const SURFACES: [(&str, &[&str]); 10] = [
             "--overview-bg-color",
         ],
     ),
+    ("view", &["--view-bg-color"]),
     ("card", &["--card-bg-color"]),
     ("dialog", &["--dialog-bg-color"]),
-    ("popover", &["--popover-bg-color", "--thumbnail-bg-color"]),
+    ("popover", &["--popover-bg-color"]),
+    ("thumbnail", &["--thumbnail-bg-color"]),
     (
         "text",
         &[
@@ -49,36 +51,66 @@ const SURFACES: [(&str, &[&str]); 10] = [
     ),
     (
         "border",
-        &[
-            "--sidebar-border-color",
-            "--secondary-sidebar-border-color",
-            "--scrollbar-outline-color",
-        ],
+        &["--sidebar-border-color", "--secondary-sidebar-border-color"],
     ),
     (
         "shade",
         &[
             "--shade-color",
-            "--headerbar-shade-color",
-            "--headerbar-darker-shade-color",
             "--sidebar-shade-color",
             "--secondary-sidebar-shade-color",
-            "--card-shade-color",
             "--popover-shade-color",
+        ],
+    ),
+    ("header-shade", &["--headerbar-shade-color"]),
+    ("header-darker-shade", &["--headerbar-darker-shade-color"]),
+    ("card-shade", &["--card-shade-color"]),
+    ("scrollbar-outline", &["--scrollbar-outline-color"]),
+];
+
+/// Which libadwaita variables the accent and each status set: background,
+/// the text on it, standalone text. Errors also mark what destroys.
+const MODED: [(&str, [&str; 3]); 5] = [
+    (
+        "accent",
+        ["--accent-bg-color", "--accent-fg-color", "--accent-color"],
+    ),
+    (
+        "status.success",
+        [
+            "--success-bg-color",
+            "--success-fg-color",
+            "--success-color",
+        ],
+    ),
+    (
+        "status.warning",
+        [
+            "--warning-bg-color",
+            "--warning-fg-color",
+            "--warning-color",
+        ],
+    ),
+    (
+        "status.error",
+        ["--error-bg-color", "--error-fg-color", "--error-color"],
+    ),
+    (
+        "status.error",
+        [
+            "--destructive-bg-color",
+            "--destructive-fg-color",
+            "--destructive-color",
         ],
     ),
 ];
 
-/// Which libadwaita variables each accent role sets.
-const ACCENT: [(&str, &str); 3] = [
-    ("background", "--accent-bg-color"),
-    ("foreground", "--accent-fg-color"),
-    ("text", "--accent-color"),
-];
-
 /// Style classes of our own, for the code that builds those pieces.
 pub(crate) mod class {
-    /// The documents under the chrome: the canvas's surface. Its corners
+    /// A document's canvas: the theme's surround, or without one the view's
+    /// color.
+    pub(crate) const CANVAS: &str = "canvas";
+    /// The documents under the chrome: the empty page's surface. Its corners
     /// round well inside the window's, so none of the image shows along
     /// the edge of the window's corners, where libadwaita's clip blends
     /// what lies under the chrome's tint into the edge.
@@ -161,17 +193,15 @@ pub(crate) fn apply(style: &gtk::CssProvider, state: &AppearanceState) {
     style.load_from_string(&css);
 }
 
-/// libadwaita's color variables, set from the surface and accent tokens.
+/// libadwaita's color variables, set from the surface, accent and status
+/// tokens. Dimmed text follows the theme only while the desktop asks for no
+/// more contrast; with more, libadwaita's own share holds.
 fn stylesheet(tokens: &[TokenEntry]) -> String {
     let mut css = String::from(":root {\n");
     let mut set = |variable: &str, value: TokenValue| {
-        if let TokenValue::Color([red, green, blue, alpha]) = value {
-            let alpha = f64::from(alpha) / 255.0;
+        if let TokenValue::Color(rgba) = value {
             // writing to a String cannot fail
-            let _ = writeln!(
-                css,
-                "  {variable}: rgba({red}, {green}, {blue}, {alpha:.3});"
-            );
+            let _ = writeln!(css, "  {variable}: {};", css_color(rgba));
         }
     };
     for token in tokens {
@@ -183,13 +213,25 @@ fn stylesheet(tokens: &[TokenEntry]) -> String {
             for variable in variables {
                 set(variable, token.value);
             }
-        } else if let Some(role) = token.key.strip_prefix("accent.")
-            && let Some((_, variable)) = ACCENT.iter().find(|(known, _)| *known == role)
-        {
-            set(variable, token.value);
+        } else if let Some((group, role)) = token.key.rsplit_once('.') {
+            let at = ["background", "foreground", "text"]
+                .iter()
+                .position(|known| *known == role);
+            for (_, variables) in MODED.iter().filter(|(known, _)| *known == group) {
+                if let Some(at) = at {
+                    set(variables[at], token.value);
+                }
+            }
         }
     }
     css.push('}');
+    if let Some(dim) = percent(tokens, "surface.dim") {
+        // a share of what is written, which no rgba() needs here
+        let _ = write!(
+            css,
+            "\n@media (prefers-contrast: no-preference) {{ :root {{ --dim-opacity: {dim}%; }} }}"
+        );
+    }
     css
 }
 
@@ -217,6 +259,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
     else {
         return String::new();
     };
+    let canvas = class::CANVAS;
     let documents = class::DOCUMENTS;
     let surround = class::SURROUND;
     let below_tabs = class::BELOW_TABS;
@@ -250,20 +293,28 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let inset = 2 * gap;
     // a color inside its button's edge
     let color_size = inside - 2 * pad;
+    let around = color_token(tokens, "surface.surround")
+        .unwrap_or_else(|| "var(--view-bg-color)".to_owned());
     // the window's own tone over the canvas, whole, or a share of it over
     // the canvas blurred
     let (tint, blurred) = match (
-        percent(tokens, "transparency.opacity"),
+        percent(tokens, "transparency.base"),
+        percent(tokens, "transparency.surface"),
         length(tokens, "transparency.blur"),
     ) {
-        (Some(opacity), Some(blur)) => (
-            format!("color-mix(in srgb, var(--window-bg-color) {opacity}%, transparent)"),
-            format!(".{backdrop} {{ backdrop-filter: blur({blur}px); }}"),
-        ),
+        (Some(base), Some(over), Some(blur)) => {
+            // what the base and the bars over it cover together
+            let opacity = 100 - (100 - u32::from(base)) * (100 - u32::from(over)) / 100;
+            (
+                format!("color-mix(in srgb, var(--window-bg-color) {opacity}%, transparent)"),
+                format!(".{backdrop} {{ backdrop-filter: blur({blur}px); }}"),
+            )
+        }
         _ => ("var(--window-bg-color)".to_owned(), String::new()),
     };
     format!(
         "
+.{canvas} {{ background-color: {around}; }}
 .{documents} {{ background-color: var(--view-bg-color); border-radius: calc(var(--window-radius) * 2); }}
 .{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
 .{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
@@ -304,6 +355,23 @@ const PAST_ANY_EDGE: i32 = 32_768;
 /// How far libadwaita's tab bar keeps its tabs from the ends of its tab
 /// box: `SPACING` in `adw-tab-box.c`, libadwaita 1.10.
 const TAB_BOX_SPACING: i32 = 5;
+
+/// A color as CSS writes it.
+fn css_color([red, green, blue, alpha]: [u8; 4]) -> String {
+    let alpha = f64::from(alpha) / 255.0;
+    format!("rgba({red}, {green}, {blue}, {alpha:.3})")
+}
+
+/// A color token as CSS writes it, if published.
+fn color_token(tokens: &[TokenEntry], key: &str) -> Option<String> {
+    tokens
+        .iter()
+        .find(|token| token.key == key)
+        .and_then(|token| match token.value {
+            TokenValue::Color(rgba) => Some(css_color(rgba)),
+            _ => None,
+        })
+}
 
 /// A percentage token, if published.
 fn percent(tokens: &[TokenEntry], key: &str) -> Option<u8> {
@@ -362,6 +430,54 @@ mod tests {
     }
 
     #[test]
+    fn statuses_set_their_own_and_errors_the_destructive_colors() {
+        let css = stylesheet(&[
+            token("status.error.background", TokenValue::Color([1, 2, 3, 255])),
+            token(
+                "status.warning.foreground",
+                TokenValue::Color([0, 0, 0, 204]),
+            ),
+        ]);
+        assert!(
+            css.contains("--error-bg-color: rgba(1, 2, 3, 1.000);"),
+            "{css}"
+        );
+        assert!(
+            css.contains("--destructive-bg-color: rgba(1, 2, 3, 1.000);"),
+            "{css}"
+        );
+        assert!(
+            css.contains("--warning-fg-color: rgba(0, 0, 0, 0.800);"),
+            "{css}"
+        );
+        assert!(!css.contains("--accent-bg-color"), "{css}");
+    }
+
+    #[test]
+    fn dimmed_text_follows_the_theme_only_without_more_contrast() {
+        let css = stylesheet(&[token("surface.dim", TokenValue::Percent(70))]);
+        assert!(
+            css.contains(
+                "@media (prefers-contrast: no-preference) { :root { --dim-opacity: 70%; } }"
+            ),
+            "{css}"
+        );
+    }
+
+    #[test]
+    fn the_canvas_is_around_on_the_surround_or_else_the_view() {
+        let mut tokens = layout();
+        assert!(rules(&tokens).contains(".canvas { background-color: var(--view-bg-color); }"));
+        tokens.push(token(
+            "surface.surround",
+            TokenValue::Color([119, 119, 119, 255]),
+        ));
+        assert!(
+            rules(&tokens).contains(".canvas { background-color: rgba(119, 119, 119, 1.000); }")
+        );
+    }
+
+    #[test]
     fn no_tokens_leave_the_platform_colors_alone() {
         assert_eq!(stylesheet(&[]), ":root {\n}");
         assert_eq!(rules(&[]), "");
@@ -411,11 +527,13 @@ mod tests {
         assert!(!opaque.contains("backdrop-filter"), "{opaque}");
         assert!(opaque.contains("px var(--window-bg-color);"), "{opaque}");
         let mut tokens = layout();
-        tokens.push(token("transparency.opacity", TokenValue::Percent(70)));
+        tokens.push(token("transparency.base", TokenValue::Percent(70)));
+        tokens.push(token("transparency.surface", TokenValue::Percent(75)));
         tokens.push(token("transparency.blur", TokenValue::Length(20)));
         let translucent = rules(&tokens);
+        // the base and the bars over it: 1 - 0.3 * 0.25, rounded
         assert!(
-            translucent.contains("var(--window-bg-color) 70%"),
+            translucent.contains("var(--window-bg-color) 93%"),
             "{translucent}"
         );
         assert!(

@@ -488,9 +488,10 @@ fn the_app_starts_in_the_dark_palette_whatever_the_system_uses() {
             .map(|token| token.value)
     };
     let gray = |level| Some(photolith_app::TokenValue::Color([level, level, level, 255]));
-    // the canvas sits on the palette's view surface
-    assert_eq!(token(&appearance, "surface.view"), gray(0x1d));
-    assert_eq!(token(&appearance, "surface.window"), gray(0x2e));
+    // libadwaita's dark levels without their blue: around the canvas its
+    // view's, the window's its own
+    assert_eq!(token(&appearance, "surface.surround"), gray(0x1d));
+    assert_eq!(token(&appearance, "surface.window"), gray(0x22));
     assert_eq!(token(&appearance, "accent.background"), None);
 
     // the system turning light changes nothing
@@ -516,7 +517,7 @@ fn the_app_starts_in_the_dark_palette_whatever_the_system_uses() {
     scenario.settle();
     let light = scenario.app.board().appearance().state;
     assert_eq!(light.mode, Some(photolith_app::Mode::Light));
-    assert_eq!(token(&light, "surface.window"), gray(0xeb));
+    assert_eq!(token(&light, "surface.window"), gray(0xf9));
     assert_eq!(token(&light, "accent.background"), gray(0));
 }
 
@@ -547,7 +548,7 @@ fn the_system_theme_leaves_colors_and_mode_to_the_platform() {
             .iter()
             .all(|token| !token.key.starts_with("surface."))
     );
-    // the accent follows the platform's mode: blue's standalone shade for dark
+    // the accent follows the platform's mode: blue's text tone for dark
     let text = system
         .tokens
         .iter()
@@ -555,7 +556,7 @@ fn the_system_theme_leaves_colors_and_mode_to_the_platform() {
         .map(|token| token.value);
     assert_eq!(
         text,
-        Some(photolith_app::TokenValue::Color([0x81, 0xd0, 0xff, 255]))
+        Some(photolith_app::TokenValue::Color([0xb4, 0xd4, 0xff, 255]))
     );
 }
 

@@ -22,6 +22,7 @@ use photolith::{
 
 use crate::bridge;
 use crate::stage::Covers;
+use crate::style::class;
 
 /// How many new textures one refresh may make; the rest wait a refresh.
 /// Chosen; K1-23 measures it.
@@ -176,13 +177,12 @@ fn texture(tile: &ScreenTile) -> gdk::Texture {
 
 impl Canvas {
     pub(crate) fn new(document: DocumentId) -> Self {
-        // around the image: the theme's content surface, which libadwaita
-        // paints for the `view` style
         let canvas: Self = glib::Object::builder()
             .property("hexpand", true)
             .property("vexpand", true)
             .build();
-        canvas.add_css_class("view");
+        // around the image, the theme's surround
+        canvas.add_css_class(class::CANVAS);
         // tiles reach past the view while panning; they must not draw over
         // the bars around it
         canvas.set_overflow(gtk::Overflow::Hidden);

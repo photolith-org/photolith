@@ -451,13 +451,17 @@ preference-theme-about = The gray tones of windows and panels. “System” uses
 preference-accent = Accent color
 preference-accent-about = The color of highlighted controls.
 preference-transparency = Transparency effects
-preference-transparency-about = The image shows through the bars around it, blurred.
+preference-transparency-about = The image shows through the bars and panels around it, blurred.
 preference-memory-limit = Memory limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 
 ## Values of the theme and accent preferences.
 
+# pure black where nothing sits, for OLED screens
+theme-black = Black
 theme-dark = Dark
+# middle gray around the image
+theme-gray = Gray
 theme-light = Light
 theme-system = System
 accent-system = System

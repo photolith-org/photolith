@@ -129,8 +129,12 @@ messages! {
     PreferenceTransparency = "preference-transparency" {}
     /// What the transparency effects preference does.
     PreferenceTransparencyAbout = "preference-transparency-about" {}
+    /// The theme that is pure black where nothing sits, for OLED screens.
+    ThemeBlack = "theme-black" {}
     /// The dark gray theme.
     ThemeDark = "theme-dark" {}
+    /// The middle gray theme.
+    ThemeGray = "theme-gray" {}
     /// The light gray theme.
     ThemeLight = "theme-light" {}
     /// The theme that uses the desktop's own colors.

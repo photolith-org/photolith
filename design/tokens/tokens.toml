@@ -1,17 +1,36 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Design tokens: every color and size Photolith sets itself.
-# Colors: sRGB #rrggbb, or #rrggbbaa with straight alpha.
-# Lengths: device-independent pixels.
+# Design tokens: every color and size Photolith sets itself, the same on
+# every platform. Each interface maps them onto its toolkit's own.
+#
+# A color is sRGB: `#rrggbb`, `#rrggbbaa` with straight alpha, or a tone of
+# the palette at the end of this file by its name, `<family>-<tone>`,
+# followed by an opacity when not whole: `gray-0 50%`.
+# Lengths are device-independent pixels; shares are percentages.
 
 version = 1
 
 [canvas]
-# transparency checkerboard; around the canvas is the theme's view surface
-checker-light = "#ffffff"
+# the transparency checkerboard, the same under every theme
+checker-light = "gray-100"
 checker-dark = "#cccccc"
 checker-square = 8
+# what is drawn over the image: the same under every theme, so it reads
+# on any image as it always does. Guides cyan and smart guides magenta, as
+# editors draw them by convention; grids gray; the quick mask half red;
+# outside a crop half black; handles white with a black edge; the
+# selection's outline black and white
+guide = "teal-75"
+smart-guide = "pink-60"
+grid = "gray-60 60%"
+pixel-grid = "gray-50 30%"
+quick-mask = "red-48 50%"
+shade = "gray-0 50%"
+handle-fill = "gray-100"
+handle-stroke = "gray-0"
+selection-light = "gray-100"
+selection-dark = "gray-0"
 
 [layout]
 # width of an open panel column: the widest default group's head, its four
@@ -61,129 +80,438 @@ drop-line = 3
 # thickness of the focus ring around a handle: libadwaita's
 focus-ring = 2
 
-# The background around the panels (the header, the options and status
-# bars, the gaps) is opaque by default; these apply when transparency
-# effects are on. The panels stay opaque.
+
+# Transparency effects, a preference that is off by default: the image
+# shows through the chrome around it, blurred. One blur lies under all of
+# the chrome; over it the window's tone at `base` share, so the gaps show
+# the most; the bars and panels add their own tone at `surface` share, so
+# text on them keeps WCAG AA contrast (4.5:1, dimmed and accent text too)
+# over any image under every theme, white and black ones included: a test
+# works it out. Popovers and dialogs stay opaque.
 [transparency]
-# how much of the window's tone covers the image behind it; chosen, so the
-# image shows only as a hint and text keeps its contrast over any image
-opacity = 80
-# how far the image behind it is blurred; chosen, so shapes read as color
+base = 70
+surface = 75
 blur = 24
 
-# Interface themes: gray palettes for backgrounds and surfaces only.
-# Both are libadwaita 1.10's defaults with the blue removed at the same
-# Oklab lightness; alphas from its shade and border colors. The window,
-# header and sidebar share one tone, its header level, so the chrome around
-# the canvas reads as one surface; the canvas sits on the view tone. More
-# palettes are decided with the first app.
+# Interface themes: neutral gray palettes, darkest first (D75). A theme
+# sets the toolkit's dark or light mode and these roles, which every
+# interface maps onto its own (GTK: libadwaita's color variables):
+#   surround   around the canvas while a document is open: one in keeping
+#              with the theme, never a fixed gray
+#   window     the window's ground, between the panels
+#   header     the bars across the window: the header, options and status
+#   sidebar    the panels: dock columns, the document tabs
+#   view       lists, fields, the empty page
+#   card       a card on any of those; translucent in dark themes
+#   dialog, popover, thumbnail
+#   text       text and icons; `dim` is the share of its opacity that
+#              secondary text keeps
+#   border     lines between panes
+#   shade, header-shade, header-darker-shade, card-shade: shadows
+#   scrollbar-outline
+# Values follow libadwaita 1.10's own levels with the blue taken out (its
+# dark and light), at the nearest tone; dimmed text kept at WCAG AA, which
+# libadwaita's light one is not (3.3:1).
 
+# pure black where nothing sits, for OLED screens: the panels lifted by a
+# tone, lines in light instead of shadow, text a little off white
+[theme-black]
+mode = "dark"
+surround = "gray-0"
+window = "gray-0"
+header = "gray-0"
+sidebar = "gray-6"
+view = "gray-0"
+card = "gray-100 6%"
+dialog = "gray-12"
+popover = "gray-12"
+thumbnail = "gray-13"
+text = "gray-90"
+dim = 55
+border = "gray-100 10%"
+shade = "gray-0 25%"
+header-shade = "gray-0 36%"
+header-darker-shade = "gray-0 90%"
+card-shade = "gray-0 36%"
+scrollbar-outline = "gray-0 95%"
+
+# the default: libadwaita's dark
 [theme-dark]
 mode = "dark"
-window = "#2e2e2e"
-view = "#1d1d1d"
-header = "#2e2e2e"
-sidebar = "#2e2e2e"
-card = "#ffffff14"
-dialog = "#363636"
-popover = "#363636"
-text = "#ffffff"
-border = "#0000005c"
-shade = "#00000040"
+surround = "gray-11"
+window = "gray-13"
+header = "gray-19"
+sidebar = "gray-19"
+view = "gray-11"
+card = "gray-100 8%"
+dialog = "gray-23"
+popover = "gray-23"
+thumbnail = "gray-24"
+text = "gray-100"
+dim = 60
+border = "gray-0 36%"
+shade = "gray-0 25%"
+header-shade = "gray-0 36%"
+header-darker-shade = "gray-0 90%"
+card-shade = "gray-0 36%"
+scrollbar-outline = "gray-0 95%"
 
+# around the canvas the neutral middle gray of photography, L* 50 (18%
+# reflectance); the chrome darker, as text on middle gray cannot reach AA
+# contrast in both directions
+[theme-gray]
+mode = "dark"
+surround = "gray-50"
+window = "gray-27"
+header = "gray-32"
+sidebar = "gray-32"
+view = "gray-27"
+card = "gray-100 4%"
+dialog = "gray-33"
+popover = "gray-33"
+thumbnail = "gray-34"
+text = "gray-100"
+dim = 80
+border = "gray-0 36%"
+shade = "gray-0 25%"
+header-shade = "gray-0 36%"
+header-darker-shade = "gray-0 90%"
+card-shade = "gray-0 36%"
+scrollbar-outline = "gray-0 95%"
+
+# libadwaita's light, around the canvas a light gray against which white
+# images still show their edges
 [theme-light]
 mode = "light"
-window = "#ebebeb"
-view = "#ffffff"
-header = "#ebebeb"
-sidebar = "#ebebeb"
-card = "#ffffff"
-dialog = "#fafafa"
-popover = "#ffffff"
-text = "#000000cc"
-border = "#00000012"
-shade = "#00000012"
+surround = "gray-87"
+window = "gray-98"
+header = "gray-100"
+sidebar = "gray-93"
+view = "gray-100"
+card = "gray-100"
+dialog = "gray-98"
+popover = "gray-100"
+thumbnail = "gray-100"
+text = "gray-0 80%"
+dim = 70
+border = "gray-0 7%"
+shade = "gray-0 7%"
+header-shade = "gray-0 12%"
+header-darker-shade = "gray-0 12%"
+card-shade = "gray-0 7%"
+scrollbar-outline = "gray-100"
 
-# Accents: background, the text on it, and standalone accent text, for dark
-# and light themes. Values from libadwaita 1.10's documentation; white is
-# ours and turns black on light themes.
-
+# Accents (D74): background, the text on it, and standalone accent text on
+# the theme's surfaces, for dark and light themes. libadwaita's nine hues
+# at tone 48, so white text on them reaches AA (4.9:1), which libadwaita's
+# own do not (3.0 to 4.4:1); yellow light, with dark text, as libadwaita
+# keeps its warning color; standalone text at tone 84 on dark themes and
+# 40 on light ones. White is ours and turns black on light themes.
 [accent-blue]
-dark-background = "#3584e4"
-dark-foreground = "#ffffff"
-dark-text = "#81d0ff"
-light-background = "#3584e4"
-light-foreground = "#ffffff"
-light-text = "#0461be"
+dark-background = "blue-48"
+dark-foreground = "gray-100"
+dark-text = "blue-84"
+light-background = "blue-48"
+light-foreground = "gray-100"
+light-text = "blue-40"
 
 [accent-teal]
-dark-background = "#2190a4"
-dark-foreground = "#ffffff"
-dark-text = "#7bdff4"
-light-background = "#2190a4"
-light-foreground = "#ffffff"
-light-text = "#007184"
+dark-background = "teal-48"
+dark-foreground = "gray-100"
+dark-text = "teal-84"
+light-background = "teal-48"
+light-foreground = "gray-100"
+light-text = "teal-40"
 
 [accent-green]
-dark-background = "#3a944a"
-dark-foreground = "#ffffff"
-dark-text = "#8de698"
-light-background = "#3a944a"
-light-foreground = "#ffffff"
-light-text = "#15772e"
+dark-background = "green-48"
+dark-foreground = "gray-100"
+dark-text = "green-84"
+light-background = "green-48"
+light-foreground = "gray-100"
+light-text = "green-40"
 
 [accent-yellow]
-dark-background = "#c88800"
-dark-foreground = "#ffffff"
-dark-text = "#ffc057"
-light-background = "#c88800"
-light-foreground = "#ffffff"
-light-text = "#905300"
+dark-background = "yellow-80"
+dark-foreground = "gray-0 80%"
+dark-text = "yellow-84"
+light-background = "yellow-80"
+light-foreground = "gray-0 80%"
+light-text = "yellow-40"
 
 [accent-orange]
-dark-background = "#ed5b00"
-dark-foreground = "#ffffff"
-dark-text = "#ff9c5b"
-light-background = "#ed5b00"
-light-foreground = "#ffffff"
-light-text = "#b62200"
+dark-background = "orange-48"
+dark-foreground = "gray-100"
+dark-text = "orange-84"
+light-background = "orange-48"
+light-foreground = "gray-100"
+light-text = "orange-40"
 
 [accent-red]
-dark-background = "#e62d42"
-dark-foreground = "#ffffff"
-dark-text = "#ff888c"
-light-background = "#e62d42"
-light-foreground = "#ffffff"
-light-text = "#c00023"
+dark-background = "red-48"
+dark-foreground = "gray-100"
+dark-text = "red-84"
+light-background = "red-48"
+light-foreground = "gray-100"
+light-text = "red-40"
 
 [accent-pink]
-dark-background = "#d56199"
-dark-foreground = "#ffffff"
-dark-text = "#ffa0d8"
-light-background = "#d56199"
-light-foreground = "#ffffff"
-light-text = "#a2326c"
+dark-background = "pink-48"
+dark-foreground = "gray-100"
+dark-text = "pink-84"
+light-background = "pink-48"
+light-foreground = "gray-100"
+light-text = "pink-40"
 
 [accent-purple]
-dark-background = "#9141ac"
-dark-foreground = "#ffffff"
-dark-text = "#fba7ff"
-light-background = "#9141ac"
-light-foreground = "#ffffff"
-light-text = "#8939a4"
+dark-background = "purple-48"
+dark-foreground = "gray-100"
+dark-text = "purple-84"
+light-background = "purple-48"
+light-foreground = "gray-100"
+light-text = "purple-40"
 
 [accent-slate]
-dark-background = "#6f8396"
-dark-foreground = "#ffffff"
-dark-text = "#bbd1e5"
-light-background = "#6f8396"
-light-foreground = "#ffffff"
-light-text = "#526678"
+dark-background = "slate-48"
+dark-foreground = "gray-100"
+dark-text = "slate-84"
+light-background = "slate-48"
+light-foreground = "gray-100"
+light-text = "slate-40"
 
 [accent-white]
-dark-background = "#ffffff"
-dark-foreground = "#000000"
-dark-text = "#ffffff"
-light-background = "#000000"
-light-foreground = "#ffffff"
-light-text = "#000000"
+dark-background = "gray-100"
+dark-foreground = "gray-0"
+dark-text = "gray-100"
+light-background = "gray-0"
+light-foreground = "gray-100"
+light-text = "gray-0"
+
+# Status colors, as the accents: success green, warning yellow with dark
+# text, error red, which also marks what destroys
+
+[status-success]
+dark-background = "green-48"
+dark-foreground = "gray-100"
+dark-text = "green-84"
+light-background = "green-48"
+light-foreground = "gray-100"
+light-text = "green-40"
+
+[status-warning]
+dark-background = "yellow-80"
+dark-foreground = "gray-0 80%"
+dark-text = "yellow-84"
+light-background = "yellow-80"
+light-foreground = "gray-0 80%"
+light-text = "yellow-40"
+
+[status-error]
+dark-background = "red-48"
+dark-foreground = "gray-100"
+dark-text = "red-84"
+light-background = "red-48"
+light-foreground = "gray-100"
+light-text = "red-40"
+
+# Layer color labels: tone 70 on dark themes and 48 on light ones, at
+# least 3:1 against the panels of every theme
+[tags]
+dark-red = "red-70"
+light-red = "red-48"
+dark-orange = "orange-70"
+light-orange = "orange-48"
+dark-yellow = "yellow-70"
+light-yellow = "yellow-48"
+dark-green = "green-70"
+light-green = "green-48"
+dark-blue = "blue-70"
+light-blue = "blue-48"
+dark-violet = "purple-70"
+light-violet = "purple-48"
+dark-gray = "gray-70"
+light-gray = "gray-50"
+
+# The palette: every color above comes from these tones. A tone is named
+# by its lightness, CIELAB L* from 0 (black) to 100 (white), so the
+# contrast of two tones follows from their names alone, whatever their
+# hues: white text needs a tone of 49 or less for AA, black text one of 49
+# or more. Grays are neutral, the 8-bit gray nearest that L*. A hue's tone
+# keeps its family's Oklch hue and as much chroma as sRGB holds, up to its
+# family's most. Add a tone the same way.
+
+[tones.gray]
+0 = "#000000"
+4 = "#0e0e0e"
+6 = "#131313"
+10 = "#1b1b1b"
+11 = "#1d1d1d"
+12 = "#1f1f1f"
+13 = "#222222"
+17 = "#2a2a2a"
+19 = "#2e2e2e"
+20 = "#303030"
+22 = "#353535"
+23 = "#373737"
+24 = "#393939"
+27 = "#404040"
+30 = "#474747"
+32 = "#4b4b4b"
+33 = "#4e4e4e"
+34 = "#505050"
+40 = "#5e5e5e"
+50 = "#777777"
+60 = "#919191"
+70 = "#ababab"
+80 = "#c6c6c6"
+87 = "#dadada"
+90 = "#e2e2e2"
+93 = "#ebebeb"
+95 = "#f1f1f1"
+96 = "#f3f3f3"
+98 = "#f9f9f9"
+100 = "#ffffff"
+
+# hue 255.3, chroma up to 0.164: libadwaita's blue, #3584e4
+[tones.blue]
+10 = "#001b3e"
+20 = "#002f64"
+30 = "#00468d"
+40 = "#005db8"
+48 = "#2072d0"
+60 = "#4392f3"
+66 = "#59a2ff"
+70 = "#6faeff"
+75 = "#88bcff"
+80 = "#a0c9ff"
+84 = "#b4d4ff"
+90 = "#d0e4ff"
+95 = "#e8f2ff"
+
+# hue 213.1, chroma up to 0.098: libadwaita's teal, #2190a4
+[tones.teal]
+10 = "#001f25"
+20 = "#00363f"
+30 = "#004e5b"
+40 = "#006878"
+48 = "#007d90"
+60 = "#349db1"
+66 = "#47adc2"
+70 = "#54b8cd"
+75 = "#62c6db"
+80 = "#71d4e9"
+84 = "#7ce0f5"
+90 = "#a3eeff"
+95 = "#d4f7ff"
+
+# hue 147.0, chroma up to 0.139: libadwaita's green, #3a944a
+[tones.green]
+10 = "#002106"
+20 = "#00390f"
+30 = "#00531a"
+40 = "#006e25"
+48 = "#258239"
+60 = "#49a258"
+66 = "#5ab367"
+70 = "#65be71"
+75 = "#73cc7f"
+80 = "#81da8c"
+84 = "#8ce597"
+90 = "#9df7a7"
+95 = "#c5ffca"
+
+# hue 75.6, chroma up to 0.142: libadwaita's yellow, #c88800
+[tones.yellow]
+10 = "#291800"
+20 = "#442b00"
+30 = "#614000"
+40 = "#805600"
+48 = "#9a6800"
+60 = "#c38400"
+66 = "#d5941f"
+70 = "#e09f30"
+75 = "#eeac41"
+80 = "#fdba51"
+84 = "#ffc878"
+90 = "#ffddaf"
+95 = "#ffeed8"
+
+# hue 42.4, chroma up to 0.196: libadwaita's orange, #ed5b00
+[tones.orange]
+10 = "#360f00"
+20 = "#591d00"
+30 = "#7e2c00"
+40 = "#a53d00"
+48 = "#c54a00"
+60 = "#f56213"
+66 = "#ff793f"
+70 = "#ff8c5d"
+75 = "#ffa17c"
+80 = "#ffb598"
+84 = "#ffc5ae"
+90 = "#ffdbcd"
+95 = "#ffede6"
+
+# hue 21.6, chroma up to 0.217: libadwaita's red, #e62d42
+[tones.red]
+10 = "#410008"
+20 = "#680013"
+30 = "#92001f"
+40 = "#bf002b"
+48 = "#dd213b"
+60 = "#ff525c"
+66 = "#ff7576"
+70 = "#ff8887"
+75 = "#ff9e9c"
+80 = "#ffb3b0"
+84 = "#ffc3c0"
+90 = "#ffdad8"
+95 = "#ffedec"
+
+# hue 352.2, chroma up to 0.158: libadwaita's pink, #d56199
+[tones.pink]
+10 = "#3d0023"
+20 = "#63003c"
+30 = "#861455"
+40 = "#a3336d"
+48 = "#ba4981"
+60 = "#de69a1"
+66 = "#f079b1"
+70 = "#fc84bc"
+75 = "#ff99c7"
+80 = "#ffafd1"
+84 = "#ffc0da"
+90 = "#ffd8e8"
+95 = "#ffecf3"
+
+# hue 316.7, chroma up to 0.175: libadwaita's purple, #9141ac
+[tones.purple]
+10 = "#340043"
+20 = "#55006b"
+30 = "#711e8a"
+40 = "#8b3aa5"
+48 = "#a050bc"
+60 = "#c170de"
+66 = "#d280ef"
+70 = "#dd8bfb"
+75 = "#e59eff"
+80 = "#eab2ff"
+84 = "#eec2ff"
+90 = "#f5d9ff"
+95 = "#faecff"
+
+# hue 247.1, chroma up to 0.037: libadwaita's slate, #6f8396
+[tones.slate]
+10 = "#0c1d2c"
+20 = "#203242"
+30 = "#36495a"
+40 = "#4d6072"
+48 = "#617487"
+60 = "#7f93a6"
+66 = "#8ea3b7"
+70 = "#99aec2"
+75 = "#a6bbd0"
+80 = "#b4c9de"
+84 = "#bed4e9"
+90 = "#cfe5fa"
+95 = "#e5f2ff"

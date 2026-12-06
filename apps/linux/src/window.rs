@@ -122,6 +122,19 @@ impl Window {
             &style,
             gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
+        // a provider answers media queries with its own settings, not the
+        // desktop's; libadwaita's are its style manager's
+        let follow = |manager: &adw::StyleManager, style: &gtk::CssProvider| {
+            style.set_prefers_contrast(if manager.is_high_contrast() {
+                gtk::InterfaceContrast::More
+            } else {
+                gtk::InterfaceContrast::NoPreference
+            });
+        };
+        let manager = adw::StyleManager::default();
+        follow(&manager, &style);
+        let followed = style.clone();
+        manager.connect_high_contrast_notify(move |manager| follow(manager, &followed));
 
         let this = Rc::new(Self {
             shell: window,
