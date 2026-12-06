@@ -9,7 +9,7 @@ Status: accepted
 - **Pull requests are the record.** One branch and one pull request per issue. The pull request closes its issue and says what changed, why, and how it was tested.
 - **Decisions.** A decision that binds later work is debated in an issue labeled `decision` and recorded in `docs/decisions/` by the pull request that adopts it. Changing one takes a pull request.
 - **Merging.** Squash merges only, with the pull request's title as the commit subject. CI checks the title together with the " (#N)" GitHub appends, against the same rules the commit hook applies. Every changed file needs an approval from one of its code owners other than the author; the maintainer may merge their own once the checks pass. The names check runs on every text on GitHub (decision 0028). `CODEOWNERS` sends changes to the core and the native interfaces to their teams, and everything else to the maintainer, the project's rules and every Cargo manifest included. The maintainer belongs to every team, so a change by a team's only other member still has an owner to approve it.
-- **Credit.** `Co-authored-by` lines that GitHub adds for people who have commits in a pull request may stay. Attribution to tools never appears.
+- **Credit.** Trailers such as `Co-authored-by` stay, whether GitHub adds them for people who have commits in a pull request or an author's tool adds them; attribution to tools is the author's choice.
 
 ## Why
 

@@ -143,7 +143,7 @@ Do not write:
 The hooks in `.githooks/` run for every commit and push in every worktree:
 
 - before a commit: formatting, and the names check on what is staged;
-- on the message: a subject under 70 characters, a blank line after it, no trailer, the names check;
+- on the message: a subject under 70 characters, a blank line after it, the names check;
 - before a push: `cargo xtask check --fast`.
 
 On GitHub, the Text workflow holds pull request titles to the same message rules, and runs the names check on everything that lands in the repository and everything the project's own people write there ([0028](docs/decisions/0028-names-list.md)). Fix what a check reports instead of getting round it.
@@ -156,7 +156,7 @@ Work lives on GitHub ([0027](docs/decisions/0027-github-workflow.md)): issues ar
 - **Reports** (bugs, file compatibility, feature requests) arrive with the `triage` label. Triage confirms one, labels its area, and either gives it a milestone or leaves it open for anyone to take.
 - **Tasks** are written so someone can start cold: the goal, what done means and which tests show it, what is out of scope, the files likely touched, the decisions and docs that apply. Dependencies are "blocked by" links; a large feature splits into sub-issues. When core and interface work depend on each other, the parent issue first fixes the data that crosses the facade, so both can start.
 - **Decisions** are settled in an issue labeled `decision` and recorded in `docs/decisions/` by the pull request that adopts them. Changing a record or `docs/behavior.md` is a decision first. Where a decision's wording does not fit a case, follow its intent and say so.
-- **Branches and commits.** One branch per issue; a small fix, such as a typo or a broken link, can go straight to a pull request. Commit subjects are imperative and under 70 characters, with a short body saying why when it is not obvious; no trailers, and no attribution to tools anywhere.
+- **Branches and commits.** One branch per issue; a small fix, such as a typo or a broken link, can go straight to a pull request. Commit subjects are imperative and under 70 characters, with a short body saying why when it is not obvious. Trailers, a tool's attribution among them, are the author's choice.
 - **Pull requests** are small, have one purpose, close their issue, and say what changed, why, how it was tested and what was not verified. The title becomes the commit subject on `main`: imperative, plain, at most 60 characters. The docs, a decision record and the changelog's Unreleased section change in the same pull request as the code they describe.
 - **Merging** is a squash merge, once the checks pass and every changed file has an approval from one of its owners in `.github/CODEOWNERS` other than the author. The maintainer may merge their own pull request once its checks pass. Nobody pushes to `main` directly, and it is never force-pushed.
 
@@ -176,7 +176,7 @@ Every pull request is reviewed against its issue and this file: correctness, tes
 
 Working with an agent is optional; everything in this file applies to it as to anyone.
 
-- **An agent asks before every commit, push, issue, pull request and other change on GitHub:** one question per commit, each `git commit` and `git push` a command of its own, so its person reviews everything that enters history or goes public. Before asking, it says what good practice calls for and whether the action follows it. The committed settings (`.claude/settings.json`, `.codex/rules/approvals.rules`) make those commands prompt and turn off attribution to tools; personal settings may add to them, never loosen them.
+- **An agent asks before every commit, push, issue, pull request and other change on GitHub:** one question per commit, each `git commit` and `git push` a command of its own, so its person reviews everything that enters history or goes public. Before asking, it says what good practice calls for and whether the action follows it. The committed settings (`.claude/settings.json`, `.codex/rules/approvals.rules`) make those commands prompt and keep links to agent sessions out of commits and pull requests; personal settings may add to them, never loosen them.
 - **An agent works within its person's role** ("Changes"): from a fork without write access, and never taking its person's agreement for the maintainer's approval unless they are the maintainer; what needs the maintainer is asked in the issue.
 - **An agent says what it verified and what it did not** at the end of every task.
 - **Memory** is each contributor's own, in `.agents/local/memory/` of their checkout, which git ignores: one file per fact, indexed by `MEMORY.md`, read at the start of a session and kept current. Where the location is a setting, the contributor's own settings point it there (`autoMemoryDirectory` in `.claude/settings.local.json`, an absolute path).

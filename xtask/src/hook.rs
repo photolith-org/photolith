@@ -101,35 +101,7 @@ fn message_problems(lines: &[&str]) -> Vec<String> {
     if lines.get(1).is_some_and(|line| !line.trim().is_empty()) {
         problems.push("leave a blank line after the subject".to_owned());
     }
-    for token in trailers(lines) {
-        problems.push(format!("no trailer may close the message, not `{token}:`"));
-    }
     problems
-}
-
-/// Extracts trailer keys when the final paragraph consists exclusively of `Token: value` lines.
-fn trailers<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    let end = lines
-        .iter()
-        .rposition(|line| !line.trim().is_empty())
-        .map_or(0, |last| last + 1);
-    let written = lines.get(..end).unwrap_or_default();
-    // Single-paragraph messages contain only a subject, no trailer block.
-    let Some(blank) = written.iter().rposition(|line| line.trim().is_empty()) else {
-        return Vec::new();
-    };
-    let last = written.get(blank + 1..).unwrap_or_default();
-    let tokens: Option<Vec<&str>> = last.iter().map(|line| token(line)).collect();
-    tokens.unwrap_or_default()
-}
-
-fn token(line: &str) -> Option<&str> {
-    let (token, value) = line.split_once(": ")?;
-    let shaped = !token.is_empty()
-        && token
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '-');
-    (shaped && !value.trim().is_empty()).then_some(token)
 }
 
 fn pre_push() -> Result<()> {
@@ -164,18 +136,20 @@ mod tests {
     }
 
     #[test]
-    fn a_trailer_is_refused() {
-        let message = "Subject\n\nBody.\n\nCo-authored-by: Someone <s@example.org>\n";
-        assert_eq!(problems(message).len(), 1, "{:?}", problems(message));
-        let signed = "Subject\n\nBody.\n\nSigned-off-by: A Person <a@example.org>\n";
-        assert_eq!(problems(signed).len(), 1, "{:?}", problems(signed));
-        assert!(problems("Subject\n\nBody.\n\nSee the format specification.\n").is_empty());
+    fn a_trailer_is_the_authors_choice() {
+        for trailer in [
+            "Co-authored-by: Someone <s@example.org>",
+            "Assisted-by: A tool",
+            "Signed-off-by: A Person <a@example.org>",
+        ] {
+            let message = format!("Subject\n\nBody.\n\n{trailer}\n");
+            assert!(problems(&message).is_empty(), "{:?}", problems(&message));
+        }
     }
 
     #[test]
     fn comments_and_what_follows_the_scissors_are_not_the_message() {
-        let message =
-            format!("Subject\n# a comment\n\n{SCISSORS}\ndiff --git a/x b/x\nCo-authored-by: x\n");
+        let message = format!("Subject\n# a comment\n{SCISSORS}\ndiff --git a/x b/x\n");
         assert!(problems(&message).is_empty(), "{:?}", problems(&message));
     }
 }

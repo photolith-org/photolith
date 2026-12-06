@@ -6,7 +6,7 @@ The project is licensed GPL-3.0-or-later. Source files carry an SPDX header nami
 
 ## Why
 
-A shared holder line needs no per-file names. Contributions to a public repository on GitHub come under the repository's license by GitHub's terms, so commits carry no sign-off line.
+A shared holder line needs no per-file names. Contributions to a public repository on GitHub come under the repository's license by GitHub's terms, so commits need no sign-off line.
 
 ## Rejected
 
