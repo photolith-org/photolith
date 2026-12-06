@@ -10,13 +10,14 @@
 //! blurred image with transparency effects on; the panels stay opaque.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use photolith::{
-    Board, Change, Chord, Command, DocumentId, DocumentsState, LayoutState, NoticeId, NoticesState,
-    Region, Side, TokenEntry, Topic, ViewState,
+    Board, Change, Command, DocumentId, DocumentsState, KeyLayout, KeyPress, LayoutState,
+    Modifiers, NoticeId, NoticesState, Region, Side, TokenEntry, Topic, ViewState,
 };
 
 use crate::bridge;
@@ -471,13 +472,59 @@ fn cover(page: &adw::TabPage, covers: Covers) {
     }
 }
 
+/// The rows of letter keys: the code of each row's first key, and the
+/// letters on a US keyboard. [Linux, `input-event-codes.h`, and the 8 that
+/// XKB adds]
+const LETTER_KEYS: [(u32, &str); 3] = [(24, "QWERTYUIOP"), (38, "ASDFGHJKL"), (52, "ZXCVBNM")];
+
+/// The name of the place of the key with `code`, when it is a letter key.
+fn place(code: u32) -> Option<String> {
+    LETTER_KEYS.iter().find_map(|(first, letters)| {
+        let index = usize::try_from(code.checked_sub(*first)?).ok()?;
+        let letter = letters.chars().nth(index)?;
+        Some(format!("Key{letter}"))
+    })
+}
+
+/// Whether the layout in use, `current` of those `display` was given, has
+/// Latin letters, for the key with `code`. One with an `a` has them.
+fn layout(display: &gdk::Display, current: u32, code: u32) -> KeyLayout {
+    let latin = display.map_keyval(gdk::Key::a).unwrap_or_default();
+    let latin: Vec<i32> = latin.iter().map(gdk::KeymapKey::group).collect();
+    if latin
+        .iter()
+        .any(|group| u32::try_from(*group) == Ok(current))
+    {
+        return KeyLayout::Latin;
+    }
+    let Some(&first) = latin.iter().min() else {
+        return KeyLayout::Without;
+    };
+    let keys = display.map_keycode(code).unwrap_or_default();
+    let key = keys
+        .iter()
+        .find(|(key, _)| key.group() == first && key.level() == 0);
+    KeyLayout::Beside {
+        typed: key.and_then(|(_, key)| key.to_unicode()),
+    }
+}
+
 /// Hands the core the keys that nothing in `window` takes, unless the
 /// focus is where they are typed or chosen from: a text field, a popover or
 /// a dialog.
 fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
+    // GTK does not tell a key held down from one pressed again
+    let down: Rc<RefCell<HashSet<u32>>> = Rc::default();
+    let released = Rc::clone(&down);
+    keys.connect_key_released(move |_, _, code, _| {
+        released.borrow_mut().remove(&code);
+    });
+    // what is let go over another window is never released here
+    let left = Rc::clone(&down);
+    window.connect_is_active_notify(move |_| left.borrow_mut().clear());
     let window = window.downgrade();
-    keys.connect_key_pressed(move |_, key, _, held| {
+    keys.connect_key_pressed(move |keys, key, code, held| {
         let Some(window) = window.upgrade() else {
             return glib::Propagation::Proceed;
         };
@@ -490,16 +537,23 @@ fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
         let system = gdk::ModifierType::SUPER_MASK
             | gdk::ModifierType::HYPER_MASK
             | gdk::ModifierType::META_MASK;
-        if !taken
-            && !held.intersects(system)
-            && let Some(name) = key.name()
-        {
-            bridge::key(Chord {
-                primary: held.contains(gdk::ModifierType::CONTROL_MASK),
-                shift: held.contains(gdk::ModifierType::SHIFT_MASK),
-                alt: held.contains(gdk::ModifierType::ALT_MASK),
-                key: name.into(),
-            });
+        if !taken && !held.intersects(system) {
+            let (typed, place) = (key.to_unicode(), place(code));
+            let repeated = !down.borrow_mut().insert(code);
+            // a modifier alone is neither
+            if typed.is_some() || place.is_some() {
+                bridge::key(KeyPress {
+                    typed,
+                    layout: layout(&WidgetExt::display(&window), keys.group(), code),
+                    place,
+                    modifiers: Modifiers {
+                        primary: held.contains(gdk::ModifierType::CONTROL_MASK),
+                        shift: held.contains(gdk::ModifierType::SHIFT_MASK),
+                        alt: held.contains(gdk::ModifierType::ALT_MASK),
+                    },
+                    repeated,
+                });
+            }
         }
         glib::Propagation::Proceed
     });
@@ -533,4 +587,28 @@ pub(crate) fn choose_file(window: &adw::ApplicationWindow) {
             Err(error) => log::warn!("the file dialog failed: {error}"),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+
+    #[test]
+    fn letter_keys_have_their_places_and_other_keys_none() {
+        for (code, name) in [
+            (24, "KeyQ"),
+            (33, "KeyP"),
+            (38, "KeyA"),
+            (46, "KeyL"),
+            (52, "KeyZ"),
+            (55, "KeyV"),
+            (58, "KeyM"),
+        ] {
+            assert_eq!(place(code).as_deref(), Some(name));
+        }
+        // the keys beside each row, and codes no key has
+        for code in [0, 23, 34, 37, 47, 51, 59, u32::MAX] {
+            assert_eq!(place(code), None, "{code}");
+        }
+    }
 }

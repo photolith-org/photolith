@@ -26,9 +26,9 @@ use crate::command::{
     Position, Ticket, ZoomChange,
 };
 use crate::error::Error;
-use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
+use crate::input::{InputEvent, KeyPress, Phase, Scroll, ScrollUnit};
 use crate::layout;
-use crate::menu::{self, Chord};
+use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage, render_error};
 use crate::pool::{Pool, Urgency};
 use crate::preferences::{PreferenceValue, Preferences, Refusal};
@@ -60,7 +60,7 @@ pub(crate) enum Input {
         events: Vec<InputEvent>,
     },
     /// A key was pressed.
-    Key(Chord),
+    Key(KeyPress),
     /// An open job reached a stage or advanced within it.
     JobAdvanced {
         job: JobId,
@@ -311,7 +311,7 @@ impl Application {
     }
 
     /// Does what `pressed` is for, as the command a click would send.
-    fn key(&mut self, pressed: &Chord) {
+    fn key(&mut self, pressed: &KeyPress) {
         if let Some(tool) = self.toolbox.chosen_by(pressed)
             && let Err(rejection) = self.command(Command::ToolSelect { tool })
         {

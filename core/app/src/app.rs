@@ -13,8 +13,7 @@ use crate::application::{Application, Input, Wiring};
 use crate::board::{Board, Signal};
 
 use crate::command::{Command, DocumentId, Environment, Ticket};
-use crate::input::InputEvent;
-use crate::menu::Chord;
+use crate::input::{InputEvent, KeyPress};
 use crate::pool::Pool;
 use crate::services::{Clock, Files, Store};
 
@@ -135,7 +134,7 @@ impl App {
     /// # Errors
     ///
     /// Refused when the core is behind by many inputs or has stopped.
-    pub fn key(&self, pressed: Chord) -> Result<(), Refused> {
+    pub fn key(&self, pressed: KeyPress) -> Result<(), Refused> {
         self.mailbox.offer(Input::Key(pressed))
     }
 

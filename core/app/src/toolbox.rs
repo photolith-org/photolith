@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
-use crate::menu::Chord;
+use crate::input::KeyPress;
 use crate::text::{Message, Text};
 use crate::topics::Rejection;
 
@@ -638,11 +638,13 @@ impl Toolbox {
     /// The tool that `pressed` puts in use instead of the current one: the
     /// one its slot shows or, with Shift while that is in use, the slot's
     /// next one that can be chosen. `None` when it changes nothing.
-    pub(crate) fn chosen_by(&self, pressed: &Chord) -> Option<Tool> {
-        if pressed.primary || pressed.alt {
+    pub(crate) fn chosen_by(&self, pressed: &KeyPress) -> Option<Tool> {
+        let held = pressed.modifiers;
+        // a key held down would go round its slot's tools
+        if pressed.repeated || held.primary || held.alt {
             return None;
         }
-        let key = pressed.key.to_lowercase();
+        let key = pressed.letter()?.to_string();
         let (slot, (_, tools)) = SLOTS
             .iter()
             .enumerate()
@@ -654,7 +656,7 @@ impl Toolbox {
             .collect();
         let front = self.fronts.get(slot)?;
         let at = open.iter().position(|tool| tool == front)?;
-        let step = usize::from(pressed.shift && *front == self.active);
+        let step = usize::from(held.shift && *front == self.active);
         let tool = *open.get((at + step) % open.len())?;
         (tool != self.active).then_some(tool)
     }
@@ -748,15 +750,30 @@ mod tests {
 
     use super::{Gate, SLOTS, Tool, Toolbox};
     use crate::catalog::Catalog;
-    use crate::menu::Chord;
+    use crate::input::{KeyLayout, KeyPress, Modifiers};
     use crate::topics::Rejection;
 
-    fn pressed(key: &str, shift: bool) -> Chord {
-        Chord {
-            primary: false,
-            shift,
-            alt: false,
-            key: key.to_owned(),
+    fn pressed(key: &str, shift: bool) -> KeyPress {
+        KeyPress {
+            typed: key.chars().next(),
+            layout: KeyLayout::Latin,
+            place: None,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            repeated: false,
+        }
+    }
+
+    #[test]
+    fn a_key_held_down_chooses_once() {
+        let toolbox = Toolbox::default();
+        for shift in [false, true] {
+            let mut key = pressed("m", shift);
+            assert_eq!(toolbox.chosen_by(&key), Some(Tool::RectangularMarquee));
+            key.repeated = true;
+            assert_eq!(toolbox.chosen_by(&key), None);
         }
     }
 
@@ -816,16 +833,17 @@ mod tests {
         let toolbox = Toolbox::default();
         // the tool in use stays
         assert_eq!(toolbox.chosen_by(&pressed("v", false)), None);
-        for key in ["", "5", "F5", "mm", "Return"] {
+        for key in ["", "5", " ", "\r", ",", "é"] {
             assert_eq!(toolbox.chosen_by(&pressed(key, false)), None, "{key}");
         }
         for (primary, alt) in [(true, false), (false, true)] {
-            let chord = Chord {
+            let mut shortcut = pressed("m", false);
+            shortcut.modifiers = Modifiers {
                 primary,
                 alt,
-                ..pressed("m", false)
+                shift: false,
             };
-            assert_eq!(toolbox.chosen_by(&chord), None);
+            assert_eq!(toolbox.chosen_by(&shortcut), None);
         }
     }
 

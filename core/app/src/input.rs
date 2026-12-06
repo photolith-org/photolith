@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Raw input on a view, as a UI reports it: what happened and where, in
-//! device pixels. The core decides what it means.
+//! device pixels; and keys. The core decides what it means.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,67 @@ pub struct Modifiers {
     pub shift: bool,
     /// Alt, or Option.
     pub alt: bool,
+}
+
+/// A key pressed outside text fields, menus and dialogs, as a UI reports
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPress {
+    /// The character it types in the layout in use, if it types one.
+    pub typed: Option<char>,
+    /// Whether the layout in use has Latin letters, and what to go by if not.
+    pub layout: KeyLayout,
+    /// Where on the keyboard it is, under the name the W3C's UI Events
+    /// `code` values give that place whatever the layout: `KeyV`. `None`
+    /// for a place the UI does not name.
+    pub place: Option<String>,
+    /// The modifier keys held.
+    pub modifiers: Modifiers,
+    /// Whether the key was held already, and only repeats.
+    pub repeated: bool,
+}
+
+/// Whether the keyboard layout in use has Latin letters. It is the layout
+/// that counts, not the character typed: where there are no Latin letters,
+/// a letter's key may type a sign, as W does in the Hebrew layout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "letters", rename_all = "kebab-case")]
+pub enum KeyLayout {
+    /// It has.
+    Latin,
+    /// It has none, and another of the user's layouts has.
+    Beside {
+        /// What the key types there without Shift, in the first such
+        /// layout; `None` for nothing.
+        typed: Option<char>,
+    },
+    /// None of the user's layouts has, as far as the UI can tell.
+    Without,
+}
+
+impl KeyPress {
+    /// The letter, `a` to `z`, that the press stands for: the one it types
+    /// or, in a layout without Latin letters, the one it types in the
+    /// user's Latin layout, and without such a layout the one in its place
+    /// on a US keyboard. A layout with Latin letters has `a` to `z` on keys
+    /// of their own, so its other characters stand for none.
+    pub(crate) fn letter(&self) -> Option<char> {
+        let letter = match (self.typed, &self.layout) {
+            // the letter i, as the Turkish alphabet writes its two
+            (Some('ı' | 'İ'), _) => 'i',
+            (Some(typed), _) if typed.is_ascii_alphabetic() => typed,
+            (_, KeyLayout::Latin) => return None,
+            (_, KeyLayout::Beside { typed }) => (*typed)?,
+            (_, KeyLayout::Without) => {
+                let mut name = self.place.as_deref()?.strip_prefix("Key")?.chars();
+                let letter = name.next()?;
+                name.next().is_none().then_some(letter)?
+            }
+        };
+        letter
+            .is_ascii_alphabetic()
+            .then(|| letter.to_ascii_lowercase())
+    }
 }
 
 /// What a scroll's amounts count.
