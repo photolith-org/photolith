@@ -14,6 +14,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use photolith::{Panel, PanelEntry, TabGap};
 
+use crate::canvas::narrow;
 use crate::icon;
 use crate::style::class;
 
@@ -21,6 +22,7 @@ mod imp {
     use adw::prelude::*;
     use adw::subclass::prelude::*;
     use gtk::glib;
+    use photolith::{Want, fit_tabs, tabs_width};
 
     use crate::metrics::TAB_LEAST;
 
@@ -55,11 +57,8 @@ mod imp {
                 let natural = high.map(|(_, nat, ..)| nat).max().unwrap_or(0);
                 return (least, natural, -1, -1);
             }
-            let front = tabs.get(front(tabs)).map_or(0, floor);
-            let list = if tabs.len() > 1 { natural(more) } else { 0 };
-            let least = front + list;
-            let whole: i32 = tabs.iter().map(natural).sum();
-            (least, whole.max(least), -1, -1)
+            let (least, whole) = tabs_width(&wants(tabs), front(tabs), natural(more));
+            (least, whole, -1, -1)
         }
 
         fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
@@ -67,46 +66,20 @@ mod imp {
             let Some((more, tabs)) = children.split_last() else {
                 return;
             };
-            let naturals: Vec<i32> = tabs.iter().map(natural).collect();
-            let floors: Vec<i32> = tabs.iter().map(floor).collect();
-            let (shown, room) = if floors.iter().sum::<i32>() <= width {
-                (vec![true; tabs.len()], width)
-            } else {
-                // the tab in front first, then the others in order while
-                // they fit beside the drop-down at their least
-                let room = width - natural(more);
-                let front = front(tabs);
-                let mut used = floors.get(front).copied().unwrap_or(0);
-                let mut shown = vec![false; tabs.len()];
-                if let Some(slot) = shown.get_mut(front) {
-                    *slot = true;
-                }
-                for (index, floor) in floors.iter().enumerate() {
-                    if index == front {
-                        continue;
-                    }
-                    if used + floor > room {
-                        break;
-                    }
-                    shown[index] = true;
-                    used += floor;
-                }
-                (shown, room)
-            };
-            let widths = share(&naturals, &floors, &shown, room);
+            let widths = fit_tabs(&wants(tabs), front(tabs), natural(more), width);
             // in order from the start of the line, mirrored right to left
             let rtl = widget.direction() == gtk::TextDirection::Rtl;
             let from_start = |x: i32, wide: i32| if rtl { width - x - wide } else { x };
             let mut x = 0;
-            for ((tab, show), wide) in tabs.iter().zip(&shown).zip(widths) {
-                tab.set_child_visible(*show);
-                if *show {
+            for (tab, wide) in tabs.iter().zip(&widths) {
+                tab.set_child_visible(wide.is_some());
+                if let Some(wide) = *wide {
                     let at = from_start(x, wide);
                     tab.size_allocate(&gtk::Allocation::new(at, 0, wide, height), -1);
                     x += wide;
                 }
             }
-            let hidden = shown.contains(&false);
+            let hidden = widths.contains(&None);
             more.set_child_visible(hidden);
             if hidden {
                 let wide = natural(more);
@@ -116,11 +89,20 @@ mod imp {
         }
     }
 
-    /// The least `tab` is cut down to: the least width, unless its name is
-    /// shorter, and never under what it can be drawn in.
-    fn floor(tab: &gtk::Widget) -> i32 {
-        let (min, nat, ..) = tab.measure(gtk::Orientation::Horizontal, -1);
-        nat.min(TAB_LEAST).max(min)
+    /// What each tab asks of the row: whole, and the least it is cut down
+    /// to, which is the least width unless its name is shorter, and never
+    /// under what it can be drawn in.
+    fn wants(tabs: &[gtk::Widget]) -> Vec<Want> {
+        tabs.iter()
+            .map(|tab| {
+                let (min, nat, ..) = tab.measure(gtk::Orientation::Horizontal, -1);
+                Want {
+                    least: nat.min(TAB_LEAST).max(min),
+                    natural: nat.max(min),
+                    given: None,
+                }
+            })
+            .collect()
     }
 
     fn children(widget: &gtk::Widget) -> Vec<gtk::Widget> {
@@ -140,38 +122,6 @@ mod imp {
     fn natural(widget: &gtk::Widget) -> i32 {
         let (min, nat, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
         nat.max(min)
-    }
-
-    /// The widths of the shown tabs in `room`: each its floor, and what is
-    /// left shared out toward their whole widths, in proportion to what
-    /// each lacks. Hidden tabs get nothing.
-    pub(super) fn share(naturals: &[i32], floors: &[i32], shown: &[bool], room: i32) -> Vec<i32> {
-        let visible = || {
-            shown
-                .iter()
-                .zip(naturals.iter().zip(floors))
-                .filter(|(show, _)| **show)
-        };
-        let base: i32 = visible().map(|(_, (_, floor))| floor).sum();
-        let lack: i32 = visible().map(|(_, (natural, floor))| natural - floor).sum();
-        let spare = (room - base).clamp(0, lack);
-        naturals
-            .iter()
-            .zip(floors)
-            .zip(shown)
-            .map(|((natural, floor), show)| {
-                if !show {
-                    return 0;
-                }
-                let more = if lack > 0 {
-                    i32::try_from(i64::from(natural - floor) * i64::from(spare) / i64::from(lack))
-                        .unwrap_or(0)
-                } else {
-                    0
-                };
-                floor + more
-            })
-            .collect()
     }
 }
 
@@ -351,32 +301,5 @@ impl Tabs {
             });
         }
         gaps
-    }
-}
-
-/// A pointer position as GSK takes it.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "pointer positions are far inside f32's range"
-)]
-fn narrow(position: f64) -> f32 {
-    position as f32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::imp::share;
-
-    #[test]
-    fn shown_tabs_share_what_is_left_toward_their_whole_widths() {
-        // room for the floors and half of what they lack
-        let widths = share(&[100, 60, 80], &[60, 60, 60], &[true, true, true], 210);
-        assert_eq!(widths, [80, 60, 70]);
-        // a hidden tab gets nothing; the others reach their whole widths
-        let widths = share(&[100, 60, 80], &[60, 60, 60], &[true, false, true], 500);
-        assert_eq!(widths, [100, 0, 80]);
-        // too little room: the floors, no less
-        let widths = share(&[100, 60], &[60, 60], &[true, true], 50);
-        assert_eq!(widths, [60, 60]);
     }
 }

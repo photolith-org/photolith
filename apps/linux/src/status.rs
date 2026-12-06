@@ -124,20 +124,23 @@ impl StatusBar {
                 field.select_region(0, -1);
             }
         });
+        // the field weakly, as these are its handlers
         let focus = gtk::EventControllerFocus::new();
-        let (field, typing) = (self.field.clone(), Rc::clone(&self.typing));
+        let (field, typing) = (self.field.downgrade(), Rc::clone(&self.typing));
         focus.connect_enter(move |_| {
             typing.set(true);
-            field.select_region(0, -1);
+            if let Some(field) = field.upgrade() {
+                field.select_region(0, -1);
+            }
         });
         let (field, zoom, typing) = (
-            self.field.clone(),
+            self.field.downgrade(),
             Rc::clone(&self.zoom),
             Rc::clone(&self.typing),
         );
         focus.connect_leave(move |_| {
             typing.set(false);
-            if let Some((_, shown)) = zoom.borrow().as_ref() {
+            if let (Some(field), Some((_, shown))) = (field.upgrade(), zoom.borrow().as_ref()) {
                 field.set_text(shown);
             }
         });

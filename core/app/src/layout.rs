@@ -16,7 +16,9 @@ pub use self::landing::{
 };
 use self::menus::{GroupSpot, Menus, Spot};
 pub(crate) use self::sizes::DOCK;
-pub use self::sizes::{DockSizes, Resizable, SizeRange, Want, Way, share_length};
+pub use self::sizes::{
+    DockSizes, Resizable, SizeRange, Want, Way, fit_tabs, share_length, tabs_width,
+};
 use crate::catalog::Catalog;
 use crate::command::{Command, Direction};
 use crate::menu::MenuNode;

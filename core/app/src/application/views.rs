@@ -216,6 +216,7 @@ impl Application {
             used_id = true;
         }
         let visible = open.view.visible();
+        let checker = self.tokens.checker();
         // Only what is in view is kept; panning back makes tiles again.
         open.screen.made.retain(|coord, _| visible.contains(coord));
         open.screen.asked.retain(|coord| visible.contains(coord));
@@ -228,7 +229,6 @@ impl Application {
             let mailbox = self.mailbox.clone();
             let grid = open.screen.id;
             let shown = Arc::clone(&open.shown);
-            let checker = self.tokens.checker();
             self.pool.submit(Urgency::Interactive, move || {
                 // A newer zoom has made this tile useless.
                 if shown.load(Ordering::Relaxed) != grid.0 {

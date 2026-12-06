@@ -9,10 +9,10 @@
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use photolith::{ControlEntry, Foot, SwatchEntry};
+use photolith::{Foot, SwatchEntry};
 
-use crate::icon;
 use crate::style::class;
+use crate::toolstrip::control_button;
 
 mod imp {
     use adw::prelude::*;
@@ -95,8 +95,11 @@ pub(crate) fn colors(foot: &Foot) -> gtk::Widget {
     let colors = gtk::Box::builder().layout_manager(&layout).build();
     colors.append(&swatch(&foot.background));
     colors.append(&swatch(&foot.foreground));
-    colors.append(&corner_button(&foot.swap));
-    colors.append(&corner_button(&foot.reset));
+    for corner in [&foot.swap, &foot.reset] {
+        let button = control_button(corner);
+        button.add_css_class(class::TIGHT);
+        colors.append(&button);
+    }
     colors.upcast()
 }
 
@@ -123,18 +126,6 @@ pub(crate) fn block(srgb: [u8; 3], shape: &str) -> gtk::Picture {
 fn swatch(entry: &SwatchEntry) -> gtk::Button {
     let button = gtk::Button::builder()
         .child(&block(entry.srgb, class::SWATCH))
-        .css_classes(["flat", class::TIGHT])
-        .tooltip_text(entry.tooltip.as_str())
-        .sensitive(entry.available)
-        .build();
-    button.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
-    button
-}
-
-/// A small icon button for a corner of the swatches.
-fn corner_button(entry: &ControlEntry) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name(icon::named(&entry.icon))
         .css_classes(["flat", class::TIGHT])
         .tooltip_text(entry.tooltip.as_str())
         .sensitive(entry.available)

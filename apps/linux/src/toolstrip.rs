@@ -104,7 +104,13 @@ impl ToolStrip {
         let modes = [&state.foot.quick_mask, &state.foot.screen_mode];
         for (index, control) in (0..).zip(modes) {
             let button = control_button(control);
-            put(&self.foot, &button, index % lanes, 1 + index / lanes, 1);
+            put(
+                &self.foot,
+                button.upcast_ref(),
+                index % lanes,
+                1 + index / lanes,
+                1,
+            );
         }
     }
 }
@@ -155,8 +161,9 @@ fn slot_button(slot: &SlotEntry, state: &ToolsState) -> gtk::Widget {
     button.upcast()
 }
 
-/// A button under the tools that is not a tool: quick mask, screen mode.
-fn control_button(entry: &ControlEntry) -> gtk::Widget {
+/// A button under the tools that is not a tool: quick mask, screen mode,
+/// the colors' swap and reset.
+pub(crate) fn control_button(entry: &ControlEntry) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name(icon::named(&entry.icon))
         .tooltip_text(entry.tooltip.as_str())
@@ -166,7 +173,7 @@ fn control_button(entry: &ControlEntry) -> gtk::Widget {
     // an icon button square
     button.add_css_class("flat");
     button.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
-    button.upcast()
+    button
 }
 
 /// A popover listing a slot's tools with their keys; a gated one is shown

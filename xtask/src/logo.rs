@@ -27,9 +27,8 @@ const SIDE: f64 = 108.0;
 const INNER: f64 = 66.0;
 
 /// The app icon's canvas, and the rounded square on it: nine tenths of the
-/// canvas, centered, the rest just room for its shadow. Chosen by the
-/// maintainer over the 104 of 128 of desktop icon grids, which left the
-/// icon looking small beside others.
+/// canvas, centered, the rest just room for its shadow. Chosen: the 104 of
+/// 128 of desktop icon grids left the icon looking small beside others.
 const CANVAS: f64 = 128.0;
 const BODY: f64 = 0.9 * CANVAS;
 /// The corners: their radius as a share of the side, and how gradually

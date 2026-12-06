@@ -20,6 +20,7 @@ use photolith::{
 
 use super::{Flank, across, pixels};
 use crate::bridge;
+use crate::canvas::narrow;
 use crate::context;
 use crate::groups::GroupsLayout;
 use crate::menu;
@@ -195,10 +196,71 @@ fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], sizes
     }
 }
 
+/// A separator the pointer takes: the group before it, that group's place
+/// in the column, and the separator's menu.
+type Taken = (GroupId, usize, gtk::PopoverMenu);
+
+/// What the pointer at x, y in `body`, an open column's groups running
+/// `runs`, takes of `handles`: the separator within the padding of it, as
+/// GTK's paned takes its handle. The body weakly, as its handlers ask.
+fn separator_at(
+    body: &gtk::Box,
+    handles: Vec<Handle>,
+    runs: gtk::Orientation,
+) -> impl Fn(f64, f64) -> Option<Taken> + 'static {
+    let body = body.downgrade();
+    let reach = f64::from(PADDING);
+    move |x, y| {
+        let body = body.upgrade()?;
+        let at = match runs {
+            gtk::Orientation::Vertical => y,
+            _ => x,
+        };
+        handles
+            .iter()
+            .find(|handle| {
+                handle.line.can_target()
+                    && handle.line.compute_bounds(&body).is_some_and(|bounds| {
+                        let (start, size) = match runs {
+                            gtk::Orientation::Vertical => (bounds.y(), bounds.height()),
+                            _ => (bounds.x(), bounds.width()),
+                        };
+                        let (start, size) = (f64::from(start), f64::from(size));
+                        at >= start - reach && at <= start + size + reach
+                    })
+            })
+            .map(|handle| (handle.group, handle.place, handle.steps.menu.clone()))
+    }
+}
+
+/// Shows the resize cursor over `body`, whose groups run `runs`, while the
+/// pointer is where `near` takes a separator.
+fn resize_cursor(
+    body: &gtk::Box,
+    runs: gtk::Orientation,
+    near: Rc<impl Fn(f64, f64) -> Option<Taken> + 'static>,
+) {
+    let cursor = match runs {
+        gtk::Orientation::Vertical => "row-resize",
+        _ => "col-resize",
+    };
+    let hover = gtk::EventControllerMotion::new();
+    hover.connect_motion(move |hover, x, y| {
+        if let Some(body) = hover.widget() {
+            body.set_cursor_from_name(near(x, y).map(|_| cursor));
+        }
+    });
+    hover.connect_leave(|hover| {
+        if let Some(body) = hover.widget() {
+            body.set_cursor(None::<&gdk::Cursor>);
+        }
+    });
+    body.add_controller(hover);
+}
+
 /// Lets the separators of `body`, an open column's groups laid out by
-/// `layout`, be dragged or stepped within `sizes`. A separator is a line, so
-/// the pointer takes it within the padding beside it, as GTK's paned takes
-/// its handle; anywhere else the press goes on to the groups.
+/// `layout`, be dragged or stepped within `sizes`; anywhere but on one the
+/// press goes on to the groups.
 pub(super) fn groups(
     body: &gtk::Box,
     layout: &GroupsLayout,
@@ -207,49 +269,13 @@ pub(super) fn groups(
 ) {
     let runs = layout.along();
     group_steps(body, layout, &handles, sizes);
-    let cursor = match runs {
-        gtk::Orientation::Vertical => "row-resize",
-        _ => "col-resize",
-    };
-    // the group before the separator the pointer at x, y takes, and its
-    // place in the column
-    let near = {
-        let body = body.clone();
-        let reach = f64::from(PADDING);
-        Rc::new(move |x: f64, y: f64| {
-            let at = match runs {
-                gtk::Orientation::Vertical => y,
-                _ => x,
-            };
-            handles
-                .iter()
-                .find(|handle| {
-                    handle.line.can_target()
-                        && handle.line.compute_bounds(&body).is_some_and(|bounds| {
-                            let (start, size) = match runs {
-                                gtk::Orientation::Vertical => (bounds.y(), bounds.height()),
-                                _ => (bounds.x(), bounds.width()),
-                            };
-                            let (start, size) = (f64::from(start), f64::from(size));
-                            at >= start - reach && at <= start + size + reach
-                        })
-                })
-                .map(|handle| (handle.group, handle.place, handle.steps.menu.clone()))
-        })
-    };
-    let hover = gtk::EventControllerMotion::new();
-    let (shown, finds) = (body.clone(), Rc::clone(&near));
-    hover.connect_motion(move |_, x, y| {
-        shown.set_cursor_from_name(finds(x, y).map(|_| cursor));
-    });
-    let shown = body.clone();
-    hover.connect_leave(move |_| shown.set_cursor(None::<&gtk::gdk::Cursor>));
-    body.add_controller(hover);
+    let near = Rc::new(separator_at(body, handles, runs));
+    resize_cursor(body, runs, Rc::clone(&near));
 
     let resize = gtk::GestureDrag::new();
     resize.set_propagation_phase(gtk::PropagationPhase::Capture);
     let start: Rc<Cell<Option<Press>>> = Rc::default();
-    let (holder, measured, from) = (body.clone(), layout.clone(), Rc::clone(&start));
+    let (holder, measured, from) = (body.downgrade(), layout.clone(), Rc::clone(&start));
     let pressed = Rc::clone(&near);
     resize.connect_drag_begin(move |drag, x, y| {
         let Some((group, place, _)) = pressed(x, y) else {
@@ -257,7 +283,10 @@ pub(super) fn groups(
             return;
         };
         drag.set_state(gtk::EventSequenceState::Claimed);
-        let (size, most) = group_room(&holder, &measured, place);
+        let Some(body) = holder.upgrade() else {
+            return;
+        };
+        let (size, most) = group_room(&body, &measured, place);
         from.set(Some(Press {
             group,
             place,
@@ -339,15 +368,6 @@ fn pointer(drag: &gtk::GestureDrag, dx: f64, dy: f64, way: gtk::Orientation) -> 
         gtk::Orientation::Horizontal => point.x(),
         _ => point.y(),
     }))
-}
-
-/// A pointer position as GSK takes it.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "pointer positions are far inside f32's range"
-)]
-fn narrow(position: f64) -> f32 {
-    position as f32
 }
 
 /// A whole pixel for a position or size.

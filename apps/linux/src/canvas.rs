@@ -153,13 +153,13 @@ pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> graphene::Rect {
     graphene::Rect::new(x as f32, y as f32, width as f32, height as f32)
 }
 
-/// A scale for GSK, which takes `f32`.
+/// A position or scale for GSK, which takes `f32`.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "a display scale is a small number"
+    reason = "positions in a window and display scales are far inside f32's range"
 )]
-pub(crate) fn narrow(scale: f64) -> f32 {
-    scale as f32
+pub(crate) fn narrow(value: f64) -> f32 {
+    value as f32
 }
 
 /// A texture over the tile's own pixels, without copying them.

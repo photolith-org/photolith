@@ -17,9 +17,10 @@ mod resize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
-use gtk::graphene;
+use gtk::{glib, graphene};
 use photolith::{
     Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, DockItem, DockSizes,
     DockWords, Fold, GroupEntry, GroupId, GroupShape, Holds, Lanes, LayoutState, Panel, PanelEntry,
@@ -208,12 +209,12 @@ impl Dock {
     /// Shows the dock as `layout` has it. Fronts, collapses, sizes and
     /// menus change in place; anything else rebuilds it and puts the focus
     /// back on the part it was on.
-    pub(crate) fn show(&self, layout: &LayoutState) {
+    pub(crate) fn show(&self, layout: &Arc<LayoutState>) {
         // what started a drag stays until the drag ends
         if self.drag.active() {
             return;
         }
-        self.drag.set_layout(layout.clone());
+        self.drag.set_layout(Arc::clone(layout));
         let shape = shape(layout);
         if self.built.borrow().as_ref() != Some(&shape) {
             let focus = self.focus();
@@ -450,7 +451,7 @@ impl Build<'_> {
     fn landing(&self, column: &gtk::Overlay, id: ColumnId, landings: Vec<Landing>) {
         let target = ColumnTarget {
             id,
-            area: column.clone().upcast(),
+            area: column.upcast_ref::<gtk::Widget>().downgrade(),
             landings,
         };
         self.dock
@@ -645,10 +646,14 @@ impl Build<'_> {
         widget.append(&pages);
 
         // one drag source for the whole head, so one move starts one drag:
-        // a tab carries its panel, anywhere else the whole group
-        let (from, under) = (head.clone().upcast::<gtk::Widget>(), Rc::clone(&tabs));
+        // a tab carries its panel, anywhere else the whole group; the head
+        // weakly, as the source is its own
+        let (from, under) = (
+            head.upcast_ref::<gtk::Widget>().downgrade(),
+            Rc::clone(&tabs),
+        );
         self.dock.drag.carry(&head, move |x, y| {
-            Some(match under.panel_at(&from, x, y) {
+            Some(match under.panel_at(&from.upgrade()?, x, y) {
                 Some(panel) => DockItem::Panel { panel },
                 None => DockItem::Group { group },
             })
@@ -757,14 +762,16 @@ impl Build<'_> {
 /// pointer.
 struct ColumnTarget {
     id: ColumnId,
-    area: gtk::Widget,
+    /// Weakly, as the target is the column's own.
+    area: glib::WeakRef<gtk::Widget>,
     landings: Vec<Landing>,
 }
 
 impl ColumnTarget {
     /// The column and its groups as they stand now, in the column's pixels.
     fn shape(&self) -> Option<ColumnShape> {
-        let bounds = |widget: &gtk::Widget| widget.compute_bounds(&self.area).map(measured);
+        let area = self.area.upgrade()?;
+        let bounds = |widget: &gtk::Widget| widget.compute_bounds(&area).map(measured);
         let groups = self
             .landings
             .iter()
@@ -772,7 +779,7 @@ impl ColumnTarget {
                 let tabs = match (&landing.head, &landing.tabs) {
                     (Some(head), Some(tabs)) => Some(TabRow {
                         bounds: bounds(head)?,
-                        gaps: self.gaps(tabs)?,
+                        gaps: Self::gaps(tabs, &area)?,
                     }),
                     _ => None,
                 };
@@ -785,19 +792,19 @@ impl ColumnTarget {
             .collect::<Option<Vec<_>>>()?;
         Some(ColumnShape {
             column: self.id,
-            width: f64::from(self.area.width()),
-            height: f64::from(self.area.height()),
+            width: f64::from(area.width()),
+            height: f64::from(area.height()),
             groups,
         })
     }
 
-    /// The gaps between `tabs`, moved into the column's pixels.
-    fn gaps(&self, tabs: &Tabs) -> Option<Vec<TabGap>> {
+    /// The gaps between `tabs`, moved into the pixels of `area`, the column.
+    fn gaps(tabs: &Tabs, area: &gtk::Widget) -> Option<Vec<TabGap>> {
         tabs.gaps()
             .into_iter()
             .map(|gap| {
                 let at = graphene::Point::new(narrow(gap.x), 0.0);
-                let at = tabs.widget().compute_point(&self.area, &at)?;
+                let at = tabs.widget().compute_point(area, &at)?;
                 Some(TabGap {
                     x: f64::from(at.x()),
                     ..gap
@@ -964,24 +971,19 @@ fn front(group: &GroupEntry) -> Option<&PanelEntry> {
     panels.find(|panel| panel.panel == group.front)
 }
 
-/// The button at a column bar's outer end, as the core has it.
+/// The button at a column bar's outer end, as the core has it: flat, named
+/// by its tooltip.
 fn toggle(toggle: &Toggle) -> gtk::Button {
-    let button = icon_button(&toggle.icon, &toggle.name);
-    let command = toggle.command.clone();
-    button.connect_clicked(move |_| bridge::send(command.clone()));
-    button
-}
-
-/// A flat icon button named for accessibility by its tooltip.
-fn icon_button(name: &str, tooltip: &Text) -> gtk::Button {
     let button = gtk::Button::builder()
-        .icon_name(icon::named(name))
-        .tooltip_text(tooltip.as_str())
+        .icon_name(icon::named(&toggle.icon))
+        .tooltip_text(toggle.name.as_str())
         .build();
     // added, as classes set in the builder would drop the one that makes
     // an icon button square
     button.add_css_class("flat");
-    button.update_property(&[gtk::accessible::Property::Label(tooltip.as_str())]);
+    button.update_property(&[gtk::accessible::Property::Label(toggle.name.as_str())]);
+    let command = toggle.command.clone();
+    button.connect_clicked(move |_| bridge::send(command.clone()));
     button
 }
 

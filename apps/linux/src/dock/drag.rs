@@ -14,6 +14,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -32,7 +33,7 @@ pub(super) struct Drag {
     mark: Mark,
     /// The layout the dock was built from, which names what a drag shows
     /// and where it lands.
-    layout: RefCell<Option<Rc<LayoutState>>>,
+    layout: RefCell<Option<Arc<LayoutState>>>,
     /// Called once a drag has ended.
     settled: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -60,8 +61,8 @@ impl Drag {
 
     /// Asks `layout`, which the dock was built from, what drags show and
     /// where they land.
-    pub(super) fn set_layout(&self, layout: LayoutState) {
-        self.layout.replace(Some(Rc::new(layout)));
+    pub(super) fn set_layout(&self, layout: Arc<LayoutState>) {
+        self.layout.replace(Some(layout));
     }
 
     fn end(&self) {
@@ -95,13 +96,13 @@ impl Drag {
     ) {
         let target =
             gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
-        let (area, space): (gtk::Widget, gtk::Widget) =
-            (area.clone().upcast(), space.clone().upcast());
+        // weakly: the target is `area`'s, which `space` holds
+        let space = space.upcast_ref::<gtk::Widget>().downgrade();
         let find = {
-            let (area, space) = (area.clone(), space.clone());
+            let (area, space) = (area.upcast_ref::<gtk::Widget>().downgrade(), space.clone());
             Rc::new(move |layout: &LayoutState, item, x: f64, y: f64| {
                 let at = graphene::Point::new(narrow(x), narrow(y));
-                let at = area.compute_point(&space, &at)?;
+                let at = area.upgrade()?.compute_point(&space.upgrade()?, &at)?;
                 let pointer = Pointer {
                     x: f64::from(at.x()),
                     y: f64::from(at.y()),
@@ -114,8 +115,9 @@ impl Drag {
         let (drag, finds) = (Rc::clone(self), Rc::clone(&find));
         target.connect_motion(move |_, x, y| {
             let found = drag.landing(&*finds, x, y);
+            let shown = found.zip(space.upgrade());
             drag.mark
-                .show(found.map(|(_, landing)| (landing.mark, space.clone())));
+                .show(shown.map(|((_, landing), space)| (landing.mark, space)));
             if found.is_some() {
                 gdk::DragAction::MOVE
             } else {

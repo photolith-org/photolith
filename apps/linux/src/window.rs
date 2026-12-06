@@ -11,6 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -420,7 +421,7 @@ impl Window {
     }
 
     /// Places the bars and fills the dock as the core's layout has them.
-    fn arrange(&self, layout: &LayoutState) {
+    fn arrange(&self, layout: &Arc<LayoutState>) {
         self.dock.show(layout);
         let side = |region| {
             layout

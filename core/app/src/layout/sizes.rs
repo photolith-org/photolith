@@ -184,9 +184,71 @@ pub fn share_length(wants: &[Want], filler: Option<usize>, length: i32) -> Vec<i
     shares
 }
 
+/// The least and the natural width of a group's row of tabs, the tab in
+/// front at `front`, beside a drop-down `more` wide that lists the tabs that
+/// leave the row: at least the front tab cut down, and the drop-down when
+/// there are others to list; at best every tab whole. A tab's `least` is the
+/// width it is cut down to before it leaves the row.
+#[must_use]
+pub fn tabs_width(tabs: &[Want], front: usize, more: i32) -> (i32, i32) {
+    let front = tabs.get(front).map_or(0, |tab| tab.least);
+    let list = if tabs.len() > 1 { more } else { 0 };
+    let least = front + list;
+    let whole: i32 = tabs.iter().map(|tab| tab.natural).sum();
+    (least, whole.max(least))
+}
+
+/// How a group's row of tabs shows `room` wide: each tab's width, or none for
+/// one that leaves the row for the drop-down, `more` wide. Every tab stays
+/// while their least widths fit; otherwise the one in front, then the others
+/// in order while they fit beside the drop-down. What is left past the
+/// least widths goes toward the whole ones, in proportion to what each
+/// lacks.
+#[must_use]
+pub fn fit_tabs(tabs: &[Want], front: usize, more: i32, room: i32) -> Vec<Option<i32>> {
+    let least: i32 = tabs.iter().map(|tab| tab.least).sum();
+    let (shown, room) = if least <= room {
+        (vec![true; tabs.len()], room)
+    } else {
+        let room = room - more;
+        let mut shown = vec![false; tabs.len()];
+        let mut used = 0;
+        let order = std::iter::once(front).chain((0..tabs.len()).filter(|&index| index != front));
+        for index in order {
+            let Some(tab) = tabs.get(index) else {
+                continue;
+            };
+            // the tab in front stays whatever room is left
+            if index != front && used + tab.least > room {
+                break;
+            }
+            shown[index] = true;
+            used += tab.least;
+        }
+        (shown, room)
+    };
+    let visible = || tabs.iter().zip(&shown).filter(|(_, show)| **show);
+    let base: i32 = visible().map(|(tab, _)| tab.least).sum();
+    let lack: i32 = visible().map(|(tab, _)| tab.natural - tab.least).sum();
+    let spare = (room - base).clamp(0, lack.max(0));
+    tabs.iter()
+        .zip(&shown)
+        .map(|(tab, show)| {
+            show.then(|| {
+                let more = if lack > 0 {
+                    i64::from(tab.natural - tab.least) * i64::from(spare) / i64::from(lack)
+                } else {
+                    0
+                };
+                tab.least + i32::try_from(more).unwrap_or(0)
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DockSizes, Resizable, SizeRange, Want, Way, share_length};
+    use super::{DockSizes, Resizable, SizeRange, Want, Way, fit_tabs, share_length, tabs_width};
 
     const LIMITS: DockSizes = DockSizes {
         column: SizeRange {
@@ -267,5 +329,39 @@ mod tests {
     fn too_short_for_everyone_least_they_all_keep_it() {
         let wants = [want(50, 240), want(6, 6), want(80, 100)];
         assert_eq!(share_length(&wants, Some(2), 10), [50, 6, 80]);
+    }
+
+    fn tab(least: i32, natural: i32) -> Want {
+        Want {
+            least,
+            natural,
+            given: None,
+        }
+    }
+
+    #[test]
+    fn tabs_share_what_is_left_toward_their_whole_widths() {
+        let tabs = [tab(60, 100), tab(60, 60), tab(60, 80)];
+        // room for their least widths and half of what they lack
+        assert_eq!(fit_tabs(&tabs, 0, 30, 210), [Some(80), Some(60), Some(70)]);
+        // with room, each whole
+        assert_eq!(fit_tabs(&tabs, 0, 30, 500), [Some(100), Some(60), Some(80)]);
+    }
+
+    #[test]
+    fn short_of_room_the_tab_in_front_stays_and_the_others_leave_in_order() {
+        let tabs = [tab(60, 100), tab(60, 60), tab(60, 80)];
+        // 150 wide: the drop-down takes 30, the front tab 60, one more fits
+        assert_eq!(fit_tabs(&tabs, 2, 30, 150), [Some(60), None, Some(60)]);
+        // too narrow for any but the one in front
+        assert_eq!(fit_tabs(&tabs, 1, 30, 50), [None, Some(60), None]);
+    }
+
+    #[test]
+    fn a_row_is_at_least_its_front_tab_and_the_drop_down() {
+        let tabs = [tab(60, 100), tab(40, 50)];
+        assert_eq!(tabs_width(&tabs, 1, 30), (70, 150));
+        // a lone tab lists nothing
+        assert_eq!(tabs_width(&tabs[..1], 0, 30), (60, 100));
     }
 }

@@ -44,7 +44,7 @@ pub use layout::{
     Around, Bounds, Chip, ColumnBounds, ColumnEntry, ColumnShape, Design, DockSizes, DockWords,
     Flanks, Fold, GroupEntry, GroupShape, Holds, Landing, LayoutState, Mark, Panel, PanelEntry,
     Pointer, Region, RegionEntry, Resizable, Side, SizeRange, StageShape, TabGap, TabRow, Toggle,
-    Want, Way, share_length,
+    Want, Way, fit_tabs, share_length, tabs_width,
 };
 pub use logging::log_to;
 pub use menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode, MenuState};
