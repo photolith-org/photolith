@@ -1,161 +1,173 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Moving the dock's pieces by dragging them: a panel by its tab or icon, a
-//! group by its head, a column by its bar. While something is dragged,
-//! strips along the edges where it can land light up as the pointer passes
-//! over them; letting go over one sends the move to the core, which names
-//! every place.
+//! Moving the dock's parts by dragging them: a panel by its tab or icon, a
+//! group by its head, a column by its bar. Every part shows the same chip
+//! under the pointer. Each column, and the documents, is one drop target:
+//! it asks `places` where the part would land, one mark shows that place,
+//! and letting go sends the move to the core, which names every place.
+//! The dock is not rebuilt while a drag is on, so what started it stays
+//! until GTK has finished with it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use adw::subclass::prelude::*;
+use gtk::{gdk, glib, graphene, gsk};
 use photolith::{Command, DockItem, DockPlace};
 
-use super::Border;
+use super::places::Rect;
 use crate::bridge;
+use crate::canvas::{narrow, rect};
 use crate::style::class;
 
-/// What a landing place takes.
+/// What a drag shows under the pointer: the icons and the name of what
+/// moves.
+pub(super) struct Chip {
+    pub(super) icons: Vec<String>,
+    pub(super) name: String,
+}
+
+/// What is dragged, and whether it goes only where a column goes.
 #[derive(Clone, Copy)]
-pub(super) enum Takes {
-    /// Anything: a place for a column.
-    Anything,
-    /// Panels and groups: a place in or between groups.
-    Panels,
+pub(super) struct Carried {
+    pub(super) item: DockItem,
+    pub(super) column_only: bool,
 }
 
-impl Takes {
-    fn allows(self, item: DockItem) -> bool {
-        match self {
-            Self::Anything => true,
-            Self::Panels => !matches!(item, DockItem::Column { .. }),
-        }
-    }
+/// How the mark shows a place, in the pixels of the area that found it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Shown {
+    /// A line where the part goes: beside, between.
+    Line(Rect),
+    /// A ring around the group the part goes into.
+    Ring(Rect),
 }
 
-/// What a drag shows under the pointer.
-pub(super) enum Look {
-    /// Nothing: a column, whose landing strips show where it goes.
-    Bare,
-    /// A small panel with the icons and the name of what moves.
-    Chip { icons: Vec<String>, name: String },
-}
-
-/// The drag in progress and the strips it lights up.
-#[derive(Default)]
+/// The drag in progress, the mark it shows, and what waits for its end.
 pub(super) struct Drag {
-    item: Cell<Option<DockItem>>,
-    /// Strips along edges, targets only while something is dragged.
-    zones: RefCell<Vec<(gtk::Widget, Takes)>>,
+    carried: Cell<Option<Carried>>,
+    mark: Mark,
     /// Between the parts of a chip, in pixels.
-    gap: Rc<Cell<i32>>,
+    gap: Cell<i32>,
+    /// Called once a drag has ended.
+    settled: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl Drag {
-    fn begin(&self, item: DockItem) {
-        self.item.set(Some(item));
-        for (zone, takes) in self.zones.borrow().iter() {
-            zone.set_can_target(takes.allows(item));
+    /// A drag that shows its places with `mark`.
+    pub(super) fn new(mark: Mark) -> Self {
+        Self {
+            carried: Cell::new(None),
+            mark,
+            gap: Cell::new(0),
+            settled: RefCell::default(),
         }
     }
 
-    fn end(&self) {
-        self.item.set(None);
-        for (zone, _) in self.zones.borrow().iter() {
-            zone.set_can_target(false);
-        }
+    /// Whether a drag is on.
+    pub(super) fn active(&self) -> bool {
+        self.carried.get().is_some()
     }
 
-    fn takes(&self, takes: Takes) -> bool {
-        self.item.get().is_some_and(|item| takes.allows(item))
+    /// Calls `settled` after every drag, once GTK is done with it.
+    pub(super) fn connect_settled(&self, settled: impl Fn() + 'static) {
+        self.settled.replace(Some(Rc::new(settled)));
     }
 
-    /// Starts over for a rebuild, which makes new strips: ends any drag,
-    /// forgets the strips, and stands a chip's parts `gap` pixels apart.
-    pub(super) fn reset(&self, gap: i32) {
-        self.end();
-        self.zones.borrow_mut().clear();
+    /// Stands a chip's parts `gap` pixels apart.
+    pub(super) fn set_gap(&self, gap: i32) {
         self.gap.set(gap);
     }
 
-    /// A strip `depth` deep along `border` of what it lies over, which
-    /// takes a dragged item to `place`.
-    pub(super) fn zone(
-        self: &Rc<Self>,
-        border: Border,
-        depth: i32,
-        takes: Takes,
-        place: DockPlace,
-    ) -> gtk::Widget {
-        let strip = strip(border);
-        strip.set_size_request(depth, depth);
-        self.land(&strip, takes, move |_, _| Some(place));
-        self.zones
-            .borrow_mut()
-            .push((strip.clone().upcast(), takes));
-        strip.upcast()
+    /// Draws the mark's lines `line` pixels thick.
+    pub(super) fn set_line(&self, line: i32) {
+        self.mark.set_line(line);
     }
 
-    /// Lets a dragged item land on `area` while `takes` allows it, at the
-    /// place `place` finds for the pointer.
-    pub(super) fn land(
+    fn end(&self) {
+        self.carried.set(None);
+        self.mark.show(None);
+        if let Some(settled) = self.settled.borrow().clone() {
+            glib::idle_add_local_once(move || settled());
+        }
+    }
+
+    /// Lets a part land on `area` at the place `find` names for the pointer
+    /// there, given what is carried, shown as `find` says.
+    pub(super) fn target(
         self: &Rc<Self>,
         area: &impl IsA<gtk::Widget>,
-        takes: Takes,
-        place: impl Fn(f64, f64) -> Option<DockPlace> + 'static,
+        find: impl Fn(Carried, f64, f64) -> Option<(DockPlace, Shown)> + 'static,
     ) {
         let target =
             gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
-        let dragging = Rc::clone(self);
-        target.connect_accept(move |_, _| dragging.takes(takes));
-        target.connect_drop(move |_, value, x, y| {
-            let Ok(carried) = value.get::<glib::BoxedAnyObject>() else {
+        let find = Rc::new(find);
+        let drag = Rc::clone(self);
+        target.connect_accept(move |_, _| drag.active());
+        let (drag, finds, from) = (Rc::clone(self), Rc::clone(&find), area.clone().upcast());
+        target.connect_motion(move |_, x, y| {
+            let found = drag.carried.get().and_then(|carried| finds(carried, x, y));
+            drag.mark
+                .show(found.map(|(_, shown)| (shown, from.clone())));
+            if found.is_some() {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::empty()
+            }
+        });
+        let drag = Rc::clone(self);
+        target.connect_leave(move |_| drag.mark.show(None));
+        let drag = Rc::clone(self);
+        target.connect_drop(move |_, _, x, y| {
+            let Some(carried) = drag.carried.get() else {
                 return false;
             };
-            let Ok(item) = carried.try_borrow::<DockItem>().map(|item| *item) else {
+            let Some((to, _)) = find(carried, x, y) else {
                 return false;
             };
-            let Some(to) = place(x, y) else {
-                return false;
-            };
-            bridge::send(Command::DockMove { item, to });
+            drag.mark.show(None);
+            bridge::send(Command::DockMove {
+                item: carried.item,
+                to,
+            });
             true
         });
         area.add_controller(target);
     }
 
     /// Lets `handle` be dragged, carrying what `picked` finds under the
-    /// press, which says how it looks while it moves.
+    /// press, with the chip it shows.
     pub(super) fn carry(
         self: &Rc<Self>,
         handle: &impl IsA<gtk::Widget>,
-        picked: impl Fn(f64, f64) -> Option<(DockItem, Look)> + 'static,
+        picked: impl Fn(f64, f64) -> Option<(Carried, Chip)> + 'static,
     ) {
         let source = gtk::DragSource::builder()
             .actions(gdk::DragAction::MOVE)
             .build();
         let drag = Rc::clone(self);
-        let looks = Rc::new(RefCell::new(None));
-        let showing = Rc::clone(&looks);
-        source.connect_prepare(move |source, x, y| {
-            let (item, look) = picked(x, y)?;
-            match look {
-                Look::Bare => source.set_icon(Some(&gdk::Paintable::new_empty(0, 0)), 0, 0),
-                Look::Chip { .. } => source.set_icon(None::<&gdk::Paintable>, 0, 0),
-            }
-            showing.replace(Some(look));
-            drag.begin(item);
+        let chips = Rc::new(RefCell::new(None));
+        let shown = Rc::clone(&chips);
+        source.connect_prepare(move |_, x, y| {
+            let (carried, chip) = picked(x, y)?;
+            shown.replace(Some(chip));
+            drag.carried.set(Some(carried));
             Some(gdk::ContentProvider::for_value(
-                &glib::BoxedAnyObject::new(item).to_value(),
+                &glib::BoxedAnyObject::new(carried.item).to_value(),
             ))
         });
-        let gap = Rc::clone(&self.gap);
-        source.connect_drag_begin(move |_, drag| {
-            if let Some(Look::Chip { icons, name }) = looks.take() {
-                gtk::DragIcon::for_drag(drag).set_child(Some(&chip(&icons, &name, gap.get())));
+        let drag = Rc::clone(self);
+        // the default icon is a picture of the handle; the chip replaces it
+        source.connect_drag_begin(move |source, started| {
+            source.set_icon(None::<&gdk::Paintable>, 0, 0);
+            if let Some(Chip { icons, name }) = chips.take() {
+                let chip = chip(&icons, &name, drag.gap.get());
+                // the pointer on the first icon, whatever the chip's length
+                let middle = chip.measure(gtk::Orientation::Vertical, -1).1 / 2;
+                gtk::DragIcon::for_drag(started).set_child(Some(&chip));
+                started.set_hotspot(middle, middle);
             }
         });
         let drag = Rc::clone(self);
@@ -164,7 +176,8 @@ impl Drag {
     }
 }
 
-/// The panel a dragged panel or group shows: its icons and a name.
+/// The chip a drag shows: a panel's icons and a name in a small panel of
+/// its own.
 fn chip(icons: &[String], name: &str, gap: i32) -> gtk::Box {
     let chip = gtk::Box::builder()
         .css_classes([class::CHIP, class::ROW])
@@ -177,32 +190,112 @@ fn chip(icons: &[String], name: &str, gap: i32) -> gtk::Box {
     chip
 }
 
-/// A strip along `border`, showing a line there while something dragged
-/// over it would land; a target only while a drag is on. Its border is the
-/// screen's, as the core names places, whatever the language's direction.
-fn strip(border: Border) -> gtk::Box {
-    let line = gtk::Box::builder().css_classes([class::DROP_LINE]).build();
-    let strip = gtk::Box::builder()
-        .css_classes([class::DROP_ZONE])
-        .can_target(false)
-        .build();
-    for part in [&strip, &line] {
-        part.set_direction(gtk::TextDirection::Ltr);
+mod imp {
+    use std::cell::Cell;
+
+    use adw::subclass::prelude::*;
+    use gtk::glib;
+
+    use super::Shown;
+
+    #[derive(Default)]
+    pub(crate) struct Mark {
+        /// What it shows, in its own pixels.
+        pub(super) shown: Cell<Option<Shown>>,
+        /// How thick its lines are.
+        pub(super) line: Cell<f64>,
     }
-    let at = border.align();
-    match border {
-        Border::Top | Border::Bottom => {
-            strip.set_valign(at);
-            line.set_valign(at);
-            line.set_hexpand(true);
-        }
-        Border::Left | Border::Right => {
-            strip.set_halign(at);
-            strip.set_orientation(gtk::Orientation::Vertical);
-            line.set_halign(at);
-            line.set_vexpand(true);
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Mark {
+        const NAME: &'static str = "PhotolithDropMark";
+        type Type = super::Mark;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for Mark {}
+
+    impl WidgetImpl for Mark {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            self.obj().draw(snapshot);
         }
     }
-    strip.append(&line);
-    strip
+}
+
+glib::wrapper! {
+    /// The one mark that shows where a dragged part would land, over
+    /// everything the dock and the documents hold.
+    pub(crate) struct Mark(ObjectSubclass<imp::Mark>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Mark {
+    /// A mark drawing lines `line` pixels thick, in the accent as the
+    /// stylesheet's `color`, letting the pointer through.
+    pub(crate) fn new() -> Self {
+        let mark: Self = glib::Object::builder()
+            .property("can-target", false)
+            .build();
+        mark.add_css_class(class::DROP_MARK);
+        mark
+    }
+
+    pub(crate) fn set_line(&self, line: i32) {
+        self.imp().line.set(f64::from(line));
+    }
+
+    /// Shows the place `shown` in the pixels of `from`, or nothing.
+    fn show(&self, shown: Option<(Shown, gtk::Widget)>) {
+        let here = shown.and_then(|(shown, from)| {
+            let moved = |rect: Rect| {
+                let corner = graphene::Point::new(narrow(rect.x), narrow(rect.y));
+                let corner = from.compute_point(self, &corner)?;
+                Some(Rect {
+                    x: f64::from(corner.x()),
+                    y: f64::from(corner.y()),
+                    ..rect
+                })
+            };
+            match shown {
+                Shown::Line(rect) => moved(rect).map(Shown::Line),
+                Shown::Ring(rect) => moved(rect).map(Shown::Ring),
+            }
+        });
+        if self.imp().shown.replace(here) != here {
+            self.queue_draw();
+        }
+    }
+
+    fn draw(&self, snapshot: &gtk::Snapshot) {
+        let line = self.imp().line.get();
+        let color = self.color();
+        let rounded = |area: Rect, radius: f64| {
+            let corner = graphene::Size::new(narrow(radius), narrow(radius));
+            let bounds = rect(area.x, area.y, area.width, area.height);
+            gsk::RoundedRect::new(bounds, corner, corner, corner, corner)
+        };
+        match self.imp().shown.get() {
+            Some(Shown::Line(area)) => {
+                snapshot.push_rounded_clip(&rounded(area, line / 2.0));
+                snapshot.append_color(&color, &rect(area.x, area.y, area.width, area.height));
+                snapshot.pop();
+            }
+            Some(Shown::Ring(area)) => {
+                let width = narrow(line);
+                snapshot.append_border(
+                    &rounded(area, line),
+                    &[width; 4],
+                    &[color, color, color, color],
+                );
+            }
+            None => {}
+        }
+    }
+}
+
+impl Default for Mark {
+    fn default() -> Self {
+        Self::new()
+    }
 }

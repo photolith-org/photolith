@@ -164,10 +164,11 @@ pub(crate) mod class {
     /// The check mark on the chosen color: in the accent, so it reads on
     /// any color.
     pub(crate) const CHECK: &str = "check";
-    /// A strip along an edge where a dragged panel can land.
-    pub(crate) const DROP_ZONE: &str = "drop-zone";
-    /// The line a drop zone shows while something would land there.
-    pub(crate) const DROP_LINE: &str = "drop-line";
+    /// A dock column or the documents, where a dragged part can land: the
+    /// mark shows where, so libadwaita's ring around the whole stays off.
+    pub(crate) const DROP_AREA: &str = "drop-area";
+    /// The mark that shows where a dragged part would land, in the accent.
+    pub(crate) const DROP_MARK: &str = "drop-mark";
     /// A handle that resizes a part of the dock: shows the focus, which
     /// libadwaita draws on no separator.
     pub(crate) const HANDLE: &str = "resize-handle";
@@ -235,7 +236,6 @@ fn rules(tokens: &[TokenEntry]) -> String {
         Some(gap),
         Some(pad),
         Some(row),
-        Some(line),
         Some(ring),
         Some(radius),
         Some(control),
@@ -245,7 +245,6 @@ fn rules(tokens: &[TokenEntry]) -> String {
         length(tokens, "layout.gap"),
         length(tokens, "layout.padding"),
         length(tokens, "layout.row"),
-        length(tokens, "layout.drop-line"),
         length(tokens, "layout.focus-ring"),
         length(tokens, "layout.content-radius"),
         length(tokens, "layout.control-radius"),
@@ -273,8 +272,8 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let color = class::COLOR;
     let disc = class::DISC;
     let check = class::CHECK;
-    let zone = class::DROP_ZONE;
-    let mark = class::DROP_LINE;
+    let area = class::DROP_AREA;
+    let mark = class::DROP_MARK;
     let handle = class::HANDLE;
     // the tab row's tabs as far from its ends as from its top and foot:
     // libadwaita's tab box keeps them further, so it is pulled out by the
@@ -320,6 +319,7 @@ toolbarview.{chrome} > .top-bar.raised:backdrop, toolbarview.{chrome} > .bottom-
 .{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
 .{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
 .{panel}, .{chip} {{ background-color: var(--sidebar-bg-color); color: var(--sidebar-fg-color); --shade-color: var(--sidebar-shade-color); border-radius: {radius}px; box-shadow: 0 0 0 {border}px var(--sidebar-border-color); }}
+.{chip} {{ box-shadow: 0 0 0 {border}px var(--sidebar-border-color), 0 {border}px {gap}px var(--popover-shade-color); }}
 {translucent}
 .{controls} {{ padding: {pad}px; }}
 .{status} {{ min-height: {inside}px; }}
@@ -334,9 +334,8 @@ button.{tight} {{ min-height: 0; min-width: 0; padding: 0; -gtk-icon-size: {corn
 button.{color} {{ min-width: {color_size}px; min-height: {color_size}px; padding: {pad}px; }}
 .{disc} {{ border-radius: 50%; }}
 .{check} {{ background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 50%; -gtk-icon-size: {corner}px; }}
-.{zone}:drop(active) {{ box-shadow: none; }}
-.{zone} > .{mark} {{ min-width: {line}px; min-height: {line}px; border-radius: {line}px; }}
-.{zone}:drop(active) > .{mark} {{ background-color: var(--accent-bg-color); }}
+.{area}:drop(active) {{ box-shadow: none; }}
+.{mark} {{ color: var(--accent-bg-color); }}
 .{handle}:focus-visible {{ outline: {ring}px solid var(--accent-color); }}
 "
     )
@@ -496,7 +495,6 @@ mod tests {
     fn our_own_rules_take_their_sizes_from_the_tokens() {
         let css = rules(&layout());
         assert!(css.contains("padding-left: 5px"), "{css}");
-        assert!(css.contains("min-height: 4px"), "{css}");
         assert!(css.contains("outline: 6px solid"), "{css}");
         assert!(css.contains("border-radius: 7px"), "{css}");
         assert!(css.contains("border-radius: 3px"), "{css}");

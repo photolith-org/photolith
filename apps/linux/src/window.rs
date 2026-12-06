@@ -98,12 +98,14 @@ impl Window {
         center.add_named(&tabs, Some("documents"));
         let status = StatusBar::new();
         let options = OptionsBar::new();
+        let mark = dock::Mark::new();
         let stage = Rc::new(Stage::new(Pieces {
             documents: center.clone().upcast(),
             tabs: tab_bar.clone().upcast(),
+            mark: mark.clone().upcast(),
         }));
         let strip = Rc::new(ToolStrip::new());
-        let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip));
+        let dock = Dock::new(Rc::clone(&stage), Rc::clone(&strip), mark);
         // raised, as libadwaita's bars are over content of another color;
         // the stage runs under them, so the image can show through
         let bars = adw::ToolbarView::builder()
@@ -179,6 +181,15 @@ impl Window {
     }
 
     fn connect(self: &Rc<Self>) {
+        // what changed in the dock during a drag shows once it ends
+        let this = Rc::downgrade(self);
+        self.dock.connect_settled(move || {
+            if let Some(this) = this.upgrade() {
+                bridge::read(|board| {
+                    this.arrange(&board.layout().state, &board.appearance().state.tokens);
+                });
+            }
+        });
         // the bars know their heights only as they are laid out; the stage
         // follows after that
         let stage = Rc::downgrade(&self.stage);
@@ -427,14 +438,24 @@ impl Window {
     /// Places the bars and fills the dock as the core's layout has them,
     /// spaced by the tokens.
     fn arrange(&self, layout: &LayoutState, tokens: &[TokenEntry]) {
-        let (Some(column), Some(group), Some(gap), Some(padding), Some(zone), Some(tab)) = (
+        let (
+            Some(column),
+            Some(group),
+            Some(gap),
+            Some(padding),
+            Some(zone),
+            Some(line),
+            Some(tab),
+        ) = (
             length(tokens, "layout.panels-width"),
             length(tokens, "layout.group-height"),
             length(tokens, "layout.gap"),
             length(tokens, "layout.padding"),
             length(tokens, "layout.drop-zone"),
+            length(tokens, "layout.drop-line"),
             length(tokens, "layout.tab-least"),
-        ) else {
+        )
+        else {
             return;
         };
         self.stage.set_gap(gap);
@@ -450,6 +471,7 @@ impl Window {
             gap,
             padding,
             zone,
+            line,
             tab,
         };
         self.dock.show(layout, sizes);

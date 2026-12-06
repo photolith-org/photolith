@@ -381,9 +381,14 @@ impl Workspace {
                 self.group_ref(group)
                     .ok_or(Rejection::UnknownGroup { group })?;
                 match item {
-                    DockItem::Column { .. } => return Err(Rejection::Misplaced { item, to }),
-                    // a group into itself stays as it is
+                    // a group, or a column, into itself stays as it is
                     DockItem::Group { group: moved } if moved == group => return Ok(()),
+                    DockItem::Column { column } if self.column_of(group) == Some(column) => {
+                        return Ok(());
+                    }
+                    DockItem::Column { column } if !self.holds_panels(column) => {
+                        return Err(Rejection::Misplaced { item, to });
+                    }
                     _ => {}
                 }
             }
@@ -396,8 +401,12 @@ impl Workspace {
                     Some(_) => return Err(Rejection::NotPanelColumn { column }),
                     None => return Err(Rejection::UnknownColumn { column }),
                 }
-                if let DockItem::Column { .. } = item {
-                    return Err(Rejection::Misplaced { item, to });
+                match item {
+                    DockItem::Column { column: moved } if moved == column => return Ok(()),
+                    DockItem::Column { column: moved } if !self.holds_panels(moved) => {
+                        return Err(Rejection::Misplaced { item, to });
+                    }
+                    _ => {}
                 }
             }
             DockPlace::Column { .. } => {}
@@ -408,6 +417,30 @@ impl Workspace {
         self.put(taken, to);
         self.tidy();
         Ok(())
+    }
+
+    /// The column `group` stands in.
+    fn column_of(&self, group: GroupId) -> Option<ColumnId> {
+        self.edges
+            .iter()
+            .flatten()
+            .find_map(|column| match &column.holds {
+                Holding::Panels { groups, .. } if groups.iter().any(|found| found.id == group) => {
+                    Some(column.id)
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether `column` holds panels, not the tools.
+    fn holds_panels(&self, column: ColumnId) -> bool {
+        matches!(
+            self.column_ref(column),
+            Some(Column {
+                holds: Holding::Panels { .. },
+                ..
+            })
+        )
     }
 
     /// Whether `item` is in the dock.
@@ -482,21 +515,38 @@ impl Workspace {
                     found.collapsed = false;
                 }
             }
-            (taken, DockPlace::Group { column, index }) => {
-                let group = match taken {
-                    Taken::Panel { panel, .. } => self.group(&[panel]),
-                    Taken::Group(group) => Some(group),
-                    Taken::Column(_) => None,
+            (Taken::Column(moved), DockPlace::Tab { group, index }) => {
+                // every panel of a column joins the group, the first front
+                let Holding::Panels { groups: moved, .. } = moved.holds else {
+                    return;
                 };
-                if let (
-                    Some(group),
-                    Some(Column {
+                let front = moved.first().map(|first| first.front);
+                let panels: Vec<Panel> = moved.into_iter().flat_map(|group| group.panels).collect();
+                if let (Some(found), Some(front)) = (self.group_mut(group), front) {
+                    let at = index.min(found.panels.len());
+                    found.panels.splice(at..at, panels);
+                    found.front = front;
+                    found.collapsed = false;
+                }
+            }
+            (taken, DockPlace::Group { column, index }) => {
+                let moved = match taken {
+                    Taken::Panel { panel, .. } => self.group(&[panel]).into_iter().collect(),
+                    Taken::Group(group) => vec![group],
+                    // a column's groups stand there in their order
+                    Taken::Column(Column {
                         holds: Holding::Panels { groups, .. },
                         ..
-                    }),
-                ) = (group, self.column_mut(column))
+                    }) => groups,
+                    Taken::Column(_) => Vec::new(),
+                };
+                if let Some(Column {
+                    holds: Holding::Panels { groups, .. },
+                    ..
+                }) = self.column_mut(column)
                 {
-                    groups.insert(index.min(groups.len()), group);
+                    let at = index.min(groups.len());
+                    groups.splice(at..at, moved);
                 }
             }
             (taken, DockPlace::Column { edge, index }) => {
@@ -512,7 +562,6 @@ impl Workspace {
                     columns.insert(index.min(columns.len()), column);
                 }
             }
-            (Taken::Column(_), DockPlace::Tab { .. }) => {}
         }
     }
 
@@ -906,7 +955,66 @@ mod tests {
     }
 
     #[test]
-    fn a_column_goes_only_where_a_column_fits_and_panels_never_into_the_tools() {
+    fn a_panel_column_merges_into_another_as_groups_or_as_tabs() {
+        // the folded column's group between the open column's first two
+        let mut workspace = Workspace::default();
+        let folded = column_at(&workspace, Edge::End, 0);
+        let open = column_at(&workspace, Edge::End, 1);
+        let between = DockPlace::Group {
+            column: open,
+            index: 1,
+        };
+        workspace
+            .place(DockItem::Column { column: folded }, between)
+            .unwrap();
+        let end = shape(&workspace, Edge::End);
+        assert_eq!(end.len(), 1);
+        assert_eq!(end[0].len(), 4);
+        assert_eq!(end[0][1], [Panel::History]);
+
+        // into a group, every panel joins it, in front
+        let mut workspace = Workspace::default();
+        let layers = group_of(&workspace, Panel::Layers);
+        let to = DockPlace::Tab {
+            group: layers,
+            index: 0,
+        };
+        workspace
+            .place(DockItem::Column { column: folded }, to)
+            .unwrap();
+        let end = shape(&workspace, Edge::End);
+        assert_eq!(end.len(), 1);
+        assert_eq!(
+            end[0][2],
+            [Panel::History, Panel::Layers, Panel::Channels, Panel::Paths]
+        );
+        assert_eq!(
+            workspace.group_ref(layers).map(|group| group.front),
+            Some(Panel::History)
+        );
+
+        // into itself, nothing moves
+        let before = workspace.clone();
+        let open = column_at(&workspace, Edge::End, 0);
+        let own = DockPlace::Group {
+            column: open,
+            index: 0,
+        };
+        workspace
+            .place(DockItem::Column { column: open }, own)
+            .unwrap();
+        let into = DockPlace::Tab {
+            group: layers,
+            index: 1,
+        };
+        workspace
+            .place(DockItem::Column { column: open }, into)
+            .unwrap();
+        assert_eq!(workspace, before);
+    }
+
+    #[test]
+    fn the_tools_go_only_where_a_column_fits_and_panels_never_into_them() {
         let mut workspace = Workspace::default();
         let before = workspace.clone();
         let tools = column_at(&workspace, Edge::Start, 0);

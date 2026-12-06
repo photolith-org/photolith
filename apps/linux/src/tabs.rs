@@ -98,11 +98,15 @@ mod imp {
                 (shown, room)
             };
             let widths = share(&naturals, &floors, &shown, room);
+            // in order from the start of the line, mirrored right to left
+            let rtl = widget.direction() == gtk::TextDirection::Rtl;
+            let from_start = |x: i32, wide: i32| if rtl { width - x - wide } else { x };
             let mut x = 0;
             for ((tab, show), wide) in tabs.iter().zip(&shown).zip(widths) {
                 tab.set_child_visible(*show);
                 if *show {
-                    tab.size_allocate(&gtk::Allocation::new(x, 0, wide, height), -1);
+                    let at = from_start(x, wide);
+                    tab.size_allocate(&gtk::Allocation::new(at, 0, wide, height), -1);
                     x += wide;
                 }
             }
@@ -110,7 +114,8 @@ mod imp {
             more.set_child_visible(hidden);
             if hidden {
                 let wide = natural(more);
-                more.size_allocate(&gtk::Allocation::new(width - wide, 0, wide, height), -1);
+                let at = from_start(width - wide, wide);
+                more.size_allocate(&gtk::Allocation::new(at, 0, wide, height), -1);
             }
         }
     }
@@ -322,9 +327,35 @@ impl Tabs {
         })
     }
 
+    /// Where across the row the line stands for a tab dropped at `index`:
+    /// before the tab at `index` if it shows, else after the last that
+    /// does; mirrored right to left.
+    pub(crate) fn slot(&self, index: usize) -> Option<f64> {
+        let rtl = self.widget.direction() == gtk::TextDirection::Rtl;
+        let bounds = |tab: &Tab| {
+            let shown = tab.button.is_child_visible();
+            shown
+                .then(|| tab.button.compute_bounds(&self.widget))
+                .flatten()
+        };
+        let edge = |bounds: gtk::graphene::Rect, leading: bool| {
+            let right = bounds.x() + bounds.width();
+            f64::from(if leading == rtl { right } else { bounds.x() })
+        };
+        if let Some(next) = self.tabs.iter().skip(index).find_map(bounds) {
+            return Some(edge(next, true));
+        }
+        self.tabs
+            .iter()
+            .rev()
+            .find_map(bounds)
+            .map(|last| edge(last, false))
+    }
+
     /// Where a tab dropped at `x` in the row goes: before the first shown
     /// tab whose middle is past it.
     pub(crate) fn index_at(&self, x: f64) -> usize {
+        let rtl = self.widget.direction() == gtk::TextDirection::Rtl;
         self.tabs
             .iter()
             .take_while(|tab| {
@@ -332,7 +363,10 @@ impl Tabs {
                     || tab
                         .button
                         .compute_bounds(&self.widget)
-                        .is_some_and(|bounds| f64::from(bounds.x() + bounds.width() / 2.0) < x)
+                        .is_some_and(|bounds| {
+                            let middle = f64::from(bounds.x() + bounds.width() / 2.0);
+                            if rtl { middle > x } else { middle < x }
+                        })
             })
             .count()
     }

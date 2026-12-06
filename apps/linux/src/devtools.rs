@@ -4,8 +4,9 @@
 //! Development tools, never in a release build. `--screenshot <out.png>
 //! [--open <file>] [--size WxH] [--arrange <steps>]` shows the window,
 //! rearranges it by the comma-separated steps named in [`step`] (or opens
-//! the preferences, step `preferences`, or sets one, step
-//! `set:<key>=<value>`), waits until it has painted what
+//! the preferences, step `preferences`, sets one, step `set:<key>=<value>`,
+//! or turns the window right to left, step `right-to-left`), waits until it
+//! has painted what
 //! the core published, writes it to a PNG and quits. The PNG has the
 //! display's own pixels, so its size follows the display's scale.
 //! `--measure-pan <image> <other image>` measures frames: see [`measure`].
@@ -148,8 +149,9 @@ fn refuse(problem: &str) -> glib::ExitCode {
 }
 
 /// The steps `--arrange` takes.
-const STEPS: [&str; 11] = [
+const STEPS: [&str; 12] = [
     "preferences",
+    "right-to-left",
     "tools-right",
     "tools-top",
     "two-lanes",
@@ -302,6 +304,12 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
                 if let Err(error) = WidgetExt::activate_action(&window, "win.preferences", None) {
                     eprintln!("the preferences did not open: {error}");
                 }
+            } else if name == "right-to-left" {
+                // as a right-to-left language would, without its locale
+                gtk::Widget::set_default_direction(gtk::TextDirection::Rtl);
+                bridge::send(Command::EnvironmentChange {
+                    environment: crate::services::environment(),
+                });
             } else if let Some(command) = bridge::read(|board| step(name, board)).flatten() {
                 bridge::send(command);
             }

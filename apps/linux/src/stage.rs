@@ -38,6 +38,8 @@ pub(crate) struct Pieces {
     pub(crate) documents: gtk::Widget,
     /// The document tabs, the head of the clear part.
     pub(crate) tabs: gtk::Widget,
+    /// Over everything: what shows where a dragged part would land.
+    pub(crate) mark: gtk::Widget,
 }
 
 /// How far the bars across the window reach in from its top and its foot.
@@ -55,19 +57,17 @@ pub(crate) struct Column {
 }
 
 /// The dock's columns at each side of the documents, in screen order: left
-/// to right, top to bottom; and the strips along the clear part's left,
-/// right, top and bottom where a dragged column lands.
+/// to right, top to bottom.
 #[derive(Default)]
 pub(crate) struct Docks {
     pub(crate) left: Vec<Column>,
     pub(crate) right: Vec<Column>,
     pub(crate) top: Vec<Column>,
     pub(crate) bottom: Vec<Column>,
-    pub(crate) around: Vec<gtk::Widget>,
 }
 
 impl Docks {
-    /// The columns of every side and their handles, without the strips.
+    /// The columns of every side and their handles.
     fn widgets(&self) -> impl Iterator<Item = &gtk::Widget> {
         self.left
             .iter()
@@ -197,16 +197,7 @@ mod imp {
                 top,
                 bottom: corner,
             });
-            for (index, strip) in docks.around.iter().enumerate() {
-                let zone_wide = natural(strip, gtk::Orientation::Horizontal, -1);
-                let zone_high = natural(strip, gtk::Orientation::Vertical, -1);
-                match index {
-                    0 => place(strip, left, upper, zone_wide, clear),
-                    1 => place(strip, right - zone_wide, upper, zone_wide, clear),
-                    2 => place(strip, left, upper, wide, zone_high),
-                    _ => place(strip, left, lower - zone_high, wide, zone_high),
-                }
-            }
+            place(&pieces.mark, 0, 0, width, height);
             self.tell(Covers {
                 top: upper,
                 bottom: height - lower,
@@ -301,6 +292,8 @@ glib::wrapper! {
 pub(crate) struct Stage {
     widget: gtk::Box,
     layout: StageLayout,
+    /// The documents under the chrome, blurred there or not.
+    backdrop: gtk::Widget,
 }
 
 impl Stage {
@@ -316,9 +309,11 @@ impl Stage {
             backdrop: Backdrop::new(&pieces.documents),
             surround: drawn(class::SURROUND),
         };
+        let backdrop = ground.backdrop.clone().upcast();
         widget.append(&ground.backdrop);
         widget.append(&ground.surround);
         widget.append(&pieces.tabs);
+        widget.append(&pieces.mark);
         // with the tabs as its head, the clear part rounds only its foot
         let surround = ground.surround.clone();
         let joined = move |tabs: &gtk::Widget| {
@@ -331,11 +326,33 @@ impl Stage {
         joined(&pieces.tabs);
         pieces.tabs.connect_visible_notify(joined);
         layout.imp().pieces.replace(Some((pieces, ground)));
-        Self { widget, layout }
+        Self {
+            widget,
+            layout,
+            backdrop,
+        }
     }
 
     pub(crate) fn widget(&self) -> &gtk::Box {
         &self.widget
+    }
+
+    /// What lies under the chrome, where a part dragged over the documents
+    /// lands.
+    pub(crate) fn backdrop(&self) -> &gtk::Widget {
+        &self.backdrop
+    }
+
+    /// The canvas's clear part, in the stage's pixels.
+    pub(crate) fn clear(&self) -> gtk::graphene::Rect {
+        let covers = self.covers();
+        let (width, height) = (self.widget.width(), self.widget.height());
+        crate::canvas::rect(
+            f64::from(covers.left),
+            f64::from(covers.top),
+            f64::from(width - covers.left - covers.right),
+            f64::from(height - covers.top - covers.bottom),
+        )
     }
 
     /// Calls `listener` with what the chrome covers whenever that changes.
@@ -381,15 +398,16 @@ impl Stage {
     pub(crate) fn set_docks(&self, docks: Docks) {
         let imp = self.layout.imp();
         let old = imp.docks.take();
-        for widget in old.widgets().chain(&old.around) {
+        for widget in old.widgets() {
             self.take_out(widget);
         }
         for widget in docks.widgets() {
             self.widget.append(widget);
         }
-        // the strips come last, so they lie over everything during a drag
-        for strip in &docks.around {
-            self.widget.append(strip);
+        // the mark stays over everything
+        if let Some((pieces, _)) = imp.pieces.borrow().as_ref() {
+            self.take_out(&pieces.mark);
+            self.widget.append(&pieces.mark);
         }
         imp.docks.replace(docks);
         self.layout.layout_changed();

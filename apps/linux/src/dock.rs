@@ -12,6 +12,7 @@
 //! a command, and the core sends the result.
 
 mod drag;
+mod places;
 mod resize;
 
 use std::cell::{Cell, RefCell};
@@ -19,14 +20,18 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::graphene;
 use photolith::{
-    ColumnEntry, ColumnId, Command, DockItem, DockLimits, DockPlace, DockWords, Flanks, Fold,
-    GroupEntry, GroupId, Holds, Lanes, LayoutState, Panel, PanelEntry, Text,
+    Around, ColumnEntry, ColumnId, Command, DockItem, DockLimits, DockPlace, DockWords, Flanks,
+    Fold, GroupEntry, GroupId, Holds, Lanes, LayoutState, Panel, PanelEntry, Text,
 };
 
-use self::drag::{Drag, Look, Takes};
+pub(crate) use self::drag::Mark;
+use self::drag::{Carried, Chip, Drag, Shown};
+use self::places::{Order, Rect, Runs, Shape, Side, Spot};
 use self::resize::{Handle, Steps};
 use crate::bridge;
+use crate::canvas::narrow;
 use crate::context;
 use crate::groups::GroupsLayout;
 use crate::icon;
@@ -49,8 +54,11 @@ pub(crate) struct Sizes {
     /// Around and between the controls of a row or a strip; also how far
     /// from a separator the pointer takes it, the empty space beside it.
     pub(crate) padding: i32,
-    /// Depth of the strips along edges where a dragged item lands.
+    /// How deep the bands reach where a dragged part lands beside a column
+    /// or between groups.
     pub(crate) zone: i32,
+    /// How thick the line is that shows where a dragged part lands.
+    pub(crate) line: i32,
     /// The least a panel's tab is cut down to before it leaves the row.
     pub(crate) tab: i32,
 }
@@ -110,37 +118,13 @@ fn across(orientation: gtk::Orientation) -> gtk::Orientation {
     }
 }
 
-/// An edge of a widget, the screen's.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Border {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
+/// The icon a dragged tools column shows: the first tool's.
+const TOOLS_ICON: &str = "move";
 
-impl Border {
-    /// Where something kept to this edge aligns, in screen order.
-    fn align(self) -> gtk::Align {
-        match self {
-            Self::Top | Self::Left => gtk::Align::Start,
-            Self::Bottom | Self::Right => gtk::Align::End,
-        }
-    }
-}
-
-/// The edges at the two ends of something running `runs`.
-fn ends(runs: gtk::Orientation) -> [Border; 2] {
-    match runs {
-        gtk::Orientation::Vertical => [Border::Top, Border::Bottom],
-        _ => [Border::Left, Border::Right],
-    }
-}
-
-/// The edges along the two sides of something running `runs`.
-fn sides(runs: gtk::Orientation) -> [Border; 2] {
-    ends(across(runs))
-}
+/// How far into the documents' clear part, as a share of its size, a column
+/// dragged near one of its sides lands there. Chosen: a target easy to hit
+/// that leaves the middle for nothing.
+const DOCUMENTS_REACH: f64 = 0.2;
 
 /// A built group, for changes that need no rebuild.
 struct GroupView {
@@ -202,12 +186,42 @@ pub(crate) struct Dock {
     icons: RefCell<HashMap<Panel, IconView>>,
     bars: RefCell<HashMap<ColumnId, BarView>>,
     drag: Rc<Drag>,
+    /// Where a column dropped against each side of the documents goes, as
+    /// last published.
+    around: Rc<Cell<Option<Around>>>,
+    /// How thick the mark's lines are, for the documents' drop target.
+    line: Rc<Cell<i32>>,
 }
 
 impl Dock {
     /// A dock standing its columns on `stage`, holding `tools` in its
     /// tools column.
-    pub(crate) fn new(stage: Rc<Stage>, tools: Rc<ToolStrip>) -> Self {
+    pub(crate) fn new(stage: Rc<Stage>, tools: Rc<ToolStrip>, mark: Mark) -> Self {
+        let drag = Rc::new(Drag::new(mark));
+        let (around, line) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(0)));
+        let (known, thick, at) = (Rc::clone(&around), Rc::clone(&line), Rc::clone(&stage));
+        // the documents take a column against the side the pointer is near
+        drag.target(stage.backdrop(), move |_, x, y| {
+            let around: Around = known.get()?;
+            let clear = measured(at.clear());
+            let line = f64::from(thick.get());
+            let edge = |x: f64, y: f64, width: f64, height: f64| {
+                Shown::Line(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+            };
+            let right = clear.x + clear.width - line;
+            let foot = clear.y + clear.height - line;
+            Some(match places::side(clear, DOCUMENTS_REACH, x, y)? {
+                Side::Left => (around.left, edge(clear.x, clear.y, line, clear.height)),
+                Side::Right => (around.right, edge(right, clear.y, line, clear.height)),
+                Side::Top => (around.top, edge(clear.x, clear.y, clear.width, line)),
+                Side::Bottom => (around.bottom, edge(clear.x, foot, clear.width, line)),
+            })
+        });
         Self {
             stage,
             tools,
@@ -217,14 +231,28 @@ impl Dock {
             columns: RefCell::default(),
             icons: RefCell::default(),
             bars: RefCell::default(),
-            drag: Rc::default(),
+            drag,
+            around,
+            line,
         }
+    }
+
+    /// Calls `settled` once a drag has ended and GTK is done with it; the
+    /// dock waits for that to show what changed meanwhile.
+    pub(crate) fn connect_settled(&self, settled: impl Fn() + 'static) {
+        self.drag.connect_settled(settled);
     }
 
     /// Shows the dock as `layout` has it. Fronts, collapses, sizes and
     /// menus change in place; anything else rebuilds it and puts the focus
     /// back on the part it was on.
     pub(crate) fn show(&self, layout: &LayoutState, sizes: Sizes) {
+        // what started a drag stays until the drag ends
+        if self.drag.active() {
+            return;
+        }
+        self.around.set(Some(layout.around));
+        self.line.set(sizes.line);
         let shape = (shape(layout), sizes);
         if self.built.borrow().as_ref() != Some(&shape) {
             let focus = self.focus();
@@ -327,27 +355,19 @@ impl Dock {
         self.columns.borrow_mut().clear();
         self.icons.borrow_mut().clear();
         self.bars.borrow_mut().clear();
-        self.drag.reset(sizes.gap);
+        self.drag.set_gap(sizes.gap);
+        self.drag.set_line(sizes.line);
         let build = Build {
             dock: self,
             words: &layout.words,
             limits: layout.limits,
             sizes,
         };
-        // along the clear part, for a column dropped beside the documents
-        let around = [
-            (Border::Left, layout.around.left),
-            (Border::Right, layout.around.right),
-            (Border::Top, layout.around.top),
-            (Border::Bottom, layout.around.bottom),
-        ]
-        .map(|(border, place)| build.zone(border, place, Takes::Anything));
         self.stage.set_docks(Docks {
             left: build.side(&layout.left, Flank::Left),
             right: build.side(&layout.right, Flank::Right),
             top: build.side(&layout.top, Flank::Top),
             bottom: build.side(&layout.bottom, Flank::Bottom),
-            around: around.into(),
         });
     }
 
@@ -402,6 +422,27 @@ struct Build<'a> {
     sizes: Sizes,
 }
 
+/// A column's panel as built: its bar, which drags it, and what its drop
+/// target measures.
+struct Built {
+    panel: gtk::Box,
+    bar: gtk::Box,
+    /// The layout that shares out an open column's length.
+    layout: Option<GroupsLayout>,
+    landings: Vec<Landing>,
+}
+
+/// One group of a column, as its drop target measures it.
+struct Landing {
+    group: GroupId,
+    /// How many panels it holds: a part dropped into it goes after them.
+    count: usize,
+    widget: gtk::Widget,
+    /// The row of its tabs; none for a folded group's icons.
+    head: Option<gtk::Widget>,
+    tabs: Option<Rc<Tabs>>,
+}
+
 impl Build<'_> {
     /// One side of the dock: its columns in screen order.
     fn side(&self, columns: &[ColumnEntry], flank: Flank) -> Vec<Column> {
@@ -411,35 +452,47 @@ impl Build<'_> {
             .collect()
     }
 
-    /// A column: its panel, strips along both sides for columns dropped
-    /// beside it, and for an open one the handle that resizes it.
+    /// A column: its panel, dragged by its bar, a drop target over all of
+    /// it, and for an open one the handle that resizes it.
     fn column(&self, entry: &ColumnEntry, flank: Flank) -> Column {
-        let (panel, layout) = match &entry.holds {
-            Holds::Tools { lanes } => (self.tools(entry.id, *lanes, flank), None),
-            Holds::Panels {
-                fold: Fold::Open,
-                groups,
-                ..
-            } => {
-                let (panel, layout) = self.open(entry.id, groups, flank);
-                (panel, Some(layout))
+        let (built, chip, column_only) = match &entry.holds {
+            Holds::Tools { lanes } => {
+                let chip = vec![icon::named(TOOLS_ICON)];
+                (self.tools(entry.id, *lanes, flank), chip, true)
             }
-            Holds::Panels {
-                fold: Fold::Icons,
-                groups,
-                ..
-            } => (self.icons(entry.id, groups, flank), None),
+            Holds::Panels { fold, groups, .. } => {
+                let chip = groups
+                    .iter()
+                    .flat_map(|group| &group.panels)
+                    .map(icon)
+                    .collect();
+                let built = match fold {
+                    Fold::Open => self.open(entry.id, groups, flank),
+                    Fold::Icons => self.icons(entry.id, groups, flank),
+                };
+                (built, chip, false)
+            }
         };
         let column = gtk::Overlay::builder()
-            .child(&panel)
+            .child(&built.panel)
             .accessible_role(gtk::AccessibleRole::Group)
+            .css_classes([class::DROP_AREA])
             .build();
         column.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
-        let Flanks { before, after } = entry.flanks;
-        for (border, place) in sides(flank.runs()).into_iter().zip([before, after]) {
-            column.add_overlay(&self.zone(border, place, Takes::Anything));
-        }
-        let handle = layout.map(|layout| {
+        let (item, name) = (
+            DockItem::Column { column: entry.id },
+            entry.name.as_str().to_owned(),
+        );
+        self.dock.drag.carry(&built.bar, move |_, _| {
+            let carried = Carried { item, column_only };
+            let chip = Chip {
+                icons: chip.clone(),
+                name: name.clone(),
+            };
+            Some((carried, chip))
+        });
+        self.landing(&column, entry, flank, built.landings);
+        let handle = built.layout.map(|layout| {
             let handle = resize::column(&column, entry.id, flank, self.limits, self.words);
             let view = ColumnView {
                 widget: column.clone(),
@@ -456,9 +509,36 @@ impl Build<'_> {
         }
     }
 
+    /// The drop target over `column`: beside it, between its groups, among
+    /// a group's tabs or into a group, where `places` says.
+    fn landing(
+        &self,
+        column: &gtk::Overlay,
+        entry: &ColumnEntry,
+        flank: Flank,
+        landings: Vec<Landing>,
+    ) {
+        let target = ColumnTarget {
+            id: entry.id,
+            flanks: entry.flanks,
+            runs: match flank.runs() {
+                gtk::Orientation::Vertical => Runs::Down,
+                _ => Runs::Across,
+            },
+            depth: f64::from(self.sizes.zone),
+            gap: f64::from(self.sizes.gap),
+            line: f64::from(self.sizes.line),
+            area: column.clone().upcast(),
+            landings,
+        };
+        self.dock
+            .drag
+            .target(column, move |carried, x, y| target.find(carried, x, y));
+    }
+
     /// The tools under a bar whose button stands them in one lane or two,
     /// then their foot, which stays whole while the slots scroll.
-    fn tools(&self, id: ColumnId, lanes: Lanes, flank: Flank) -> gtk::Box {
+    fn tools(&self, id: ColumnId, lanes: Lanes, flank: Flank) -> Built {
         let (tooltip, next, wide) = match lanes {
             Lanes::One => (&self.words.two_lanes, Lanes::Two, false),
             Lanes::Two => (&self.words.one_lane, Lanes::One, true),
@@ -467,14 +547,23 @@ impl Build<'_> {
         button.connect_clicked(move |_| bridge::send(Command::DockLanes { lanes: next }));
         let (tools, runs) = (&self.dock.tools, flank.runs());
         tools.arrange(lanes, runs);
-        let bar = self.bar(id, &button, flank, wide).upcast();
+        let bar = self.bar(id, &button, flank, wide);
         let slots = scroller(tools.slots(), runs).upcast();
-        panel(&[bar, slots, tools.foot().clone().upcast()], runs)
+        let panel = panel(
+            &[bar.clone().upcast(), slots, tools.foot().clone().upcast()],
+            runs,
+        );
+        Built {
+            panel,
+            bar,
+            layout: None,
+            landings: Vec::new(),
+        }
     }
 
     /// An open column: its bar, then its groups from its start, separators
     /// between them; with the layout that shares out its length.
-    fn open(&self, id: ColumnId, groups: &[GroupEntry], flank: Flank) -> (gtk::Box, GroupsLayout) {
+    fn open(&self, id: ColumnId, groups: &[GroupEntry], flank: Flank) -> Built {
         let fold = icon_button(flank.chevrons(false), &self.words.fold);
         fold.connect_clicked(move |_| {
             bridge::send(Command::DockFold {
@@ -490,10 +579,12 @@ impl Build<'_> {
             .hexpand(true)
             .build();
         let mut handles = Vec::new();
+        let mut landings = Vec::new();
         for (index, entry) in groups.iter().enumerate() {
             let place = place_of_group(index);
-            let (group, mut view) = self.group(entry, (layout.clone(), place));
-            body.append(&self.around(&group, runs, group_places(id, index)));
+            let (group, mut view, landing) = self.group(entry, (layout.clone(), place));
+            body.append(&group);
+            landings.push(landing);
             if index + 1 < groups.len() {
                 let line = gtk::Separator::new(across(runs));
                 body.append(&line);
@@ -510,14 +601,19 @@ impl Build<'_> {
             self.dock.groups.borrow_mut().insert(entry.id, view);
         }
         resize::groups(&body, &layout, handles, self.limits, self.sizes.padding);
-        let bar = self.bar(id, &fold, flank, true).upcast();
-        (panel(&[bar, body.upcast()], runs), layout)
+        let bar = self.bar(id, &fold, flank, true);
+        Built {
+            panel: panel(&[bar.clone().upcast(), body.upcast()], runs),
+            bar,
+            layout: Some(layout),
+            landings,
+        }
     }
 
     /// A column folded to icons: its bar, then each group's icons, a
     /// separator between groups, each opening its panel toward the
     /// documents.
-    fn icons(&self, id: ColumnId, groups: &[GroupEntry], flank: Flank) -> gtk::Box {
+    fn icons(&self, id: ColumnId, groups: &[GroupEntry], flank: Flank) -> Built {
         let unfold = icon_button(flank.chevrons(true), &self.words.unfold);
         unfold.connect_clicked(move |_| {
             bridge::send(Command::DockFold {
@@ -528,25 +624,29 @@ impl Build<'_> {
         let runs = flank.runs();
         let icons = gtk::Box::new(runs, 0);
         icons.set_direction(gtk::TextDirection::Ltr);
+        let mut landings = Vec::new();
         for (index, group) in groups.iter().enumerate() {
             if index > 0 {
                 icons.append(&gtk::Separator::new(across(runs)));
             }
-            icons.append(&self.icon_group(id, index, group, flank));
+            let (widget, landing) = self.icon_group(group, flank);
+            icons.append(&widget);
+            landings.push(landing);
         }
-        let bar = self.bar(id, &unfold, flank, false).upcast();
-        panel(&[bar, scroller(&icons, runs).upcast()], runs)
+        let bar = self.bar(id, &unfold, flank, false);
+        Built {
+            panel: panel(
+                &[bar.clone().upcast(), scroller(&icons, runs).upcast()],
+                runs,
+            ),
+            bar,
+            layout: None,
+            landings,
+        }
     }
 
-    /// One group's icons, a place to drop panels into it, and strips at
-    /// its ends for new groups.
-    fn icon_group(
-        &self,
-        column: ColumnId,
-        index: usize,
-        group: &GroupEntry,
-        flank: Flank,
-    ) -> gtk::Widget {
+    /// One group's icons, each opening its panel.
+    fn icon_group(&self, group: &GroupEntry, flank: Flank) -> (gtk::Widget, Landing) {
         let icons = gtk::Box::builder()
             .orientation(flank.runs())
             .spacing(self.sizes.padding)
@@ -586,29 +686,37 @@ impl Build<'_> {
             let item = DockItem::Panel { panel: panel.panel };
             let (look, name) = (icon(panel), panel.name.as_str().to_owned());
             self.dock.drag.carry(&button, move |_, _| {
-                let look = Look::Chip {
+                let carried = Carried {
+                    item,
+                    column_only: false,
+                };
+                let chip = Chip {
                     icons: vec![look.clone()],
                     name: name.clone(),
                 };
-                Some((item, look))
+                Some((carried, chip))
             });
             icons.append(&button);
             let view = IconView { button, menu };
             self.dock.icons.borrow_mut().insert(panel.panel, view);
         }
-        let (group, count) = (group.id, group.panels.len());
-        self.dock.drag.land(&icons, Takes::Panels, move |_, _| {
-            Some(DockPlace::Tab {
-                group,
-                index: count,
-            })
-        });
-        self.around(&icons, flank.runs(), group_places(column, index))
+        let landing = Landing {
+            group: group.id,
+            count: group.panels.len(),
+            widget: icons.clone().upcast(),
+            head: None,
+            tabs: None,
+        };
+        (icons.upcast(), landing)
     }
 
     /// One group, at `place` in its column: its tabs and menu over the
     /// panel in front.
-    fn group(&self, entry: &GroupEntry, place: (GroupsLayout, usize)) -> (gtk::Box, GroupView) {
+    fn group(
+        &self,
+        entry: &GroupEntry,
+        place: (GroupsLayout, usize),
+    ) -> (gtk::Box, GroupView, Landing) {
         let more = self.words.more.as_str();
         let tabs = Tabs::new(&entry.panels, entry.front, self.sizes.tab, more);
         let pages = gtk::Stack::builder().vexpand(true).build();
@@ -652,33 +760,19 @@ impl Build<'_> {
         let shown = Rc::clone(&front);
         self.dock.drag.carry(&head, move |x, y| {
             let look = |wanted: Panel| looks.iter().find(|(panel, _, _)| *panel == wanted);
-            if let Some(panel) = under.panel_at(&from, x, y) {
+            let (item, icons, name) = if let Some(panel) = under.panel_at(&from, x, y) {
                 let (_, icon, name) = look(panel)?;
-                let icons = vec![icon.clone()];
-                let name = name.clone();
-                Some((DockItem::Panel { panel }, Look::Chip { icons, name }))
+                (DockItem::Panel { panel }, vec![icon.clone()], name.clone())
             } else {
                 let (_, _, name) = look(shown.get())?;
                 let icons = looks.iter().map(|(_, icon, _)| icon.clone()).collect();
-                let name = name.clone();
-                Some((DockItem::Group { group }, Look::Chip { icons, name }))
-            }
-        });
-        let over = Rc::clone(&tabs);
-        self.dock
-            .drag
-            .land(tabs.widget(), Takes::Panels, move |x, _| {
-                Some(DockPlace::Tab {
-                    group,
-                    index: over.index_at(x),
-                })
-            });
-        let count = entry.panels.len();
-        self.dock.drag.land(&widget, Takes::Panels, move |_, _| {
-            Some(DockPlace::Tab {
-                group,
-                index: count,
-            })
+                (DockItem::Group { group }, icons, name.clone())
+            };
+            let carried = Carried {
+                item,
+                column_only: false,
+            };
+            Some((carried, Chip { icons, name }))
         });
         let shown = Rc::clone(&front);
         let name = gtk::accessible::Property::Label(self.words.tabs.as_str());
@@ -688,6 +782,13 @@ impl Build<'_> {
                 bridge::send(Command::DockSelect { panel });
             }
         });
+        let landing = Landing {
+            group,
+            count: entry.panels.len(),
+            widget: widget.clone().upcast(),
+            head: Some(head.upcast()),
+            tabs: Some(Rc::clone(&tabs)),
+        };
         let view = GroupView {
             tabs,
             pages,
@@ -700,7 +801,7 @@ impl Build<'_> {
             handle: None,
         };
         view.show_front(entry);
-        (widget, view)
+        (widget, view, landing)
     }
 
     /// A button that opens a panel's menu, and the menu, still empty.
@@ -716,24 +817,8 @@ impl Build<'_> {
         (button, menu)
     }
 
-    /// `content`, a group in a column running `runs`, with strips at its
-    /// two ends for groups dropped at `places`: before it and after it.
-    fn around(
-        &self,
-        content: &impl IsA<gtk::Widget>,
-        runs: gtk::Orientation,
-        places: [DockPlace; 2],
-    ) -> gtk::Widget {
-        let around = gtk::Overlay::builder().child(content).build();
-        for (border, place) in ends(runs).into_iter().zip(places) {
-            around.add_overlay(&self.zone(border, place, Takes::Panels));
-        }
-        around.upcast()
-    }
-
     /// The bar at a column's head, `button` at the window's edge; a `wide`
-    /// column has room for the grip at its other end. Dragging the bar
-    /// moves the column.
+    /// column has room for the grip at its other end.
     fn bar(&self, id: ColumnId, button: &gtk::Button, flank: Flank, wide: bool) -> gtk::Box {
         let way = across(flank.runs());
         let bar = gtk::Box::builder()
@@ -772,10 +857,6 @@ impl Build<'_> {
             bar.append(button);
         }
         self.bar_menu(id, &bar, button, flank);
-        // the strips show where a column lands; nothing follows the pointer
-        self.dock.drag.carry(&bar, move |_, _| {
-            Some((DockItem::Column { column: id }, Look::Bare))
-        });
         bar
     }
 
@@ -792,10 +873,154 @@ impl Build<'_> {
         };
         self.dock.bars.borrow_mut().insert(id, view);
     }
+}
 
-    /// A strip along `border` that takes a dragged item to `place`.
-    fn zone(&self, border: Border, place: DockPlace, takes: Takes) -> gtk::Widget {
-        self.dock.drag.zone(border, self.sizes.zone, takes, place)
+/// A column as a drop target: what it measures at each move of the
+/// pointer, and the places it names.
+struct ColumnTarget {
+    id: ColumnId,
+    flanks: Flanks,
+    runs: Runs,
+    depth: f64,
+    gap: f64,
+    line: f64,
+    area: gtk::Widget,
+    landings: Vec<Landing>,
+}
+
+impl ColumnTarget {
+    /// The place for a part dropped at `x`, `y`, and how the mark shows it.
+    fn find(&self, carried: Carried, x: f64, y: f64) -> Option<(DockPlace, Shown)> {
+        let shape = self.shape()?;
+        Some(match places::spot(&shape, !carried.column_only, x, y)? {
+            Spot::Beside(order) => self.beside(&shape, order),
+            Spot::Between(index) => (
+                DockPlace::Group {
+                    column: self.id,
+                    index,
+                },
+                Shown::Line(self.across(&shape, places::boundary(&shape, index))),
+            ),
+            Spot::Tabs(index) => self.among_tabs(&shape, index, x, y)?,
+            Spot::Into(index) => {
+                let landing = self.landings.get(index)?;
+                let place = DockPlace::Tab {
+                    group: landing.group,
+                    index: landing.count,
+                };
+                (place, Shown::Ring(shape.groups.get(index)?.bounds))
+            }
+        })
+    }
+
+    /// The column and its groups as they stand now.
+    fn shape(&self) -> Option<Shape> {
+        let bounds = |widget: &gtk::Widget| widget.compute_bounds(&self.area).map(measured);
+        let groups = self
+            .landings
+            .iter()
+            .map(|landing| {
+                Some(places::Group {
+                    bounds: bounds(&landing.widget)?,
+                    head: landing.head.as_ref().and_then(bounds),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Shape {
+            width: f64::from(self.area.width()),
+            height: f64::from(self.area.height()),
+            runs: self.runs,
+            depth: self.depth,
+            groups,
+        })
+    }
+
+    /// Beside the column, the line in the middle of the gap there.
+    fn beside(&self, shape: &Shape, order: Order) -> (DockPlace, Shown) {
+        let (place, at) = match order {
+            Order::Before => (self.flanks.before, -self.gap / 2.0),
+            Order::After => {
+                let thickness = match self.runs {
+                    Runs::Down => shape.width,
+                    Runs::Across => shape.height,
+                };
+                (self.flanks.after, thickness + self.gap / 2.0)
+            }
+        };
+        let (line, half) = (self.line, self.line / 2.0);
+        let shown = match self.runs {
+            Runs::Down => Rect {
+                x: at - half,
+                y: 0.0,
+                width: line,
+                height: shape.height,
+            },
+            Runs::Across => Rect {
+                x: 0.0,
+                y: at - half,
+                width: shape.width,
+                height: line,
+            },
+        };
+        (place, Shown::Line(shown))
+    }
+
+    /// A line across the column at `at` along its run.
+    fn across(&self, shape: &Shape, at: f64) -> Rect {
+        let (line, half) = (self.line, self.line / 2.0);
+        match self.runs {
+            Runs::Down => Rect {
+                x: 0.0,
+                y: at - half,
+                width: shape.width,
+                height: line,
+            },
+            Runs::Across => Rect {
+                x: at - half,
+                y: 0.0,
+                width: line,
+                height: shape.height,
+            },
+        }
+    }
+
+    /// Among the tabs of the group at `index`, the line between the two a
+    /// part dropped at `x` goes between.
+    fn among_tabs(
+        &self,
+        shape: &Shape,
+        index: usize,
+        x: f64,
+        y: f64,
+    ) -> Option<(DockPlace, Shown)> {
+        let landing = self.landings.get(index)?;
+        let (tabs, head) = (landing.tabs.as_ref()?, shape.groups.get(index)?.head?);
+        let pointer = graphene::Point::new(narrow(x), narrow(y));
+        let on_tabs = self.area.compute_point(tabs.widget(), &pointer)?;
+        let tab = tabs.index_at(f64::from(on_tabs.x()));
+        let edge = graphene::Point::new(narrow(tabs.slot(tab)?), 0.0);
+        let edge = f64::from(tabs.widget().compute_point(&self.area, &edge)?.x());
+        let shown = Rect {
+            x: edge - self.line / 2.0,
+            y: head.y,
+            width: self.line,
+            height: head.height,
+        };
+        let place = DockPlace::Tab {
+            group: landing.group,
+            index: tab,
+        };
+        Some((place, Shown::Line(shown)))
+    }
+}
+
+/// A rectangle GSK measured, in the drop code's terms.
+fn measured(bounds: graphene::Rect) -> Rect {
+    Rect {
+        x: f64::from(bounds.x()),
+        y: f64::from(bounds.y()),
+        width: f64::from(bounds.width()),
+        height: f64::from(bounds.height()),
     }
 }
 
@@ -888,12 +1113,6 @@ fn scroller(strip: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> gtk::Scrol
 /// each but the last.
 fn place_of_group(index: usize) -> usize {
     index * 2
-}
-
-/// Where a group dropped before or after the group at `index` of `column`
-/// goes.
-fn group_places(column: ColumnId, index: usize) -> [DockPlace; 2] {
-    [index, index + 1].map(|at| DockPlace::Group { column, index: at })
 }
 
 /// Takes a widget that outlives a rebuild out of its old place.
