@@ -13,7 +13,6 @@ path = [
   "Cargo.lock",
   "**/tests/golden/*.png",
   ".mcp.json",
-  ".agents/mcp_config.json",
   ".claude/settings.json",
 ]
 SPDX-FileCopyrightText = "2026 Photolith contributors"

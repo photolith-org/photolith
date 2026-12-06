@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Photolith contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Machine-local settings, never committed. This is where a maintainer's machine
-# sets the environment that `cargo xtask names` reads.
-include = [{ path = "config.local.toml", optional = true }]
+# The names list that `cargo xtask names` reads, for maintainers who keep it in
+# the git-ignored private folder (AGENTS.md, "Working in the repository").
+include = [{ path = "../private/names.toml", optional = true }]
 
 [alias]
 xtask = "run --quiet --package xtask --"

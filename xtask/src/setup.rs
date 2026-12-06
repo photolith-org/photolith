@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Verifies local toolchain/libraries, installs pinned cargo tools, enables
-//! `.githooks`, and runs optional `.agents/local/setup.sh`.
+//! Verifies local toolchain/libraries, installs pinned cargo tools, and enables
+//! `.githooks`.
 
 use std::path::Path;
 
 use crate::command::{self, Failure, Result};
-use crate::workspace::{self, PORTABILITY_TARGETS, TOOLCHAIN_FILE};
+use crate::workspace::{PORTABILITY_TARGETS, TOOLCHAIN_FILE};
 
 enum Source {
     Cargo { package: &'static str },
@@ -105,7 +105,6 @@ pub(crate) fn run() -> Result<()> {
     println!("tools");
     report(git_found());
     report(hooks_enabled());
-    report(local_setup());
     for tool in &TOOLS {
         report(tool_ready(tool));
     }
@@ -202,20 +201,6 @@ fn hooks_enabled() -> Finding {
     match command::output("git", &["config", "core.hooksPath", ".githooks"]) {
         Ok(_) => Ok("git hooks from .githooks".to_owned()),
         Err(failure) => Err(format!("cannot turn on the git hooks: {failure}")),
-    }
-}
-
-fn local_setup() -> Finding {
-    let script = workspace::root()
-        .map_err(|failure| failure.0)?
-        .join(".agents/local/setup.sh");
-    if !script.is_file() {
-        return Ok("no local setup in .agents/local".to_owned());
-    }
-    let shown = script.display().to_string();
-    match command::run("bash", &[&shown]) {
-        Ok(()) => Ok(format!("local setup from {shown}")),
-        Err(failure) => Err(format!("the local setup failed: {failure}")),
     }
 }
 

@@ -1,5 +1,9 @@
-# Each contributor's own agent notes (AGENTS.md, "Local notes")
+# Each contributor's own agent notes, memory and settings (AGENTS.md, "Coding agents")
 /.agents/local/
+/.claude/settings.local.json
+
+# Material maintainers share by hand, never published
+/private/
 
 # Rust
 target/
@@ -47,5 +51,3 @@ desktop.ini
 *.actual.png
 *.profraw
 
-# Machine-local cargo settings
-/.cargo/config.local.toml

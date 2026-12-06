@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Project settings for one agent, loaded once the folder is trusted. The
-# project's MCP servers are declared for every agent alike: here, in .mcp.json
-# and in .agents/mcp_config.json.
+# project's MCP servers are the same here, in .mcp.json and in the command
+# CONTRIBUTING.md gives for agents that read no project file.
 
 # Current documentation of libraries, for any version; for the version this
-# project pins, `cargo doc` stays the authority. No key: the free limits
-# suffice, and a contributor who wants more adds one in their own settings.
+# project pins, `cargo doc` stays the authority. No key is committed: the free
+# limits suffice, and a contributor signs in for their own with
+# `codex mcp login context7`.
 [mcp_servers.context7]
 url = "https://mcp.context7.com/mcp"

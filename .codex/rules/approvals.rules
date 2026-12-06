@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Git and GitHub reads run freely; anything that writes history, the remote or
+# GitHub asks first (AGENTS.md, "Coding agents"). Where an allow rule and a
+# prompt rule both match, the prompt wins.
+
+prefix_rule(
+    pattern = ["git", ["status", "log", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep", "fetch", "remote", "worktree"]],
+    decision = "allow",
+    match = [["git", "status"], ["git", "log", "--oneline"]],
+)
+
+prefix_rule(
+    pattern = ["gh", ["pr", "issue", "run", "repo", "release", "label", "workflow"], ["view", "list", "diff", "checks", "status", "watch"]],
+    decision = "allow",
+    match = [["gh", "pr", "view", "12"], ["gh", "run", "list"]],
+)
+
+prefix_rule(
+    pattern = ["git", ["commit", "push", "tag", "merge", "rebase", "reset", "revert", "cherry-pick", "am", "apply", "clean", "restore", "checkout", "switch", "config", "filter-branch", "filter-repo", "update-ref", "replace", "notes", "gc", "prune"]],
+    decision = "prompt",
+    match = [["git", "commit", "--amend"], ["git", "push", "origin", "main"]],
+)
+
+# options before the subcommand can point git at another repository or switch its hooks off
+prefix_rule(
+    pattern = ["git", ["-C", "-c", "--git-dir", "--work-tree"]],
+    decision = "prompt",
+    match = [["git", "-C", "..", "commit"]],
+)
+
+prefix_rule(
+    pattern = ["git", "branch", ["-d", "-D", "--delete", "-m", "-M", "--move", "-f", "--force"]],
+    decision = "prompt",
+)
+
+prefix_rule(
+    pattern = ["git", "stash"],
+    decision = "prompt",
+)
+
+prefix_rule(
+    pattern = ["git", "remote", ["add", "remove", "rename", "set-url"]],
+    decision = "prompt",
+)
+
+prefix_rule(
+    pattern = ["git", "worktree", ["add", "remove", "move", "prune"]],
+    decision = "prompt",
+)
+
+prefix_rule(
+    pattern = ["gh", ["issue", "pr"], ["create", "edit", "close", "reopen", "comment", "delete", "transfer", "pin", "unpin", "lock", "unlock", "develop", "merge", "review", "ready", "update-branch", "revert"]],
+    decision = "prompt",
+    match = [["gh", "pr", "create", "--fill"], ["gh", "issue", "edit", "5"]],
+)
+
+prefix_rule(
+    pattern = ["gh", ["release", "label"], ["create", "edit", "delete", "delete-asset", "upload", "clone"]],
+    decision = "prompt",
+)
+
+prefix_rule(
+    pattern = ["gh", "repo", ["create", "edit", "delete", "archive", "unarchive", "rename", "fork", "sync", "deploy-key", "autolink"]],
+    decision = "prompt",
+)
+
+prefix_rule(
+    pattern = ["gh", ["workflow", "run", "cache"], ["run", "enable", "disable", "rerun", "cancel", "delete"]],
+    decision = "prompt",
+)
+
+# `gh api` asks every time: a prefix rule cannot see whether its flags write.
+prefix_rule(
+    pattern = ["gh", ["api", "secret", "variable", "project", "auth", "extension", "codespace", "gist"]],
+    decision = "prompt",
+)
