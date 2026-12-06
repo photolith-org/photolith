@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Decision
+description: A question to settle before work that depends on it
+type: Task
+labels: [decision]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: The question
+      description: What has to be decided, and what waits for it.
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: Each option with what it costs and what it gives, with sources or measurements.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The option you would choose, and why.
+  - type: markdown
+    attributes:
+      value: >-
+        Once settled, the decision is recorded in docs/decisions/ by the pull
+        request that adopts it.

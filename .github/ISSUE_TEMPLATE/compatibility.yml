@@ -3,7 +3,8 @@
 
 name: File compatibility
 description: A document opens wrongly here, or a document saved here is wrong elsewhere
-labels: [compatibility]
+type: Bug
+labels: [compatibility, triage]
 body:
   - type: dropdown
     id: direction

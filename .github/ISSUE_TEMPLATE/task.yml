@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Task
+description: A planned piece of work, written so someone can start it cold
+type: Task
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What this changes and why, in a few sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: >-
+        What has to be true, and which tests show it: a golden image where
+        pixels are produced, a fuzz target where input is parsed, a scenario
+        where a command is added.
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: What this does not do, so it stays small.
+  - type: textarea
+    id: files
+    attributes:
+      label: Likely files
+      description: The crates and files it will probably touch, so overlapping work shows.
+  - type: textarea
+    id: relies-on
+    attributes:
+      label: Relies on
+      description: >-
+        Decision records, sections of docs/architecture.md or
+        docs/behavior.md, and skills that apply. Mark issues it waits for as
+        "blocked by".

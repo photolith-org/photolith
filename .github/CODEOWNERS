@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The maintainer owns what no team does, and every Cargo manifest; each team owns
+# its folders. The maintainer belongs to every team, so a change by a team's only
+# other member still has an owner to approve it. The last matching line wins.
+*               @ztrahmet
+/core/          @photolith-org/core
+/tools/         @photolith-org/core
+/xtask/         @photolith-org/core
+/apps/linux/    @photolith-org/ui-linux
+/apps/windows/  @photolith-org/ui-windows
+/apps/android/  @photolith-org/ui-android
+Cargo.toml      @ztrahmet

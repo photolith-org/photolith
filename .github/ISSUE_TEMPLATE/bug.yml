@@ -3,7 +3,8 @@
 
 name: Bug
 description: Something does not work as it should
-labels: [bug]
+type: Bug
+labels: [triage]
 body:
   - type: textarea
     id: what-happened
