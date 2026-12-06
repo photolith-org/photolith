@@ -88,6 +88,11 @@ const GOLDEN_OPTIONS: [(&str, &str); 2] = [
     ("discard", "delete them"),
 ];
 
+const NAMES_OPTIONS: [(&str, &str); 1] = [(
+    "<file>...",
+    "check only these files, such as an issue's text",
+)];
+
 const BENCH_OPTIONS: [(&str, &str); 1] =
     [("--window", "the window's frames, on this machine's display")];
 
@@ -132,7 +137,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "setup" => without_options(command, options).and_then(|()| setup::run()),
         "test" => without_options(command, options).and_then(|()| check::tests()),
         "portability" => without_options(command, options).and_then(|()| check::portability()),
-        "names" => without_options(command, options).and_then(|()| names::check()),
+        "names" => names::run(options),
         "layering" => without_options(command, options).and_then(|()| layering::check()),
         "literals" => without_options(command, options).and_then(|()| literals::check()),
         "golden" => golden::run(&golden::action(options)?),
@@ -184,6 +189,7 @@ fn print_help() {
         println!("  {name:<13}{summary}");
         let options: &[(&str, &str)] = match name {
             "check" => &CHECK_OPTIONS,
+            "names" => &NAMES_OPTIONS,
             "golden" => &GOLDEN_OPTIONS,
             "bench" => &BENCH_OPTIONS,
             "ui-shot" => &UI_SHOT_OPTIONS,

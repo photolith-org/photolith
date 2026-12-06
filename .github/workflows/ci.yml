@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 name: CI
+run-name: CI for ${{ github.event.pull_request.number && format('pull request #{0}', github.event.pull_request.number) || github.sha }}
 
 on:
   pull_request:
@@ -59,24 +60,13 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      # Fork PRs lack access to the banned-terms secret; skip names check until merge.
-      FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      # The names list is the Text workflow's alone.
       - name: Check
-        if: env.FROM_FORK != 'true'
-        env:
-          PHOTOLITH_BANNED_TERMS: ${{ secrets.PHOTOLITH_BANNED_TERMS }}
-          PHOTOLITH_ALLOWED_IDENTIFIERS: ${{ secrets.PHOTOLITH_ALLOWED_IDENTIFIERS }}
-        run: cargo xtask check
-      - name: Check without the names step
-        if: env.FROM_FORK == 'true'
-        run: |
-          echo "::notice title=Banned-names check::skipped; runs on merge"
-          cargo xtask check --without-names
+        run: cargo xtask check --without-names
 
   # Headless pixel check: the app is built in the CI image and shown in the
   # screenshot container, built here and never published. A job of its own, as

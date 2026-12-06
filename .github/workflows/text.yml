@@ -1,0 +1,137 @@
+# SPDX-FileCopyrightText: 2026 Photolith contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Checks the text that never passes the git hooks: pull request titles against
+# the commit message rules, and the names list against what lands in the
+# repository and what the project's own people write on GitHub.
+# Text is read from the event file, never through `env`, so logs never show it.
+name: Text
+run-name: Text check of a ${{ github.event_name }} event
+
+on:
+  # This workflow's only pull request event: it runs main's own workflow, so a
+  # branch cannot change how the list is used, and both jobs always run, as
+  # required checks count a skipped job as passed. Review events are left out:
+  # they run as the branch, which the environment refuses; reviews are read here.
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, closed]
+  push:
+    branches: [main]
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  milestone:
+    types: [created, edited]
+  label:
+    types: [created, edited]
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: text-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.milestone.number || github.event.label.id || github.event.release.id || github.sha }}-${{ github.event.comment.id || 0 }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  title:
+    name: Pull request title
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain without its extra targets
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      - name: Check the title as the commit subject GitHub will make
+        run: |
+          jq -r '"\(.pull_request.title) (#\(.pull_request.number))"' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/message"
+          cargo xtask hook commit-msg "$RUNNER_TEMP/message"
+
+  names:
+    name: Names
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The list is an environment secret that only main may use; no deployment is recorded.
+    environment:
+      name: names
+      deployment: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PHOTOLITH_BANNED_TERMS: ${{ secrets.PHOTOLITH_BANNED_TERMS }}
+      PHOTOLITH_ALLOWED_IDENTIFIERS: ${{ secrets.PHOTOLITH_ALLOWED_IDENTIFIERS }}
+    steps:
+      # main's code: a pull request's changes are read as data and never run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain without its extra targets
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      # What lands in the repository is checked whoever wrote it; discussion only when
+      # the project's own people wrote it, as reporters may name what they compare with.
+      - name: Collect the text
+        run: |
+          text="$RUNNER_TEMP/text"
+          mkdir -p "$text"
+          event="$GITHUB_EVENT_PATH"
+          repo="$GITHUB_REPOSITORY"
+          team=false
+          case "$(jq -r '(.comment // .issue // .pull_request // {}).author_association // ""' "$event")" in
+            OWNER|MEMBER|COLLABORATOR) team=true ;;
+          esac
+          # quoted lines are someone else's words
+          own() { { grep -v '^[[:space:]]*>' || true; }; }
+          case "$GITHUB_EVENT_NAME" in
+            pull_request_target)
+              number=$(jq -r .pull_request.number "$event")
+              # the title becomes the squash commit's subject
+              jq -r .pull_request.title "$event" > "$text/title"
+              # added lines and new paths only, so removing a name never fails
+              gh api "repos/$repo/pulls/$number" -H "Accept: application/vnd.github.diff" > "$RUNNER_TEMP/diff"
+              { grep -E '^(\+|rename to )' "$RUNNER_TEMP/diff" || true; } > "$text/changes"
+              if $team; then
+                jq -r '.pull_request.body // ""' "$event" | own > "$text/body"
+                gh api --paginate "repos/$repo/pulls/$number/commits" --jq '.[].commit.message' > "$text/commits"
+              fi
+              # reviews so far, at each update and when the pull request closes
+              ours='select(.author_association | test("^(OWNER|MEMBER|COLLABORATOR)$")) | .body // ""'
+              gh api --paginate "repos/$repo/pulls/$number/reviews" --jq ".[] | $ours" | own > "$text/reviews"
+              gh api --paginate "repos/$repo/pulls/$number/comments" --jq ".[] | $ours" | own > "$text/review-comments"
+              ;;
+            push)
+              range=$(jq -r '"\(.before)...\(.after)"' "$event")
+              gh api "repos/$repo/compare/$range" --jq '.commits[].commit.message' > "$text/commits"
+              ;;
+            milestone | label | release)
+              jq -r '[.milestone.title, .milestone.description, .label.name, .label.description,
+                      .release.name, .release.body] | map(select(. != null)) | .[]' "$event" > "$text/project"
+              ;;
+            *)
+              if $team; then
+                # only the item this event is about, never the issue a comment sits under
+                jq -r '(.comment // .issue) as $item | [$item.title, $item.body]
+                  | map(select(. != null)) | .[]' "$event" | own > "$text/discussion"
+              fi
+              ;;
+          esac
+          touch "$text/none"
+      - name: Check the text
+        run: cargo xtask names "$RUNNER_TEMP"/text/*
+      - name: Check every file on main
+        if: github.event_name == 'push'
+        run: cargo xtask names

@@ -111,6 +111,24 @@ pub(crate) fn check() -> Result<()> {
     report(&rules, &places)
 }
 
+/// Checks the repository's files, or only `files` when any are given.
+pub(crate) fn run(files: &[String]) -> Result<()> {
+    if files.is_empty() {
+        return check();
+    }
+    let rules = rules_from_environment()?;
+    let mut places = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| Failure(format!("cannot read {path}: {error}")))?;
+        places.extend(places_in(&rules, path, &text));
+    }
+    if places.is_empty() {
+        println!("    {} files, none names a banned product", files.len());
+    }
+    report(&rules, &places)
+}
+
 pub(crate) fn places_in(rules: &Rules, label: &str, text: &str) -> Vec<String> {
     text.lines()
         .enumerate()
@@ -171,6 +189,12 @@ mod tests {
     fn an_approved_identifier_is_allowed_but_the_name_beside_it_is_not() {
         assert!(!rules().names_a_product("MimeType=image/vnd.zorblat.doc;"));
         assert!(rules().names_a_product("MimeType=image/vnd.zorblat.doc; by Zorblat"));
+    }
+
+    #[test]
+    fn a_place_is_the_label_and_the_line_never_the_name() {
+        let places = places_in(&rules(), "issue.md", "Title\nmade with Zorblat\nfine");
+        assert_eq!(places, ["issue.md:2"]);
     }
 
     #[test]
