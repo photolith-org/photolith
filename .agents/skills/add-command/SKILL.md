@@ -1,6 +1,6 @@
 ---
 name: add-command
-description: Add a command to the core, or change one. Use when the user or a script must be able to ask the app for something it cannot do yet, or when a command gets a new field or a new way to be wrong.
+description: Adds a command to the core or changes one, with its declaration, how the application carries it out or rejects it, how a user reaches it, and its tests. Use when the app must be able to do something new on request, or when a command gains a field or a new way to be wrong.
 ---
 
 # Add a command
@@ -14,7 +14,7 @@ Look for one that fits first, in `Command` (`core/app/src/command.rs`). A new va
 1. **Declare it** in `core/app/src/command.rs`:
    - one entry in `commands!`: its variant, fields (document each: unit, coordinate space, what is valid), stable `"area.action"` ID, message, and what it `Needs`. The macro generates `Command`, its `serde` rename, `Command::id` and `COMMANDS` together;
    - an example in `every()` in the tests, at the same place as in `commands!`.
-2. **Name it** with a `Command…` message: see the `i18n-string` skill.
+2. **Name it** with a `Command...` message: see the `i18n-string` skill.
 3. **Carry it out** in `Application::command` (`core/app/src/application.rs`):
    - Check everything first. A command that is wrong returns a `Rejection` (`core/app/src/topics.rs`) and changes nothing. Numbers from outside may be infinite or not numbers at all.
    - Change the state, then publish every topic the change shows in. The dock has `arrange` and `change_dock` for this; they also save it.

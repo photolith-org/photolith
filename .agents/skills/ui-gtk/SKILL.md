@@ -1,6 +1,6 @@
 ---
 name: ui-gtk
-description: Change the Linux interface in apps/linux (GTK 4 and libadwaita). Use for any change to what its window shows or how it responds, including styles, design tokens, icons, focus, keyboard use and accessibility.
+description: Changes the Linux interface in apps/linux, built with GTK 4 and libadwaita, covering layout, styles, design tokens, icons, focus, keyboard use and accessibility, checked with screenshots. Use for any change to what the GTK window shows or how it responds.
 ---
 
 # Change the GTK interface
@@ -11,17 +11,21 @@ The interface shows what the core publishes and sends commands. If a change need
 
 - `bridge.rs` is the only code that talks to the core. `Window::update` (`window.rs`) gives each changed topic to the module that shows it, usually through its `show`.
 - The comment at the top of each file says what it does. Read it before adding a file.
-- Use a stock widget if there is one. Check that it, and each method you call, exists in the pinned bindings (`cargo doc`).
+- Use a stock widget if there is one. Check that it, and each method called, exists in the pinned bindings (`cargo doc`).
 - **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockSizes::kept`, `DockSizes::stepped`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
 - Change widgets in place. Rebuild them only when what they are built from has changed: a rebuild closes open menus and loses the focus. The dock puts the focus back after one (`Dock::focus` and `Dock::grab`).
 
 ## Looks
 
 - **Colors come from the design tokens, sizes from libadwaita.** Lines, shadows and corners are libadwaita's: use its style classes (`card`, `toolbar`, `linked`) instead of drawing them. A size that must line up with libadwaita's own controls is named once in `metrics.rs`, with where its stylesheet sets it. The dock's sizes are the core's (`DockSizes`), and so is how a dragged part's mark is drawn. A new color is a role of every theme in `design/tokens/tokens.toml`, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
-- **Each part takes libadwaita's surface for its role.** The header is the toolbar view's bar; the options and status bars stand on the window's ground with no background of their own; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. With transparency effects on, the backdrop draws the ground's, the header's and the panels' surfaces in libadwaita's colors, and over each the core's glass by that surface's share from the transparency tokens (`backdrop.rs`); their own widgets are clear then. Nothing is blurred in the interface, and no color is painted of your own.
+- **Each part takes libadwaita's surface for its role.** The header is the toolbar view's bar; the options and status bars stand on the window's ground with no background of their own; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. With transparency effects on, the backdrop draws the ground's, the header's and the panels' surfaces in libadwaita's colors, and over each the core's glass by that surface's share from the transparency tokens (`backdrop.rs`); their own widgets are clear then. Nothing is blurred in the interface, and no color is painted that is not a token.
 - **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
 - `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
 - What the core gives in screen order, such as the dock's columns, stands in a box set to left-to-right. Everything else follows the language.
+
+## Before working around GTK
+
+Read [pitfalls.md](pitfalls.md): GTK and libadwaita behavior that is easy to get wrong, from builder traps to drag and drop, scrolling and screenshots. Add to it when another turns up.
 
 ## Keyboard and accessibility
 
@@ -39,9 +43,9 @@ Take a screenshot and look at it:
 cargo xtask ui-shot --size 1280x900 --open <file> --arrange <steps>
 ```
 
-It needs Podman, and shows nothing on your desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if what you changed cannot be reached. `set:<key>=<value>` sets a preference first, such as `set:appearance.theme=light` or `set:appearance.transparency=on`, and `right-to-left` turns the window around as a right-to-left language would. The font and the way it is drawn differ from a desktop's.
+It needs Podman, and shows nothing on the desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if the change cannot be reached otherwise. `set:<key>=<value>` sets a preference first, such as `set:appearance.theme=light` or `set:appearance.transparency=on`, and `right-to-left` turns the window around as a right-to-left language would. The font and the way it is drawn differ from a desktop's.
 
-To use your desktop instead, which shows a window for a moment, run the app with its own empty settings folders, so that yours are neither read nor changed:
+To use the desktop instead, which shows a window for a moment, run the app with its own empty settings folders, so the user's own are neither read nor changed:
 
 ```sh
 mkdir -p target/shot/config target/shot/state
@@ -65,4 +69,4 @@ Look at a narrow window too. Check large text and a right-to-left language if th
 | A blurred, moved or stretched canvas | `cargo xtask exact-pixels`, and the `window` job in CI. If the default layout changes, check that `AREA` in `xtask/src/exact_pixels.rs` is still inside the canvas |
 | A name, a Tab stop, visible focus, a way without a drag, or a good look | **Nothing.** Check them yourself |
 
-When you finish, say what you checked and what you did not. Real key presses, a drag with the pointer and a screen reader need a person.
+When finished, say what was checked and what was not. Real key presses, pointer drags and screen readers can only be checked by hand.

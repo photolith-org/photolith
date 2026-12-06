@@ -1,6 +1,6 @@
 ---
 name: i18n-string
-description: Add, change or remove text that the user sees or a screen reader says. Use for labels, tooltips, menu items, errors, notices, names for accessibility, and any number or size shown in words.
+description: Adds, changes or removes text that the user sees or a screen reader speaks, through the message catalog that every interface shares. Use for labels, tooltips, menu items, errors, notices, accessible names, and numbers or sizes shown in words.
 ---
 
 # Text for the user
@@ -16,7 +16,7 @@ All text comes from the core, as messages. A user interface shows the `Text` it 
    - A whole phrase or sentence, with named values in it, such as `{ $name }`. Never build one out of pieces: word order differs between languages.
    - Anything counted needs a selector for plurals; `size-bytes` has one.
    - The app's name is `{ -app-name }`.
-4. **Show it** with `catalog.text(&Message::…)` where the core builds a topic's state, in a field of type `Text`.
+4. **Show it** with `catalog.text(&Message::...)` where the core builds a topic's state, in a field of type `Text`.
 5. **Say it again when the language changes.** `Application` publishes its topics again then, so text made while a topic is built needs nothing more. State that keeps a text, as jobs and notices do, must also keep its `Message`, and the code that handles the change must make the text again from it.
 
 An error says what happened and what the user can do about it. What went wrong inside goes to the log (`core/app/src/error.rs` has both).
