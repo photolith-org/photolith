@@ -107,12 +107,12 @@ impl StatusBar {
             let Some((document, shown)) = zoom.borrow().clone() else {
                 return;
             };
-            if let Some(percent) = typed_percent(&field.text()) {
+            if let Some(change) = ZoomChange::typed(&field.text()) {
                 // the core's answer replaces what was typed
                 typing.set(false);
                 bridge::send(Command::ViewZoom {
                     document,
-                    change: ZoomChange::To { percent },
+                    change,
                     anchor: None,
                 });
             } else {
@@ -268,32 +268,6 @@ impl WorkRow {
     fn remove_from(&self, work: &gtk::Box) {
         for widget in self.widgets() {
             work.remove(widget);
-        }
-    }
-}
-
-/// The percentage typed into the zoom field: a number, its decimal mark a
-/// point or a comma, a percent sign optional; none for anything else or for
-/// nothing above zero. The core keeps it within the zoom range.
-fn typed_percent(text: &str) -> Option<f64> {
-    let number = text.trim().trim_matches('%').trim().replace(',', ".");
-    number
-        .parse::<f64>()
-        .ok()
-        .filter(|percent| percent.is_finite() && *percent > 0.0)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::typed_percent;
-
-    #[test]
-    fn a_typed_zoom_is_a_plain_percentage() {
-        assert_eq!(typed_percent("150"), Some(150.0));
-        assert_eq!(typed_percent(" 66,5 % "), Some(66.5));
-        assert_eq!(typed_percent("12.5%"), Some(12.5));
-        for wrong in ["", "abc", "-5", "0", "inf", "NaN"] {
-            assert_eq!(typed_percent(wrong), None, "{wrong}");
         }
     }
 }

@@ -41,8 +41,10 @@ pub use command::{
 pub use error::Error;
 pub use input::{InputEvent, KeyLayout, KeyPress, Modifiers, Phase, Scroll, ScrollUnit};
 pub use layout::{
-    Around, ColumnEntry, Design, DockLimits, DockWords, Flanks, Fold, GroupEntry, Holds,
-    LayoutState, Panel, PanelEntry, Region, RegionEntry, Side,
+    Around, Bounds, Chip, ColumnBounds, ColumnEntry, ColumnShape, Design, DockLimits, DockWords,
+    DropSizes, Flanks, Fold, GroupEntry, GroupShape, Holds, Landing, LayoutState, Mark, Panel,
+    PanelEntry, Pointer, Region, RegionEntry, Resizable, Side, StageShape, TabGap, TabRow, Toggle,
+    Want, Way, share_length,
 };
 pub use logging::log_to;
 pub use menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode, MenuState};

@@ -325,8 +325,6 @@ glib::wrapper! {
 pub(crate) struct Stage {
     widget: gtk::Box,
     layout: StageLayout,
-    /// The documents under the chrome, blurred there or not.
-    backdrop: gtk::Widget,
 }
 
 impl Stage {
@@ -342,7 +340,6 @@ impl Stage {
             backdrop: Backdrop::new(&pieces.documents),
             surround: drawn(class::SURROUND),
         };
-        let backdrop = ground.backdrop.clone().upcast();
         widget.append(&ground.backdrop);
         widget.append(&ground.surround);
         widget.append(&pieces.tabs);
@@ -359,32 +356,45 @@ impl Stage {
         joined(&pieces.tabs);
         pieces.tabs.connect_visible_notify(joined);
         layout.imp().pieces.replace(Some((pieces, ground)));
-        Self {
-            widget,
-            layout,
-            backdrop,
-        }
+        Self { widget, layout }
     }
 
     pub(crate) fn widget(&self) -> &gtk::Box {
         &self.widget
     }
 
-    /// What lies under the chrome, where a part dragged over the documents
-    /// lands.
-    pub(crate) fn backdrop(&self) -> &gtk::Widget {
-        &self.backdrop
+    /// What a drag can be over on the stage outside the columns and their
+    /// handles: the backdrop, which lies under everything, and the
+    /// documents' tabs. Neither holds a dock column.
+    pub(crate) fn under_pointer(&self) -> Vec<gtk::Widget> {
+        let pieces = self.layout.imp().pieces.borrow();
+        let Some((pieces, ground)) = pieces.as_ref() else {
+            return Vec::new();
+        };
+        vec![ground.backdrop.clone().upcast(), pieces.tabs.clone()]
     }
 
-    /// The canvas's clear part, in the stage's pixels.
-    pub(crate) fn clear(&self) -> gtk::graphene::Rect {
+    /// All of the documents, their tabs and the canvas's clear part, in
+    /// the stage's pixels.
+    pub(crate) fn documents(&self) -> gtk::graphene::Rect {
         let covers = self.covers();
         let (width, height) = (self.widget.width(), self.widget.height());
+        // the tabs head the clear part
+        let head = self
+            .layout
+            .imp()
+            .pieces
+            .borrow()
+            .as_ref()
+            .map(|(pieces, _)| &pieces.tabs)
+            .filter(|tabs| tabs.should_layout())
+            .map_or(0, gtk::Widget::height);
+        let top = covers.top - head;
         crate::canvas::rect(
             f64::from(covers.left),
-            f64::from(covers.top),
+            f64::from(top),
             f64::from(width - covers.left - covers.right),
-            f64::from(height - covers.top - covers.bottom),
+            f64::from(height - top - covers.bottom),
         )
     }
 

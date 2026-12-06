@@ -75,6 +75,19 @@ pub enum ZoomChange {
     },
 }
 
+impl ZoomChange {
+    /// The change a percentage typed into a zoom field asks for: a number,
+    /// its decimal mark a point or a comma, a percent sign optional. None
+    /// for anything else, or for nothing above zero; the core keeps it
+    /// within the zoom range.
+    #[must_use]
+    pub fn typed(text: &str) -> Option<Self> {
+        let number = text.trim().trim_matches('%').trim().replace(',', ".");
+        let percent = number.parse::<f64>().ok()?;
+        (percent.is_finite() && percent > 0.0).then_some(Self::To { percent })
+    }
+}
+
 /// A command: what the user or a script asks the app to do.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command")]
@@ -528,6 +541,17 @@ pub(crate) mod tests {
                 tool: crate::toolbox::Tool::Brush,
             },
         ]
+    }
+
+    #[test]
+    fn a_typed_zoom_is_a_plain_percentage() {
+        let to = |percent| Some(ZoomChange::To { percent });
+        assert_eq!(ZoomChange::typed("150"), to(150.0));
+        assert_eq!(ZoomChange::typed(" 66,5 % "), to(66.5));
+        assert_eq!(ZoomChange::typed("12.5%"), to(12.5));
+        for wrong in ["", "abc", "-5", "0", "inf", "NaN"] {
+            assert_eq!(ZoomChange::typed(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

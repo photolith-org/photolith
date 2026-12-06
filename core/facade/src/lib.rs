@@ -6,7 +6,11 @@
 //! Six entry points: start the core with its services ([`App::start`],
 //! [`Setup`]), [`App::send`] a command, forward a view's raw input
 //! ([`App::input`]), hear of changes through [`Setup::signal`], read a
-//! topic ([`Board::snapshot`]), and read a view's [`Board::frame`].
+//! topic ([`Board::snapshot`]), and read a view's [`Board::frame`]. Beside
+//! them, rules: functions of published state and what the interface
+//! measured, which say what follows without changing anything, such as
+//! where a dragged panel lands ([`LayoutState::landing_in_column`]). An
+//! interface measures and asks; it never decides.
 //! Everything that crosses is plain data; in serialized form a tile is a
 //! [`TileHandle`] and its pixels come from [`Board::pixels`].
 

@@ -14,34 +14,35 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio};
-use photolith::{ColumnId, Command, DockLimits, DockWords, GroupId, Text};
+use photolith::{
+    Ask, ColumnEntry, Command, DockLimits, DockWords, GroupId, MenuNode, Resizable, Text, Way,
+};
 
 use super::{Flank, across, pixels};
 use crate::bridge;
 use crate::context;
 use crate::groups::GroupsLayout;
+use crate::menu;
 use crate::style::class;
 
-/// The group of a handle's actions, and the actions.
+/// The group of a handle's actions.
 const ACTIONS: &str = "handle";
-const LARGER: &str = "larger";
-const SMALLER: &str = "smaller";
 
-/// The ways to move a handle without a drag: by the arrow keys while it
-/// has the focus, and from its menu.
+/// The ways to move a handle without a drag, as the core's menu for it
+/// says: by its keys while it has the focus, and from its menu.
 pub(super) struct Steps {
     actions: gio::SimpleActionGroup,
     menu: gtk::PopoverMenu,
+    /// Each item's action, and which way it moves the handle.
+    ways: Vec<(String, Way)>,
 }
 
 impl Steps {
-    /// For `handle`, named `name`, whose part the first of `keys` makes
-    /// larger and the second smaller.
+    /// For `handle`, named `name`, with the items and keys of `sections`.
     pub(super) fn new(
         handle: &impl IsA<gtk::Widget>,
         name: &Text,
-        keys: [gdk::Key; 2],
-        words: &DockWords,
+        sections: &[Vec<MenuNode>],
     ) -> Self {
         let handle = handle.upcast_ref::<gtk::Widget>();
         handle.set_focusable(true);
@@ -49,39 +50,42 @@ impl Steps {
         handle.update_property(&[gtk::accessible::Property::Label(name.as_str())]);
         let actions = gio::SimpleActionGroup::new();
         handle.insert_action_group(ACTIONS, Some(&actions));
-        let model = gio::Menu::new();
         let controller = gtk::ShortcutController::new();
-        let steps = [(LARGER, &words.larger), (SMALLER, &words.smaller)];
-        for ((action, said), key) in steps.into_iter().zip(keys) {
-            let name = format!("{ACTIONS}.{action}");
-            model.append(Some(said.as_str()), Some(&name));
-            controller.add_shortcut(gtk::Shortcut::new(
-                Some(gtk::KeyvalTrigger::new(key, gdk::ModifierType::empty())),
-                Some(gtk::NamedAction::new(&name)),
-            ));
+        let mut ways = Vec::new();
+        for node in sections.iter().flatten() {
+            let MenuNode::Item(item) = node else {
+                continue;
+            };
+            let Some(Ask::Resize { way, .. }) = item.ask else {
+                continue;
+            };
+            let action = format!("{ACTIONS}.{}", item.id);
+            for chord in &item.shortcuts {
+                let trigger = gtk::ShortcutTrigger::parse_string(&menu::accelerator(chord));
+                let named = gtk::NamedAction::new(&action);
+                controller.add_shortcut(gtk::Shortcut::new(trigger, Some(named)));
+            }
+            ways.push((item.id.clone(), way));
         }
         handle.add_controller(controller);
-        let menu = gtk::PopoverMenu::from_model(Some(&model));
+        let menu = gtk::PopoverMenu::from_model(Some(&menu::model(ACTIONS, sections)));
         context::opens(&menu, handle, handle);
-        Self { actions, menu }
+        Self {
+            actions,
+            menu,
+            ways,
+        }
     }
 
-    /// Calls `change` with 1 for a step larger and -1 for one smaller.
-    fn connect(&self, change: impl Fn(i32) + Clone + 'static) {
-        for (name, way) in [(LARGER, 1), (SMALLER, -1)] {
-            let action = gio::SimpleAction::new(name, None);
-            let change = change.clone();
+    /// Calls `change` with the way an item or a key moves the handle.
+    fn connect(&self, change: impl Fn(Way) + Clone + 'static) {
+        for (id, way) in &self.ways {
+            let action = gio::SimpleAction::new(id, None);
+            let (change, way) = (change.clone(), *way);
             action.connect_activate(move |_, _| change(way));
             self.actions.add_action(&action);
         }
     }
-}
-
-/// `size` kept between `limits`, and to the `most` there is room for while
-/// that is not under the least.
-fn kept(size: i32, limits: [u32; 2], most: i32) -> i32 {
-    let [least, limit] = limits.map(pixels);
-    size.clamp(least, limit.min(most).max(least))
 }
 
 /// The size of `column`, which runs `runs`, across, and the most it can
@@ -109,11 +113,12 @@ fn group_room(body: &gtk::Box, layout: &GroupsLayout, place: usize) -> (i32, i32
 /// on its documents side.
 pub(super) fn column(
     column: &gtk::Overlay,
-    id: ColumnId,
+    entry: &ColumnEntry,
     flank: Flank,
     limits: DockLimits,
     words: &DockWords,
 ) -> gtk::Widget {
+    let id = entry.id;
     let runs = flank.runs();
     let way = across(runs);
     // draws nothing; a box would pass the Tab key on to its children, and
@@ -139,7 +144,8 @@ pub(super) fn column(
     let sized = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
         let (size, most, at) = start.get();
         let moved = pointer(drag, dx, dy, way).map_or(0.0, |now| now - at);
-        kept(whole(f64::from(size) + sign * moved), limits.columns, most)
+        let size = whole(f64::from(size) + sign * moved);
+        pixels(limits.kept(Resizable::Column, size, most))
     };
     let (resized, size) = (column.clone(), sized.clone());
     resize.connect_drag_update(move |drag, dx, dy| match runs {
@@ -151,19 +157,11 @@ pub(super) fn column(
         bridge::send(Command::DockResizeColumn { column: id, size });
     });
     strip.add_controller(resize);
-    // the arrows move the handle the way they point
-    let keys = match flank {
-        Flank::Left => [gdk::Key::Right, gdk::Key::Left],
-        Flank::Right => [gdk::Key::Left, gdk::Key::Right],
-        Flank::Top => [gdk::Key::Down, gdk::Key::Up],
-        Flank::Bottom => [gdk::Key::Up, gdk::Key::Down],
-    };
     let stepped = column.downgrade();
-    Steps::new(&strip, &words.column_size, keys, words).connect(move |way| {
+    Steps::new(&strip, &words.column_size, &entry.resize).connect(move |way| {
         if let Some(column) = stepped.upgrade() {
             let (size, most) = column_room(&column, runs);
-            let size = kept(size + way * pixels(limits.step), limits.columns, most);
-            let size = u32::try_from(size).unwrap_or_default();
+            let size = limits.stepped(Resizable::Column, size, way, most);
             bridge::send(Command::DockResizeColumn { column: id, size });
         }
     });
@@ -180,15 +178,6 @@ pub(super) struct Handle {
     pub(super) steps: Steps,
 }
 
-/// The keys that move the separator after a group along a column running
-/// `runs`: the one that makes the group larger, then smaller.
-pub(super) fn group_keys(runs: gtk::Orientation) -> [gdk::Key; 2] {
-    match runs {
-        gtk::Orientation::Vertical => [gdk::Key::Down, gdk::Key::Up],
-        _ => [gdk::Key::Right, gdk::Key::Left],
-    }
-}
-
 /// Lets the separators of `body`, laid out by `layout`, be moved a step at
 /// a time within `limits`.
 fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], limits: DockLimits) {
@@ -198,8 +187,7 @@ fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], limit
         handle.steps.connect(move |way| {
             if let (Some(body), Some(layout)) = (holder.upgrade(), measured.upgrade()) {
                 let (size, most) = group_room(&body, &layout, place);
-                let size = kept(size + way * pixels(limits.step), limits.groups, most);
-                let size = u32::try_from(size).unwrap_or_default();
+                let size = limits.stepped(Resizable::Group, size, way, most);
                 bridge::send(Command::DockResizeGroup { group, size });
             }
         });
@@ -282,22 +270,17 @@ pub(super) fn groups(
     let sized = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
         let press = start.get()?;
         let moved = pointer(drag, dx, dy, runs).map_or(0.0, |now| now - press.at);
-        let size = kept(
-            whole(f64::from(press.size) + moved),
-            limits.groups,
-            press.most,
-        );
-        Some((press, size))
+        let size = whole(f64::from(press.size) + moved);
+        Some((press, limits.kept(Resizable::Group, size, press.most)))
     };
     let (resized, size) = (layout.clone(), sized.clone());
     resize.connect_drag_update(move |drag, dx, dy| {
         if let Some((press, size)) = size(drag, dx, dy) {
-            resized.set_size(press.place, Some(size));
+            resized.set_size(press.place, Some(pixels(size)));
         }
     });
     resize.connect_drag_end(move |drag, dx, dy| {
         if let Some((press, size)) = sized(drag, dx, dy) {
-            let size = u32::try_from(size).unwrap_or_default();
             bridge::send(Command::DockResizeGroup {
                 group: press.group,
                 size,
@@ -374,20 +357,4 @@ fn narrow(position: f64) -> f32 {
 )]
 fn whole(position: f64) -> i32 {
     position.round() as i32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::kept;
-
-    #[test]
-    fn a_size_keeps_to_its_limits_and_to_the_room_there_is() {
-        let limits = [100, 500];
-        assert_eq!(kept(300, limits, 400), 300);
-        assert_eq!(kept(450, limits, 400), 400);
-        assert_eq!(kept(900, limits, 800), 500);
-        assert_eq!(kept(20, limits, 400), 100);
-        // with less room than the least, the least
-        assert_eq!(kept(300, limits, 60), 100);
-    }
 }

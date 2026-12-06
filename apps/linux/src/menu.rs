@@ -26,7 +26,7 @@ pub(crate) struct Menu {
 }
 
 /// GTK's accelerator for `chord`.
-fn accelerator(chord: &Chord) -> String {
+pub(crate) fn accelerator(chord: &Chord) -> String {
     let mut accelerator = String::new();
     for (held, name) in [
         (chord.primary, "<Control>"),

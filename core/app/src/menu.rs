@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
 use crate::command::{Command, DocumentId, ZoomChange};
-use crate::layout::{self, Panel};
+use crate::layout::{self, Panel, Resizable, Way};
 use crate::text::{Message, Text};
 use crate::workspace::Workspace;
 
@@ -29,7 +29,8 @@ pub struct Chord {
     pub key: String,
 }
 
-/// Something an item needs from the user before its command can be sent.
+/// Something an item needs before its command can be sent: from the user,
+/// or a size only the interface can measure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ask {
@@ -38,6 +39,15 @@ pub enum Ask {
     /// Values for the preferences, shown from the `preferences` topic; send
     /// `preference.set` for each change.
     Preferences,
+    /// The size the part whose menu it is shows now, and the most the
+    /// window has room for; then send `dock.resize-column` or
+    /// `dock.resize-group` with [`layout::DockLimits::stepped`] of them.
+    Resize {
+        /// What the part is.
+        part: Resizable,
+        /// Which way.
+        way: Way,
+    },
 }
 
 /// The menus.

@@ -12,12 +12,13 @@ The interface shows what the core publishes and sends commands. If a change need
 - `bridge.rs` is the only code that talks to the core. `Window::update` (`window.rs`) gives each changed topic to the module that shows it, usually through its `show`.
 - The comment at the top of each file says what it does. Read it before adding a file.
 - Use a stock widget if there is one. Check that it, and each method you call, exists in the pinned bindings (`cargo doc`).
+- **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockLimits::kept`, `DockLimits::stepped`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
 - Change widgets in place. Rebuild them only when what they are built from has changed: a rebuild closes open menus and loses the focus. The dock puts the focus back after one (`Dock::focus` and `Dock::grab`).
 
 ## Looks
 
 - **Sizes and colors come from design tokens or the toolkit.** A new size is a token in four places: `design/tokens/tokens.toml`, with a comment saying where its value comes from; `LAYOUT` in `core/app/src/appearance.rs`; where it is used, through `length`; and, if `style.rs` uses it, the tokens its tests use. A new color is a role of every theme there, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
-- **Each part takes libadwaita's surface for its role.** The bars across the window are the toolbar view's; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. Translucency comes from the transparency tokens alone (`backdrop.rs`, `style.rs`); never paint a color of your own.
+- **Each part takes libadwaita's surface for its role.** The header is the toolbar view's bar; the options and status bars stand on the window's ground with no background of their own; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. Translucency comes from the transparency tokens alone (`backdrop.rs`, `style.rs`); never paint a color of your own.
 - **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
 - `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
 - What the core gives in screen order, such as the dock's columns, stands in a box set to left-to-right. Everything else follows the language.

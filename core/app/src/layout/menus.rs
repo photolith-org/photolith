@@ -7,9 +7,10 @@
 //! groups there are.
 
 use super::{Around, Fold};
+use super::{Resizable, Way};
 use crate::catalog::Catalog;
 use crate::command::Command;
-use crate::menu::{MenuEntry, MenuItem, MenuNode};
+use crate::menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode};
 use crate::text::Message;
 use crate::workspace::{Column, ColumnId, DockItem, DockPlace, Edge, Group, Holding};
 
@@ -266,6 +267,32 @@ impl<'a> Menus<'a> {
     /// The move of `item` to `to`, unavailable without a place to go.
     fn step(&self, id: &str, name: &Message, item: DockItem, to: Option<DockPlace>) -> MenuNode {
         self.node(id, name, to.map(|to| Command::DockMove { item, to }))
+    }
+
+    /// The menu of a handle that resizes `part`: a step larger and a step
+    /// smaller, by the first and the second of `keys`.
+    pub(super) fn resize(&self, part: Resizable, keys: [&str; 2]) -> Vec<Vec<MenuNode>> {
+        let steps = [
+            ("larger", Message::DockLarger {}, Way::Larger),
+            ("smaller", Message::DockSmaller {}, Way::Smaller),
+        ];
+        let items = steps.into_iter().zip(keys).map(|((id, name, way), key)| {
+            MenuNode::Item(MenuItem {
+                id: id.to_owned(),
+                name: self.catalog.text(&name),
+                shortcuts: vec![Chord {
+                    primary: false,
+                    shift: false,
+                    alt: false,
+                    key: key.to_owned(),
+                }],
+                enabled: true,
+                command: None,
+                ask: Some(Ask::Resize { part, way }),
+                checked: None,
+            })
+        });
+        vec![items.collect()]
     }
 
     fn item(&self, id: &str, name: &Message, command: Command) -> MenuNode {
