@@ -21,7 +21,7 @@ This file holds the project's rules and engineering standards; they apply to eve
 
 ## Product principles
 
-- **Industry-standard workflow.** Tools, panels, shortcuts and behavior follow what professional image editors have made standard, so habits carry over. The implementation is the project's own.
+- **Industry-standard workflow.** Tools, panels, shortcuts and behavior follow what the leading professional image editors have made standard, so habits carry over. Before choosing a default, look up their documented defaults and preferences: they come before the conventions of open-source editors and of the platform, and a departure says why. The implementation is the project's own.
 - **Two designs, chosen by window size.** Desktop: tools at the left, options bar on top, panels at the right, status bar at the bottom; mobile comes later. Within a design the layout is identical on every platform: the core defines it once as data, and no interface rearranges it.
 - **Native materials.** Each platform's toolkit supplies controls, typography, spacing, lines, shadows and corners, in the newest design language of its stable releases: libadwaita, WinUI, Material 3 Expressive. Use a stock control wherever one exists, follow the toolkit's own practices unprompted, and never imitate one toolkit on another.
 - **Appearance is data.** Themes and accents are token sets, the same on every platform; interface code hard-codes no color, font or size. The app starts dark on neutral gray surfaces with the system's accent.
