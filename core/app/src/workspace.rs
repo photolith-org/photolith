@@ -7,7 +7,7 @@ pub(crate) mod file;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{DOCK, Fold, Panel};
+use crate::layout::{DOCK, Fold, Panel, Resizable, SizeChange};
 use crate::topics::Rejection;
 
 /// Runtime handle for a docked panel group.
@@ -36,8 +36,16 @@ pub enum Edge {
 }
 
 impl Edge {
+    /// Every edge, in slot order.
+    pub(crate) const ALL: [Self; 4] = [Self::Start, Self::End, Self::Top, Self::Bottom];
+
     const fn slot(self) -> usize {
         self as usize
+    }
+
+    /// Whether a column on this edge runs down the window, as at the sides, rather than across.
+    pub(crate) const fn runs_down(self) -> bool {
+        !matches!(self, Self::Top | Self::Bottom)
     }
 }
 
@@ -238,13 +246,28 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn resize_column(&mut self, column: ColumnId, size: u32) -> Result<(), Rejection> {
-        match self.column_mut(column) {
-            Some(Column {
-                holds: Holding::Panels { size: given, .. },
-                ..
-            }) => {
-                *given = Some(DOCK.column.clamp(size));
+    pub(crate) fn resize_column(
+        &mut self,
+        column: ColumnId,
+        change: SizeChange,
+    ) -> Result<(), Rejection> {
+        let found = Edge::ALL
+            .into_iter()
+            .zip(&mut self.edges)
+            .find_map(|(edge, columns)| {
+                let found = columns.iter_mut().find(|found| found.id == column)?;
+                Some((edge, found))
+            });
+        match found {
+            Some((
+                edge,
+                Column {
+                    holds: Holding::Panels { size: given, .. },
+                    ..
+                },
+            )) => {
+                let held = given.unwrap_or(DOCK.column_start(edge));
+                *given = Some(DOCK.changed(Resizable::Column, held, change));
                 Ok(())
             }
             Some(_) => Err(Rejection::NotPanelColumn { column }),
@@ -252,10 +275,16 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn resize_group(&mut self, group: GroupId, size: u32) -> Result<(), Rejection> {
-        self.group_mut(group)
-            .ok_or(Rejection::UnknownGroup { group })?
-            .size = Some(DOCK.group.clamp(size));
+    pub(crate) fn resize_group(
+        &mut self,
+        group: GroupId,
+        change: SizeChange,
+    ) -> Result<(), Rejection> {
+        let group = self
+            .group_mut(group)
+            .ok_or(Rejection::UnknownGroup { group })?;
+        let held = group.size.unwrap_or(DOCK.group.start);
+        group.size = Some(DOCK.changed(Resizable::Group, held, change));
         Ok(())
     }
 
@@ -629,7 +658,7 @@ mod tests {
     use super::{
         ColumnId, DockItem, DockPlace, Edge, Fold, GroupId, Holding, Lanes, Panel, Workspace,
     };
-    use crate::layout::DOCK;
+    use crate::layout::{DOCK, SizeChange};
     use crate::topics::Rejection;
 
     fn shape(workspace: &Workspace, edge: Edge) -> Vec<Vec<Vec<Panel>>> {
@@ -1062,8 +1091,12 @@ mod tests {
         let mut workspace = Workspace::default();
         let open = column_at(&workspace, Edge::End, 1);
         let layers = group_of(&workspace, Panel::Layers);
-        workspace.resize_column(open, 1).unwrap();
-        workspace.resize_group(layers, u32::MAX).unwrap();
+        workspace
+            .resize_column(open, SizeChange::To { size: 1 })
+            .unwrap();
+        workspace
+            .resize_group(layers, SizeChange::To { size: u32::MAX })
+            .unwrap();
         assert!(matches!(
             workspace.column_ref(open).unwrap().holds,
             Holding::Panels { size: Some(size), .. } if size == DOCK.column.least
@@ -1074,7 +1107,7 @@ mod tests {
         );
         let tools = column_at(&workspace, Edge::Start, 0);
         assert_eq!(
-            workspace.resize_column(tools, 300),
+            workspace.resize_column(tools, SizeChange::To { size: 300 }),
             Err(Rejection::NotPanelColumn { column: tools })
         );
     }

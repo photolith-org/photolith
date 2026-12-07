@@ -34,8 +34,8 @@ pub enum Ask {
     FileToOpen,
     /// Open the preferences dialog backed by the `preferences` topic.
     Preferences,
-    /// Measure current and maximum size of `part`, step via [`layout::DockSizes::stepped`], and
-    /// send `dock.resize-column` or `dock.resize-group`.
+    /// Measure the largest size `part` fits now, and send `dock.resize-column` or
+    /// `dock.resize-group` with a [`layout::SizeChange::Step`] that carries it.
     Resize {
         /// Target dock element.
         part: Resizable,

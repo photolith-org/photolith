@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::workspace::Edge;
+
 /// Allowed size bounds and default for a dock element in device-independent pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizeRange {
@@ -71,28 +73,69 @@ pub enum Way {
     Smaller,
 }
 
+/// Requested change of a dock column's or group's size, in device-independent pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "kebab-case")]
+pub enum SizeChange {
+    /// An exact size, as a drag ends on it, kept to the part's limits.
+    To {
+        /// Size in device-independent pixels.
+        size: u32,
+    },
+    /// One step from the size the core holds, kept to the part's limits and to `most`.
+    Step {
+        /// Direction of the step.
+        way: Way,
+        /// Largest size the part fits now, as the interface measured it.
+        most: u32,
+    },
+}
+
 impl DockSizes {
+    fn range(&self, part: Resizable) -> SizeRange {
+        match part {
+            Resizable::Column => self.column,
+            Resizable::Group => self.group,
+        }
+    }
+
     /// Clamps `size` to `part`'s `[least, min(most, room).max(least)]` range.
     #[must_use]
     pub fn kept(&self, part: Resizable, size: i32, room: i32) -> u32 {
-        let range = match part {
-            Resizable::Column => self.column,
-            Resizable::Group => self.group,
-        };
+        let range = self.range(part);
         let (least, most) = (whole(range.least), whole(range.most));
         let kept = size.clamp(least, most.min(room).max(least));
         u32::try_from(kept).unwrap_or_default()
     }
 
-    /// Steps `size` by `self.step` in direction `way` and clamps via [`Self::kept`].
-    #[must_use]
-    pub fn stepped(&self, part: Resizable, size: i32, way: Way, room: i32) -> u32 {
+    /// Steps by `self.step` in direction `way` and clamps via [`Self::kept`]. Larger starts from
+    /// `size` and keeps it where `room` allows no more; smaller starts from `size`, or from
+    /// `room` where `size` exceeds it.
+    fn stepped(&self, part: Resizable, size: i32, way: Way, room: i32) -> u32 {
         let by = whole(self.step);
-        let size = match way {
-            Way::Larger => size.saturating_add(by),
-            Way::Smaller => size.saturating_sub(by),
-        };
-        self.kept(part, size, room)
+        match way {
+            Way::Larger if size >= room => self.kept(part, size, size),
+            Way::Larger => self.kept(part, size.saturating_add(by), room),
+            Way::Smaller => self.kept(part, size.min(room).saturating_sub(by), room),
+        }
+    }
+
+    /// The size `part` takes after `change`, from the size it holds now.
+    pub(crate) fn changed(&self, part: Resizable, held: u32, change: SizeChange) -> u32 {
+        match change {
+            SizeChange::To { size } => self.range(part).clamp(size),
+            SizeChange::Step { way, most } => self.stepped(part, whole(held), way, whole(most)),
+        }
+    }
+
+    /// Size of a panel column on `edge` that holds none: a column's default width at the sides,
+    /// a group's default height above or below the documents.
+    pub(crate) fn column_start(&self, edge: Edge) -> u32 {
+        if edge.runs_down() {
+            self.column.start
+        } else {
+            self.group.start
+        }
     }
 }
 
@@ -226,7 +269,10 @@ pub fn fit_tabs(tabs: &[Want], front: usize, more: i32, room: i32) -> Vec<Option
 
 #[cfg(test)]
 mod tests {
-    use super::{DockSizes, Resizable, SizeRange, Want, Way, fit_tabs, share_length, tabs_width};
+    use super::{
+        DockSizes, Resizable, SizeChange, SizeRange, Want, Way, fit_tabs, share_length, tabs_width,
+    };
+    use crate::workspace::Edge;
 
     const LIMITS: DockSizes = DockSizes {
         column: SizeRange {
@@ -261,6 +307,34 @@ mod tests {
         assert_eq!(stepped(200, Way::Smaller), 184);
         assert_eq!(stepped(295, Way::Larger), 300);
         assert_eq!(stepped(55, Way::Smaller), 50);
+    }
+
+    #[test]
+    fn a_squeezed_part_shrinks_from_where_it_stands_and_keeps_its_size_without_room() {
+        // a group a short column squeezes to 300 still holds 350
+        let stepped = |way| LIMITS.stepped(Resizable::Group, 350, way, 300);
+        assert_eq!(stepped(Way::Smaller), 284);
+        assert_eq!(stepped(Way::Larger), 350);
+    }
+
+    #[test]
+    fn a_change_is_an_exact_size_or_a_step_from_the_size_held() {
+        let changed = |held, change| LIMITS.changed(Resizable::Column, held, change);
+        let to = |size| SizeChange::To { size };
+        let step = |way| SizeChange::Step { way, most: 400 };
+        assert_eq!(changed(300, to(250)), 250);
+        assert_eq!(changed(300, to(900)), 500);
+        assert_eq!(changed(300, step(Way::Larger)), 316);
+        assert_eq!(changed(300, step(Way::Smaller)), 284);
+        assert_eq!(changed(390, step(Way::Larger)), 400);
+    }
+
+    #[test]
+    fn a_column_that_holds_no_size_starts_as_wide_as_a_column_or_as_tall_as_a_group() {
+        assert_eq!(LIMITS.column_start(Edge::Start), 200);
+        assert_eq!(LIMITS.column_start(Edge::End), 200);
+        assert_eq!(LIMITS.column_start(Edge::Top), 100);
+        assert_eq!(LIMITS.column_start(Edge::Bottom), 100);
     }
 
     fn want(least: i32, wish: i32) -> Want {

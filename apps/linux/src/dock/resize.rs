@@ -10,7 +10,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio};
 use photolith::{
-    Ask, ColumnEntry, Command, DockSizes, DockWords, GroupId, MenuNode, Resizable, Text, Way,
+    Ask, ColumnEntry, Command, DockSizes, DockWords, GroupId, MenuNode, Resizable, SizeChange,
+    Text, Way,
 };
 
 use super::{Flank, across, pixels};
@@ -20,6 +21,7 @@ use crate::context;
 use crate::groups::GroupsLayout;
 use crate::menu;
 use crate::metrics::PADDING;
+use crate::stage::StageLayout;
 use crate::style::class;
 
 const ACTIONS: &str = "handle";
@@ -79,14 +81,13 @@ impl Steps {
     }
 }
 
-/// Current column thickness and max size before encroaching on the window's minimum size.
-fn column_room(column: &gtk::Overlay, runs: gtk::Orientation) -> (i32, i32) {
-    let room = column.root().map_or(0, |root| {
-        let (least, ..) = root.measure(across(runs), -1);
-        (thickness(&root, runs) - least).max(0)
-    });
-    let size = thickness(column, runs);
-    (size, size + room)
+/// Largest thickness the column fits, from the stage that lays it out.
+fn column_most(column: &gtk::Overlay) -> i32 {
+    column
+        .parent()
+        .and_then(|stage| stage.layout_manager())
+        .and_downcast::<StageLayout>()
+        .map_or(0, |stage| stage.room_for(column.upcast_ref()))
 }
 
 /// Current group length and max size available from trailing space and filler slack.
@@ -123,7 +124,7 @@ pub(super) fn column(
         let Some(measured) = measured.upgrade() else {
             return;
         };
-        let (size, most) = column_room(&measured, runs);
+        let (size, most) = (thickness(&measured, runs), column_most(&measured));
         let at = pointer(drag, 0.0, 0.0, way).unwrap_or_default();
         from.set((size, most, at));
     });
@@ -146,15 +147,20 @@ pub(super) fn column(
     });
     resize.connect_drag_end(move |drag, dx, dy| {
         let size = u32::try_from(size_at(drag, dx, dy)).unwrap_or_default();
-        bridge::send(Command::DockResizeColumn { column: id, size });
+        bridge::send(Command::DockResizeColumn {
+            column: id,
+            change: SizeChange::To { size },
+        });
     });
     strip.add_controller(resize);
     let stepped = column.downgrade();
     Steps::new(&strip, &words.column_size, &entry.resize).connect(move |way| {
         if let Some(column) = stepped.upgrade() {
-            let (size, most) = column_room(&column, runs);
-            let size = sizes.stepped(Resizable::Column, size, way, most);
-            bridge::send(Command::DockResizeColumn { column: id, size });
+            let most = u32::try_from(column_most(&column)).unwrap_or_default();
+            bridge::send(Command::DockResizeColumn {
+                column: id,
+                change: SizeChange::Step { way, most },
+            });
         }
     });
     strip.upcast()
@@ -167,15 +173,19 @@ pub(super) struct Handle {
     pub(super) steps: Steps,
 }
 
-fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle], sizes: DockSizes) {
+fn group_steps(body: &gtk::Box, layout: &GroupsLayout, handles: &[Handle]) {
     for handle in handles {
         let (holder, measured) = (body.downgrade(), layout.downgrade());
         let (group, place) = (handle.group, handle.place);
         handle.steps.connect(move |way| {
             if let (Some(body), Some(layout)) = (holder.upgrade(), measured.upgrade()) {
-                let (size, most) = group_room(&body, &layout, place);
-                let size = sizes.stepped(Resizable::Group, size, way, most);
-                bridge::send(Command::DockResizeGroup { group, size });
+                // Size and room come from one layout, so their sum holds until the next.
+                let (_, most) = group_room(&body, &layout, place);
+                let most = u32::try_from(most).unwrap_or_default();
+                bridge::send(Command::DockResizeGroup {
+                    group,
+                    change: SizeChange::Step { way, most },
+                });
             }
         });
     }
@@ -244,7 +254,7 @@ pub(super) fn groups(
     sizes: DockSizes,
 ) {
     let runs = layout.along();
-    group_steps(body, layout, &handles, sizes);
+    group_steps(body, layout, &handles);
     let near = Rc::new(separator_at(body, handles, runs));
     resize_cursor(body, runs, Rc::clone(&near));
 
@@ -288,7 +298,7 @@ pub(super) fn groups(
         if let Some((press, size)) = size_at(drag, dx, dy) {
             bridge::send(Command::DockResizeGroup {
                 group: press.group,
-                size,
+                change: SizeChange::To { size },
             });
         }
         ended.set(None);

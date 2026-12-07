@@ -11,8 +11,8 @@ use std::sync::Arc;
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
     App, ColumnId, Command, DockItem, DockPlace, DocumentId, Environment, FileToken, Fold, GroupId,
-    JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, Step, Stepper, Topic,
-    ZoomChange,
+    JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, SizeChange, Step, Stepper,
+    Topic, Way, ZoomChange,
 };
 
 fn png() -> Vec<u8> {
@@ -82,11 +82,20 @@ fn bad_dock() -> Vec<(Command, Rejection)> {
             Rejection::UnknownColumn { column },
         ),
         (
-            Command::DockResizeColumn { column, size: 300 },
+            Command::DockResizeColumn {
+                column,
+                change: SizeChange::To { size: 300 },
+            },
             Rejection::UnknownColumn { column },
         ),
         (
-            Command::DockResizeGroup { group, size: 300 },
+            Command::DockResizeGroup {
+                group,
+                change: SizeChange::Step {
+                    way: Way::Larger,
+                    most: 600,
+                },
+            },
             Rejection::UnknownGroup { group },
         ),
         (

@@ -8,12 +8,12 @@ The rules, in `core/app/src/layout/` unless named otherwise:
 
 - where a dragged dock part lands and the mark that shows it, from a measured column shape, the documents' bounds or the stage's shape (`LayoutState::landing_in_column`, `landing_by_documents`, `landing_on_stage`);
 - what a drag shows (`LayoutState::chip`);
-- a dock size kept to its limits and the room there is, and a step (`DockSizes::kept`, `DockSizes::stepped`);
+- a dock size kept to its limits and the room there is (`DockSizes::kept`);
 - how a group's row of tabs fits its width (`tabs_width`, `fit_tabs`);
 - how an open column shares its length (`share_length`);
 - a typed zoom (`ZoomChange::typed`, in `core/app/src/command.rs`).
 
-Controls that act are published like menu items: each column's bar button (`toggle`: icon, name, command) and the menus of the resize handles (`resize`), whose items ask the interface to measure the size first.
+Controls that act are published like menu items: each column's bar button (`toggle`: icon, name, command) and the menus of the resize handles (`resize`), whose items ask the interface to measure the largest size the part fits first. The command carries it with the step, and the core takes the step from the size it holds, so no step is lost while the window lays out.
 
 ## Why
 

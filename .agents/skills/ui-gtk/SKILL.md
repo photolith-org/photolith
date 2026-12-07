@@ -12,7 +12,7 @@ The interface shows what the core publishes and sends commands. If a change need
 - `bridge.rs` is the only code that talks to the core. `Window::update` (`window.rs`) gives each changed topic to the module that shows it, usually through its `show`.
 - The comment at the top of each file says what it does. Read it before adding a file.
 - Use a stock widget if there is one. Check that it, and each method called, exists in the pinned bindings (`cargo doc`).
-- **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockSizes::kept`, `DockSizes::stepped`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
+- **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockSizes::kept`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
 - Change widgets in place. Rebuild them only when what they are built from has changed: a rebuild closes open menus and loses the focus. The dock puts the focus back after one (`Dock::focus` and `Dock::grab`).
 
 ## Looks

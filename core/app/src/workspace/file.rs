@@ -18,8 +18,6 @@ const SIZES: &str = "dock";
 const COLUMN_SIZE: &str = "columns";
 const GROUP_SIZE: &str = "groups";
 
-const EDGES: [Edge; 4] = [Edge::Start, Edge::End, Edge::Top, Edge::Bottom];
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "holds", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredColumn {
@@ -123,7 +121,7 @@ pub(crate) fn write(workspace: &Workspace, table: &mut Table) -> Result<(), Stri
 
 fn stored(workspace: &Workspace) -> Vec<StoredColumn> {
     let mut columns = Vec::new();
-    for edge in EDGES {
+    for edge in Edge::ALL {
         for column in workspace.columns(edge) {
             columns.push(match &column.holds {
                 Holding::Tools { lanes } => StoredColumn::Tools {
@@ -224,7 +222,7 @@ mod tests {
 
     use super::{check, read, read_sizes, stored, write, write_sizes};
     use crate::layout::DOCK;
-    use crate::layout::{self, Fold, Panel};
+    use crate::layout::{self, Fold, Panel, SizeChange};
     use crate::settings::{WORKSPACE_FILE, render};
     use crate::workspace::{DockItem, DockPlace, Edge, Holding, Lanes, Workspace};
 
@@ -361,9 +359,13 @@ panels = ["layers", "channels", "paths"]
     fn sizes_stand_under_the_first_panel_of_their_part() {
         let mut workspace = Workspace::default();
         let (color, _) = workspace.locate(Panel::Color).unwrap();
-        workspace.resize_group(color, 200).unwrap();
+        workspace
+            .resize_group(color, SizeChange::To { size: 200 })
+            .unwrap();
         let open = workspace.columns(Edge::End)[1].id;
-        workspace.resize_column(open, 360).unwrap();
+        workspace
+            .resize_column(open, SizeChange::To { size: 360 })
+            .unwrap();
 
         let mut written = Table::new();
         write_sizes(&workspace, &mut written);

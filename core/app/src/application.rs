@@ -341,11 +341,11 @@ impl Application {
                 dock.arrange_tools(lanes);
                 Ok(())
             }),
-            Command::DockResizeColumn { column, size } => {
-                self.arrange(|dock| dock.resize_column(column, size))
+            Command::DockResizeColumn { column, change } => {
+                self.arrange(|dock| dock.resize_column(column, change))
             }
-            Command::DockResizeGroup { group, size } => {
-                self.arrange(|dock| dock.resize_group(group, size))
+            Command::DockResizeGroup { group, change } => {
+                self.arrange(|dock| dock.resize_group(group, change))
             }
             Command::DockMove { item, to } => self.arrange(|dock| dock.place(item, to)),
             Command::DockClose { panel } => self.change_dock(|dock| dock.close(panel)),
