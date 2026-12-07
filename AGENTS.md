@@ -77,7 +77,7 @@ Do not write:
 - **Measure, then ask.** What would compile without the toolkit belongs in the core, as a rule the interface calls with what it measured ([0002](docs/decisions/0002-interfaces-measure-core-decides.md)).
 - Colors come from the design tokens and sizes from the toolkit; `cargo xtask literals` rejects literal colors, fonts and sizes in interface code.
 - Change widgets in place; rebuild only when what they are built from changed, so focus and open menus survive.
-- Look at every visual change in a screenshot (`cargo xtask ui-shot`), in a narrow window, and right-to-left where it matters.
+- Look at every visual change in screenshots before and after it (`cargo xtask ui-shot`), in a narrow window, and right-to-left where it matters; the pull request shows both.
 
 ### Tests
 
@@ -164,7 +164,7 @@ Before a change is finished:
 
 1. `cargo xtask check` passes, and `cargo xtask exact-pixels` too for a change to the window or the canvas.
 2. New behavior has its test.
-3. A visual change has been looked at in a screenshot.
+3. A visual change has been looked at in screenshots before and after it, and the pull request shows both.
 4. No literal user-visible text, no hard-coded appearance, nothing left for later without an issue.
 5. The pull request says what was verified and what was not.
 
