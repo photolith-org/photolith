@@ -14,7 +14,7 @@ use crate::command::{DocumentId, FileToken, JobId};
 use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage};
 use crate::pool::Urgency;
-use crate::text::Message;
+use crate::text::{Message, Percent};
 use crate::topics::{
     DocumentEntry, DocumentsState, EmptyState, JobEntry, JobKind, JobState, JobsState, Rejection,
     StatusState, WorkEntry, ZoomEntry,
@@ -368,7 +368,12 @@ impl Application {
     }
 }
 
-/// Rounded integer zoom percentage clamped to >= 1%.
-fn percent(factor: f64) -> String {
-    format!("{:.0}", (factor * 100.0).max(1.0))
+/// Zoom `factor` as a whole percentage, at least 1.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a zoom lies between Zoom::MIN and Zoom::MAX, 1% to 6400%"
+)]
+fn percent(factor: f64) -> Percent {
+    Percent((factor * 100.0).max(1.0).round_ties_even() as u32)
 }

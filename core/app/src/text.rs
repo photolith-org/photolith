@@ -9,10 +9,15 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bytes(pub u64);
 
+/// Whole percentage (`76` is 76%) formatted with its sign by [`crate::Catalog`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Percent(pub u32);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Value {
     Verbatim(String),
     Size(Bytes),
+    Percentage(Percent),
 }
 
 impl From<String> for Value {
@@ -24,6 +29,12 @@ impl From<String> for Value {
 impl From<Bytes> for Value {
     fn from(size: Bytes) -> Self {
         Self::Size(size)
+    }
+}
+
+impl From<Percent> for Value {
+    fn from(percentage: Percent) -> Self {
+        Self::Percentage(percentage)
     }
 }
 
@@ -362,7 +373,7 @@ messages! {
     MenuHelp = "menu-help" {}
     MenuAbout = "menu-about" {}
     StatusZoom = "status-zoom" {
-        percent: String,
+        percent: Percent,
     }
     StatusSize = "status-size" {
         width: String,

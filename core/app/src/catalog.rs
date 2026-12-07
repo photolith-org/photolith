@@ -3,11 +3,13 @@
 
 //! Compiled-in Fluent message catalogs and text formatting.
 
+use std::sync::Arc;
+
 use fluent_bundle::concurrent::FluentBundle;
 use fluent_bundle::{FluentArgs, FluentResource, FluentValue};
 use unic_langid::LanguageIdentifier;
 
-use crate::text::{Bytes, Message, Text, Value};
+use crate::text::{Bytes, Message, Percent, Text, Value};
 
 struct Translation {
     tag: &'static str,
@@ -20,14 +22,37 @@ const TRANSLATIONS: &[Translation] = &[Translation {
     messages: include_str!("../../../locales/en/app.ftl"),
 }];
 
-fn bundle(translation: &Translation) -> FluentBundle<FluentResource> {
-    let language: LanguageIdentifier = translation.tag.parse().unwrap_or_default();
-    let mut bundle = FluentBundle::new_concurrent(vec![language]);
-    // Keep valid messages if a catalog has syntax errors; tests reject any parse errors.
-    let resource =
-        FluentResource::try_new(translation.messages.to_owned()).unwrap_or_else(|(sound, _)| sound);
-    bundle.add_resource_overriding(resource);
-    bundle
+type Bundle = FluentBundle<Arc<FluentResource>>;
+
+/// One translation's messages, parsed once and read two ways.
+struct Bundles {
+    /// Each value between isolation marks (U+2068, U+2069), so a name stays readable in text of
+    /// the other direction.
+    messages: Bundle,
+    /// Unit messages, a number and its unit as one value: a mark between a number and a sign
+    /// would part them in right-to-left text (Unicode Bidirectional Algorithm, rule W5).
+    units: Bundle,
+}
+
+impl Bundles {
+    fn new(translation: &Translation) -> Self {
+        let language: LanguageIdentifier = translation.tag.parse().unwrap_or_default();
+        // Keep valid messages if a catalog has syntax errors; tests reject any parse errors.
+        let resource = FluentResource::try_new(translation.messages.to_owned())
+            .unwrap_or_else(|(sound, _)| sound);
+        let resource = Arc::new(resource);
+        let bundle = || {
+            let mut bundle = FluentBundle::new_concurrent(vec![language.clone()]);
+            bundle.add_resource_overriding(Arc::clone(&resource));
+            bundle
+        };
+        let mut units = bundle();
+        units.set_use_isolating(false);
+        Self {
+            messages: bundle(),
+            units,
+        }
+    }
 }
 
 /// Decimal SI units (1000-based) for file/memory sizes.
@@ -53,8 +78,8 @@ fn size_message(size: Bytes) -> (&'static str, f64) {
 
 /// Active locale message catalog with English fallback.
 pub struct Catalog {
-    chosen: FluentBundle<FluentResource>,
-    fallback: FluentBundle<FluentResource>,
+    chosen: Bundles,
+    fallback: Bundles,
 }
 
 impl Catalog {
@@ -74,8 +99,8 @@ impl Catalog {
         let first = &TRANSLATIONS[0];
         let chosen = languages.into_iter().find_map(translated).unwrap_or(first);
         Self {
-            chosen: bundle(chosen),
-            fallback: bundle(first),
+            chosen: Bundles::new(chosen),
+            fallback: Bundles::new(first),
         }
     }
 
@@ -87,9 +112,11 @@ impl Catalog {
             match value {
                 Value::Verbatim(text) => arguments.set(name, text),
                 Value::Size(size) => arguments.set(name, self.size(size)),
+                Value::Percentage(percentage) => arguments.set(name, self.percentage(percentage)),
             }
         }
-        let text = self.format(message.id(), &arguments);
+        let messages = [&self.chosen.messages, &self.fallback.messages];
+        let text = format(messages, message.id(), &arguments);
         // Surface the message ID if missing from all catalogs; tests rule this out.
         Text::new(
             message.id(),
@@ -99,25 +126,33 @@ impl Catalog {
 
     fn size(&self, size: Bytes) -> String {
         let (id, amount) = size_message(size);
-        let mut arguments = FluentArgs::new();
-        arguments.set("amount", FluentValue::from(amount));
-        self.format(id, &arguments)
-            .unwrap_or_else(|| amount.to_string())
+        self.unit(id, amount)
     }
 
-    fn format(&self, id: &str, arguments: &FluentArgs<'_>) -> Option<String> {
-        [&self.chosen, &self.fallback]
-            .into_iter()
-            .find_map(|bundle| {
-                let pattern = bundle.get_message(id)?.value()?;
-                let mut problems = Vec::new();
-                Some(
-                    bundle
-                        .format_pattern(pattern, Some(arguments), &mut problems)
-                        .into_owned(),
-                )
-            })
+    fn percentage(&self, percentage: Percent) -> String {
+        self.unit("percent", f64::from(percentage.0))
     }
+
+    /// Formats unit message `id` for `amount`, the number and its unit as one value.
+    fn unit(&self, id: &str, amount: f64) -> String {
+        let mut arguments = FluentArgs::new();
+        arguments.set("amount", FluentValue::from(amount));
+        let units = [&self.chosen.units, &self.fallback.units];
+        format(units, id, &arguments).unwrap_or_else(|| amount.to_string())
+    }
+}
+
+/// Formats message `id` from the first of `bundles` that holds it.
+fn format(bundles: [&Bundle; 2], id: &str, arguments: &FluentArgs<'_>) -> Option<String> {
+    bundles.into_iter().find_map(|bundle| {
+        let pattern = bundle.get_message(id)?.value()?;
+        let mut problems = Vec::new();
+        Some(
+            bundle
+                .format_pattern(pattern, Some(arguments), &mut problems)
+                .into_owned(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -126,8 +161,8 @@ mod tests {
 
     use fluent_bundle::{FluentArgs, FluentResource};
 
-    use super::{Catalog, TRANSLATIONS, bundle, size_message};
-    use crate::text::{Bytes, Message};
+    use super::{Bundles, Catalog, TRANSLATIONS, size_message};
+    use crate::text::{Bytes, Message, Percent};
 
     /// Strip Fluent bidi isolation marks (FSI/PDI).
     fn plain(text: &str) -> String {
@@ -157,16 +192,17 @@ mod tests {
 
     #[test]
     fn the_first_catalog_holds_exactly_the_messages_the_code_declares() {
-        let sizes = [
+        let units = [
             "size-bytes",
             "size-kilobytes",
             "size-megabytes",
             "size-gigabytes",
+            "percent",
         ];
         let declared: BTreeSet<String> = Message::every()
             .iter()
             .map(Message::id)
-            .chain(sizes)
+            .chain(units)
             .map(str::to_owned)
             .collect();
         assert_eq!(defined(TRANSLATIONS[0].messages), declared);
@@ -192,7 +228,7 @@ mod tests {
     #[test]
     fn every_message_gets_exactly_the_values_it_shows() {
         for translation in TRANSLATIONS {
-            let bundle = bundle(translation);
+            let bundle = Bundles::new(translation).messages;
             for message in Message::every() {
                 let Some(pattern) = bundle
                     .get_message(message.id())
@@ -261,6 +297,18 @@ mod tests {
         assert_eq!(shown(999_949_999), ("size-megabytes", 999.9));
         assert_eq!(shown(2_000_000_000), ("size-gigabytes", 2.0));
         assert_eq!(shown(u64::MAX), ("size-gigabytes", 18_446_744_073.7));
+    }
+
+    #[test]
+    fn a_number_and_its_unit_stay_one_value_in_a_right_to_left_language() {
+        // Hebrew writes these as English does, so the texts hold for its own catalog too.
+        let catalog = Catalog::new(&["he"]);
+        assert_eq!(catalog.percentage(Percent(76)), "76%");
+        assert_eq!(catalog.size(Bytes(3_460_000_000)), "3.5 GB");
+        let zoom = catalog.text(&Message::StatusZoom {
+            percent: Percent(76),
+        });
+        assert_eq!(zoom.as_str(), "76%");
     }
 
     #[test]

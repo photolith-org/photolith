@@ -74,14 +74,24 @@ pub enum ZoomChange {
 }
 
 impl ZoomChange {
-    /// Parses a user-typed zoom percentage (dot or comma decimal separator, optional `%`).
+    /// Parses a user-typed zoom percentage (dot or comma decimal separator, optional `%`),
+    /// ignoring marks that steer text direction, so the zoom as shown parses back.
     /// Returns `None` if unparsable or non-positive.
     #[must_use]
     pub fn typed(text: &str) -> Option<Self> {
-        let number = text.trim().trim_matches('%').trim().replace(',', ".");
+        let visible: String = text.chars().filter(|&c| !steers_direction(c)).collect();
+        let number = visible.trim().trim_matches('%').trim().replace(',', ".");
         let percent = number.parse::<f64>().ok()?;
         (percent.is_finite() && percent > 0.0).then_some(Self::To { percent })
     }
+}
+
+/// Unicode's `Bidi_Control` characters (`PropList.txt`): invisible, they only steer text direction.
+fn steers_direction(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,6 +441,16 @@ pub(crate) mod tests {
         for wrong in ["", "abc", "-5", "0", "inf", "NaN"] {
             assert_eq!(ZoomChange::typed(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn marks_that_steer_text_direction_are_ignored_in_a_typed_zoom() {
+        let to = |percent| Some(ZoomChange::To { percent });
+        // a value between isolation marks, as a message shows one
+        assert_eq!(ZoomChange::typed("\u{2068}76\u{2069}%"), to(76.0));
+        assert_eq!(ZoomChange::typed("76\u{200E}%\u{200E}"), to(76.0));
+        assert_eq!(ZoomChange::typed("\u{200F}%76"), to(76.0));
+        assert_eq!(ZoomChange::typed("\u{2068}\u{2069}%"), None);
     }
 
     #[test]
