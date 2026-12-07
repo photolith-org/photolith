@@ -71,18 +71,17 @@ impl KeyPress {
             KeyLayout::Latin => None,
             KeyLayout::Beside { typed } => typed.and_then(shortcut_letter),
             KeyLayout::Without => {
-                let mut name = self.place.as_deref()?.strip_prefix("Key")?.chars();
-                let letter = name.next()?;
-                name.next()
-                    .is_none()
-                    .then_some(letter)
-                    .and_then(shortcut_letter)
+                let [b'K', b'e', b'y', letter @ b'A'..=b'Z'] = self.place.as_deref()?.as_bytes()
+                else {
+                    return None;
+                };
+                Some(char::from(letter.to_ascii_lowercase()))
             }
         }
     }
 }
 
-/// `letter` as a lowercase ASCII shortcut letter; the Turkish ı and İ count as an I (0018).
+/// `letter` as a lowercase ASCII shortcut letter; Turkish dotless and dotted I count as I (0018).
 fn shortcut_letter(letter: char) -> Option<char> {
     let letter = match letter {
         'ı' | 'İ' => 'i',

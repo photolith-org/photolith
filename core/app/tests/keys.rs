@@ -131,6 +131,14 @@ fn in_any_other_layout_the_users_latin_layout_counts() {
             "Quote",
             Tool::Eyedropper,
         ),
+        // an interface that reports the Latin layout's shifted letter
+        (
+            "Russian, Turkish Q",
+            'Э',
+            Some('İ'),
+            "Quote",
+            Tool::Eyedropper,
+        ),
         // a sign where W is on a US keyboard
         ("Hebrew, US", '\'', Some('w'), "KeyW", Tool::MagicWand),
         // no letter there, so its place does not count either
