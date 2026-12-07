@@ -36,8 +36,16 @@ pub enum Edge {
 }
 
 impl Edge {
+    /// Every edge, in slot order.
+    pub(crate) const ALL: [Self; 4] = [Self::Start, Self::End, Self::Top, Self::Bottom];
+
     const fn slot(self) -> usize {
         self as usize
+    }
+
+    /// Whether a column on this edge runs down the window, as at the sides, rather than across.
+    pub(crate) const fn runs_down(self) -> bool {
+        !matches!(self, Self::Top | Self::Bottom)
     }
 }
 
@@ -243,12 +251,23 @@ impl Workspace {
         column: ColumnId,
         change: SizeChange,
     ) -> Result<(), Rejection> {
-        match self.column_mut(column) {
-            Some(Column {
-                holds: Holding::Panels { size: given, .. },
-                ..
-            }) => {
-                *given = Some(DOCK.changed(Resizable::Column, *given, change));
+        let found = Edge::ALL
+            .into_iter()
+            .zip(&mut self.edges)
+            .find_map(|(edge, columns)| {
+                let found = columns.iter_mut().find(|found| found.id == column)?;
+                Some((edge, found))
+            });
+        match found {
+            Some((
+                edge,
+                Column {
+                    holds: Holding::Panels { size: given, .. },
+                    ..
+                },
+            )) => {
+                let held = given.unwrap_or(DOCK.column_start(edge));
+                *given = Some(DOCK.changed(Resizable::Column, held, change));
                 Ok(())
             }
             Some(_) => Err(Rejection::NotPanelColumn { column }),
@@ -264,7 +283,8 @@ impl Workspace {
         let group = self
             .group_mut(group)
             .ok_or(Rejection::UnknownGroup { group })?;
-        group.size = Some(DOCK.changed(Resizable::Group, group.size, change));
+        let held = group.size.unwrap_or(DOCK.group.start);
+        group.size = Some(DOCK.changed(Resizable::Group, held, change));
         Ok(())
     }
 

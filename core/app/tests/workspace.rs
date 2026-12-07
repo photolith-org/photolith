@@ -224,6 +224,42 @@ fn every_step_of_a_held_key_lands_however_late_the_window_lays_out() {
 }
 
 #[test]
+fn a_column_below_the_documents_steps_from_the_height_it_shows() {
+    let store = Arc::new(MemoryStore::default());
+    let (app, mut stepper) = start(&store);
+    app.send(Command::DockMove {
+        item: DockItem::Panel {
+            panel: Panel::Layers,
+        },
+        to: DockPlace::Column {
+            edge: Edge::Bottom,
+            index: 0,
+        },
+    })
+    .unwrap();
+    settle(&mut stepper);
+    let layout = app.board().layout().state;
+    let below = &layout.bottom[0];
+    let Holds::Panels { size, groups, .. } = &below.holds else {
+        panic!("the column below holds no panels");
+    };
+    let (column, group, shown) = (below.id, groups[0].id, *size);
+    let step = |way| {
+        let change = SizeChange::Step { way, most: 1000 };
+        app.send(Command::DockResizeColumn { column, change })
+            .unwrap();
+    };
+
+    step(Way::Smaller);
+    settle(&mut stepper);
+    assert_eq!(sizes_of(&app, column, group).0, shown - layout.sizes.step);
+    step(Way::Larger);
+    step(Way::Larger);
+    settle(&mut stepper);
+    assert_eq!(sizes_of(&app, column, group).0, shown + layout.sizes.step);
+}
+
+#[test]
 fn nothing_is_written_until_something_changes_and_a_reset_leaves_nothing() {
     let store = Arc::new(MemoryStore::default());
     let (app, mut stepper) = start(&store);

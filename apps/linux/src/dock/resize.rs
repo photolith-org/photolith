@@ -21,6 +21,7 @@ use crate::context;
 use crate::groups::GroupsLayout;
 use crate::menu;
 use crate::metrics::PADDING;
+use crate::stage::StageLayout;
 use crate::style::class;
 
 const ACTIONS: &str = "handle";
@@ -80,25 +81,13 @@ impl Steps {
     }
 }
 
-/// Window space beyond every part's minimum, across a column that runs `runs`.
-fn free_room(column: &gtk::Overlay, runs: gtk::Orientation) -> i32 {
-    column.root().map_or(0, |root| {
-        let (least, ..) = root.measure(across(runs), -1);
-        (thickness(&root, runs) - least).max(0)
-    })
-}
-
-/// Current column thickness and max size before encroaching on the window's minimum size.
-fn column_room(column: &gtk::Overlay, runs: gtk::Orientation) -> (i32, i32) {
-    let size = thickness(column, runs);
-    (size, size + free_room(column, runs))
-}
-
-/// Largest thickness the column fits now. Its minimum and the window's free room are both
-/// measured, not allocated, so the sum holds while the window has yet to lay out a step.
-fn column_most(column: &gtk::Overlay, runs: gtk::Orientation) -> u32 {
-    let (least, ..) = column.measure(across(runs), -1);
-    u32::try_from(least + free_room(column, runs)).unwrap_or_default()
+/// Largest thickness the column fits, from the stage that lays it out.
+fn column_most(column: &gtk::Overlay) -> i32 {
+    column
+        .parent()
+        .and_then(|stage| stage.layout_manager())
+        .and_downcast::<StageLayout>()
+        .map_or(0, |stage| stage.room_for(column.upcast_ref()))
 }
 
 /// Current group length and max size available from trailing space and filler slack.
@@ -135,7 +124,7 @@ pub(super) fn column(
         let Some(measured) = measured.upgrade() else {
             return;
         };
-        let (size, most) = column_room(&measured, runs);
+        let (size, most) = (thickness(&measured, runs), column_most(&measured));
         let at = pointer(drag, 0.0, 0.0, way).unwrap_or_default();
         from.set((size, most, at));
     });
@@ -167,7 +156,7 @@ pub(super) fn column(
     let stepped = column.downgrade();
     Steps::new(&strip, &words.column_size, &entry.resize).connect(move |way| {
         if let Some(column) = stepped.upgrade() {
-            let most = column_most(&column, runs);
+            let most = u32::try_from(column_most(&column)).unwrap_or_default();
             bridge::send(Command::DockResizeColumn {
                 column: id,
                 change: SizeChange::Step { way, most },

@@ -18,8 +18,6 @@ const SIZES: &str = "dock";
 const COLUMN_SIZE: &str = "columns";
 const GROUP_SIZE: &str = "groups";
 
-const EDGES: [Edge; 4] = [Edge::Start, Edge::End, Edge::Top, Edge::Bottom];
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "holds", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredColumn {
@@ -123,7 +121,7 @@ pub(crate) fn write(workspace: &Workspace, table: &mut Table) -> Result<(), Stri
 
 fn stored(workspace: &Workspace) -> Vec<StoredColumn> {
     let mut columns = Vec::new();
-    for edge in EDGES {
+    for edge in Edge::ALL {
         for column in workspace.columns(edge) {
             columns.push(match &column.holds {
                 Holding::Tools { lanes } => StoredColumn::Tools {

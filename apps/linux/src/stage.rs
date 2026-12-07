@@ -174,32 +174,77 @@ mod imp {
 
     impl StageLayout {
         fn least(&self, orientation: gtk::Orientation) -> i32 {
-            let pieces = self.pieces.borrow();
-            let Some((pieces, _)) = pieces.as_ref() else {
+            if self.pieces.borrow().is_none() {
                 return 0;
-            };
+            }
             let (bars, docks) = (self.bars.borrow(), self.docks.borrow());
-            let ends = beside(&bars.top) + beside(&bars.bottom);
-            let shown_bars = shown(&bars.top).chain(shown(&bars.bottom));
-            let sides = columns(&docks.left)
-                .chain(columns(&docks.right))
-                .map(|column| &column.widget);
-            let gapped = columns(&docks.top)
-                .chain(columns(&docks.bottom))
-                .map(|column| &column.widget);
-            let tabs = pieces.tabs.should_layout().then_some(&pieces.tabs);
             let least = |piece: &gtk::Widget| least(piece, orientation, -1);
             if orientation == gtk::Orientation::Horizontal {
-                let sides: i32 = sides.map(|side| least(side) + GAP).sum();
-                let between = gapped.chain(tabs).map(least).max().unwrap_or(0);
-                let bars = shown_bars.map(least).max().unwrap_or(0);
-                (2 * GAP + sides + between).max(bars)
+                let bars = shown(&bars.top).chain(shown(&bars.bottom));
+                let bars = bars.map(least).max().unwrap_or(0);
+                self.row(None).max(bars)
             } else {
-                let bars: i32 = shown_bars.map(|bar| natural(bar, orientation, -1)).sum();
-                let sides = sides.map(least).max().unwrap_or(0);
-                let between =
-                    gapped.map(|piece| least(piece) + GAP).sum::<i32>() + tabs.map_or(0, least);
-                self.header.get() + bars + ends + sides.max(between)
+                let sides = columns(&docks.left).chain(columns(&docks.right));
+                let sides = sides.map(|side| least(&side.widget)).max().unwrap_or(0);
+                self.above_and_below() + sides.max(self.stack(None))
+            }
+        }
+
+        /// Least width of the row across the stage: its gaps, the side columns but `without`,
+        /// each with its gap, and the widest of what stands between them.
+        fn row(&self, without: Option<&gtk::Widget>) -> i32 {
+            let (pieces, docks) = (self.pieces.borrow(), self.docks.borrow());
+            let least = |piece: &gtk::Widget| least(piece, gtk::Orientation::Horizontal, -1);
+            let sides: i32 = columns(&docks.left)
+                .chain(columns(&docks.right))
+                .filter(|side| Some(&side.widget) != without)
+                .map(|side| least(&side.widget) + GAP)
+                .sum();
+            let between = columns(&docks.top)
+                .chain(columns(&docks.bottom))
+                .map(|column| &column.widget)
+                .chain(tabs(pieces.as_ref()))
+                .map(least)
+                .max()
+                .unwrap_or(0);
+            2 * GAP + sides + between
+        }
+
+        /// Least height of what stands between the side columns: the columns above and below
+        /// the documents but `without`, each with its gap, and the document tabs.
+        fn stack(&self, without: Option<&gtk::Widget>) -> i32 {
+            let (pieces, docks) = (self.pieces.borrow(), self.docks.borrow());
+            let least = |piece: &gtk::Widget| least(piece, gtk::Orientation::Vertical, -1);
+            let gapped: i32 = columns(&docks.top)
+                .chain(columns(&docks.bottom))
+                .filter(|column| Some(&column.widget) != without)
+                .map(|column| least(&column.widget) + GAP)
+                .sum();
+            gapped + tabs(pieces.as_ref()).map_or(0, least)
+        }
+
+        /// Height of the header and the bars, with a gap at each end that has no bar.
+        fn above_and_below(&self) -> i32 {
+            let bars = self.bars.borrow();
+            let high: i32 = shown(&bars.top)
+                .chain(shown(&bars.bottom))
+                .map(|bar| natural(bar, gtk::Orientation::Vertical, -1))
+                .sum();
+            self.header.get() + high + beside(&bars.top) + beside(&bars.bottom)
+        }
+
+        /// Largest thickness `column` fits across a stage of `width` by `height`: the stage
+        /// less the least of every other part along the column's way. The column's own size
+        /// takes no part, so the figure holds while a new size of it is still to be laid out.
+        pub(super) fn room_for(&self, column: &gtk::Widget, width: i32, height: i32) -> i32 {
+            let docks = self.docks.borrow();
+            let holds = |side: &[Column]| side.iter().any(|placed| placed.widget == *column);
+            if holds(&docks.left) || holds(&docks.right) {
+                width - self.row(Some(column)) - GAP
+            } else if holds(&docks.top) || holds(&docks.bottom) {
+                height - self.above_and_below() - self.stack(Some(column)) - GAP
+            } else {
+                0
             }
         }
 
@@ -301,6 +346,13 @@ mod imp {
         widget.measure(orientation, for_size).0
     }
 
+    /// The document tabs, where they are shown.
+    fn tabs(pieces: Option<&(Pieces, Ground)>) -> Option<&gtk::Widget> {
+        pieces
+            .map(|(pieces, _)| &pieces.tabs)
+            .filter(|tabs| tabs.should_layout())
+    }
+
     fn natural(widget: &gtk::Widget, orientation: gtk::Orientation, for_size: i32) -> i32 {
         let (min, nat, _, _) = widget.measure(orientation, for_size);
         nat.max(min)
@@ -310,6 +362,17 @@ mod imp {
 glib::wrapper! {
     pub(crate) struct StageLayout(ObjectSubclass<imp::StageLayout>)
         @extends gtk::LayoutManager;
+}
+
+impl StageLayout {
+    /// Largest thickness a dock `column` fits across its side of the stage that holds it, in
+    /// pixels; it does not depend on the column's own size.
+    pub(crate) fn room_for(&self, column: &gtk::Widget) -> i32 {
+        let Some(stage) = column.parent() else {
+            return 0;
+        };
+        self.imp().room_for(column, stage.width(), stage.height())
+    }
 }
 
 pub(crate) struct Stage {

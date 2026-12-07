@@ -529,7 +529,7 @@ fn columns(
             let standing = Standing {
                 spot: Spot { edge, index, count },
                 flanks,
-                runs_down: !matches!(edge, Edge::Top | Edge::Bottom),
+                runs_down: edge.runs_down(),
                 outward,
             };
             column_entry(column, standing, menus, catalog)
@@ -643,12 +643,7 @@ fn column_entry(
             } else {
                 toggle(inward, Message::DockUnfold {}, fold_to(Fold::Open))
             };
-            // Horizontal top/bottom columns default to group height rather than vertical column width.
-            let start = if standing.runs_down {
-                DOCK.column.start
-            } else {
-                DOCK.group.start
-            };
+            let start = DOCK.column_start(standing.spot.edge);
             (
                 Message::RegionPanels {},
                 Holds::Panels {
