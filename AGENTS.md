@@ -77,7 +77,7 @@ Do not write:
 - **Measure, then ask.** What would compile without the toolkit belongs in the core, as a rule the interface calls with what it measured ([0002](docs/decisions/0002-interfaces-measure-core-decides.md)).
 - Colors come from the design tokens and sizes from the toolkit; `cargo xtask literals` rejects literal colors, fonts and sizes in interface code.
 - Change widgets in place; rebuild only when what they are built from changed, so focus and open menus survive.
-- Look at every visual change in a screenshot (`cargo xtask ui-shot`), in a narrow window, and right-to-left where it matters.
+- Look at every visual change in screenshots before and after it (`cargo xtask ui-shot`), in a narrow window, and right-to-left where it matters; the pull request shows both.
 
 ### Tests
 
@@ -164,7 +164,7 @@ Before a change is finished:
 
 1. `cargo xtask check` passes, and `cargo xtask exact-pixels` too for a change to the window or the canvas.
 2. New behavior has its test.
-3. A visual change has been looked at in a screenshot.
+3. A visual change has been looked at in screenshots before and after it, and the pull request shows both.
 4. No literal user-visible text, no hard-coded appearance, nothing left for later without an issue.
 5. The pull request says what was verified and what was not.
 
@@ -177,6 +177,7 @@ Every pull request is reviewed against its issue and this file: correctness, tes
 Working with an agent is optional; everything in this file applies to it as to anyone.
 
 - **An agent asks before every commit, push, issue, pull request and other change on GitHub:** one question per commit, each `git commit` and `git push` a command of its own, so its person reviews everything that enters history or goes public. Before asking, it says what good practice calls for and whether the action follows it. The committed settings (`.claude/settings.json`, `.codex/rules/approvals.rules`) make those commands prompt and keep links to agent sessions out of commits and pull requests; personal settings may add to them, never loosen them.
+- **An agent writes as its person.** Commits, issues, pull requests and comments go out under that person's name and read as their own words: they never mention that person in the third person, by name or by role such as "the maintainer", nor the conversation behind a change ("Comments and prose").
 - **An agent works within its person's role** ("Changes"): from a fork without write access, and never taking its person's agreement for the maintainer's approval unless they are the maintainer; what needs the maintainer is asked in the issue.
 - **An agent says what it verified and what it did not** at the end of every task.
 - **Memory** is each contributor's own, in `.agents/local/memory/` of their checkout, which git ignores: one file per fact, indexed by `MEMORY.md`, read at the start of a session and kept current. Where the location is a setting, the contributor's own settings point it there (`autoMemoryDirectory` in `.claude/settings.local.json`, an absolute path).
