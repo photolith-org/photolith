@@ -239,7 +239,7 @@ The main window's rules are the same on every platform; each platform supplies t
 - One icon set on every platform ([0017](decisions/0017-icons.md)). Sources are SVG files under `design/icons/` with a manifest: name, origin (upstream name and version, or "original"), license. Company logos are never included. Icons take their color from the theme; none carries a color of its own.
 - Interface text uses the platform's font, so it follows the user's size and script settings. Fonts for document text are decided with text layers: a small bundled set under open font licenses, so documents render the same everywhere.
 
-## 12. Web build (after the first stable release)
+## 12. Web build (after the first release)
 
 A fourth thin interface at `editor.photolith.org`, static files only ([0019](decisions/0019-platforms-and-distribution.md)). No web work happens before M2; until then its constraints apply.
 

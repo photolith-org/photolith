@@ -123,11 +123,11 @@ A feature is at one of three tiers:
 - **R, render:** it is displayed correctly from its source data, not from a stored rendition.
 - **E, edit:** it can be created and changed, and is written back in a form other programs read as the real feature.
 
-"Fallback" means: the stored raster rendition is shown and the data preserved. The columns are the prototype (M1), the first stable release (1.0), and the eventual target.
+"Fallback" means: the stored raster rendition is shown and the data preserved. The columns are the prototype (M1), the first release (M2), and the eventual target.
 
 ### File level
 
-| Feature | M1 | 1.0 | Later |
+| Feature | M1 | M2 | Later |
 |---|---|---|---|
 | PSD read and write | E | E | E |
 | PSB | Read inside smart objects only | Read inside smart objects only | Read inside smart objects only |
@@ -157,7 +157,7 @@ A feature is at one of three tiers:
 
 ### Layer level
 
-| Feature | M1 | 1.0 | Later |
+| Feature | M1 | M2 | Later |
 |---|---|---|---|
 | Pixel layers; nested groups | E | E | E |
 | Pass-through and isolated groups | E | E | E |
