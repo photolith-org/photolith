@@ -978,6 +978,43 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
 }
 
 #[test]
+fn in_right_to_left_text_the_zoom_keeps_its_sign_and_types_back_as_shown() {
+    let mut scenario = Scenario::new();
+    scenario.send(Command::EnvironmentChange {
+        environment: Environment {
+            languages: vec!["he".to_owned()],
+            direction: photolith_app::Direction::RightToLeft,
+            ..Environment::default()
+        },
+    });
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    scenario.send(Command::ViewResize {
+        document,
+        width: 500,
+        height: 400,
+    });
+    scenario.send(Command::ViewFit { document });
+    scenario.settle();
+    let shown = |scenario: &Scenario| {
+        let zoom = scenario.app.board().status().state.zoom.clone().unwrap();
+        zoom.percent.as_str().to_owned()
+    };
+    // a mark between the number and the sign would show the sign first
+    assert_eq!(shown(&scenario), "71%");
+
+    let typed = ZoomChange::typed(&shown(&scenario)).unwrap();
+    scenario.send(Command::ViewZoom {
+        document,
+        change: typed,
+        anchor: None,
+    });
+    scenario.settle();
+    assert!((scenario.zoom() - 0.71).abs() < 1e-9);
+    assert_eq!(shown(&scenario), "71%");
+}
+
+#[test]
 fn the_status_bar_shows_a_job_until_it_ends() {
     let mut scenario = Scenario::new();
     scenario.send(Command::DocumentOpen {

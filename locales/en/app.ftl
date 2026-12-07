@@ -274,9 +274,12 @@ menu-show-tools = Tools
 menu-help = Help
 menu-about = About Photolith
 
-## The status bar. $percent, $width and $height are whole numbers.
+## The status bar. $percent is the zoom as a percentage, sign included;
+## $width and $height are whole numbers.
 
-status-zoom = { $percent }%
+# The text of the zoom field, which is typed over to zoom, so the value stands
+# alone; where the sign goes is set in percent.
+status-zoom = { $percent }
 status-size = { $width } × { $height } px
 
 ## Regions of the window, for accessibility.
@@ -490,8 +493,9 @@ job-stage-preparing = Preparing the view
 job-stage-waiting = Waiting to start
 job-stage-stopping = Stopping
 
-## Sizes of memory and files. $amount is a number, with at most one digit
-## after the decimal point from kilobytes up.
+## Numbers with their units, each shown as one value. $amount is a number:
+## in sizes of memory and files, with at most one digit after the decimal
+## point from kilobytes up; in a percentage, whole.
 
 size-bytes =
     { $amount ->
@@ -501,6 +505,7 @@ size-bytes =
 size-kilobytes = { $amount } kB
 size-megabytes = { $amount } MB
 size-gigabytes = { $amount } GB
+percent = { $amount }%
 
 ## Problems. Each says what happened and, where something can be done, what.
 ## $name is the name of a file as the system shows it.

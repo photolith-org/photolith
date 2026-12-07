@@ -55,7 +55,7 @@ pub use photolith_render::{
 pub use preferences::PreferenceValue;
 pub use serialized::{AreaData, FrameData, Snapshot, StaleData, TileData, TileHandle, TopicState};
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
-pub use text::{Bytes, Message, Text};
+pub use text::{Bytes, Message, Percent, Text};
 pub use toolbox::{ControlEntry, Foot, SlotEntry, SwatchEntry, Tool, ToolEntry, ToolsState};
 pub use topics::{
     ColorEntry, ColorLook, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState,
