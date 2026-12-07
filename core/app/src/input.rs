@@ -61,24 +61,35 @@ pub enum KeyLayout {
 }
 
 impl KeyPress {
-    /// Resolves the ASCII shortcut letter `a..=z`: typed char in Latin layouts (including Turkish
-    /// dotless/dotted I), secondary Latin layout char when present, or physical `Key*` code.
+    /// Resolves the ASCII shortcut letter `a..=z`: typed char in Latin layouts, secondary Latin
+    /// layout char when present, or physical `Key*` code.
     pub(crate) fn letter(&self) -> Option<char> {
-        let letter = match (self.typed, &self.layout) {
-            (Some('ı' | 'İ'), _) => 'i',
-            (Some(typed), _) if typed.is_ascii_alphabetic() => typed,
-            (_, KeyLayout::Latin) => return None,
-            (_, KeyLayout::Beside { typed }) => (*typed)?,
-            (_, KeyLayout::Without) => {
-                let mut name = self.place.as_deref()?.strip_prefix("Key")?.chars();
-                let letter = name.next()?;
-                name.next().is_none().then_some(letter)?
+        if let Some(letter) = self.typed.and_then(shortcut_letter) {
+            return Some(letter);
+        }
+        match &self.layout {
+            KeyLayout::Latin => None,
+            KeyLayout::Beside { typed } => typed.and_then(shortcut_letter),
+            KeyLayout::Without => {
+                let [b'K', b'e', b'y', letter @ b'A'..=b'Z'] = self.place.as_deref()?.as_bytes()
+                else {
+                    return None;
+                };
+                Some(char::from(letter.to_ascii_lowercase()))
             }
-        };
-        letter
-            .is_ascii_alphabetic()
-            .then(|| letter.to_ascii_lowercase())
+        }
     }
+}
+
+/// `letter` as a lowercase ASCII shortcut letter; Turkish dotless and dotted I count as I (0018).
+fn shortcut_letter(letter: char) -> Option<char> {
+    let letter = match letter {
+        'ı' | 'İ' => 'i',
+        other => other,
+    };
+    letter
+        .is_ascii_alphabetic()
+        .then(|| letter.to_ascii_lowercase())
 }
 
 /// Unit of [`Scroll`] deltas.
