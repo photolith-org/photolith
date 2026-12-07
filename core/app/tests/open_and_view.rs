@@ -890,6 +890,25 @@ mod input {
     }
 
     #[test]
+    fn a_pinch_keeps_its_zoom_when_its_end_reports_no_scale() {
+        let (mut scenario, document) = actual_size();
+        let pinch = |phase, scale| InputEvent::Pinch {
+            phase,
+            scale,
+            center: at(250.0, 200.0),
+        };
+        // GTK reports a scale of 1 once the gesture is over
+        let gesture = vec![
+            pinch(Phase::Begin, 1.0),
+            pinch(Phase::Update, 2.0),
+            pinch(Phase::End, 1.0),
+        ];
+        scenario.app.input(document, gesture).unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn input_that_moves_nothing_leaves_the_view_fitted() {
         let spot = at(33.3, 47.7);
         let press = |phase| InputEvent::Drag { phase, at: spot };

@@ -113,10 +113,10 @@ impl Application {
                 } => {
                     let before = open.pinched.unwrap_or(1.0);
                     open.pinched = (phase != Phase::End).then_some(scale);
-                    let factor = if phase == Phase::Begin {
-                        1.0
-                    } else {
-                        scale / before
+                    // The updates carry every change; GTK reports a scale of 1 once a pinch is over.
+                    let factor = match phase {
+                        Phase::Update => scale / before,
+                        Phase::Begin | Phase::End => 1.0,
                     };
                     let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
                     view.zoomed(

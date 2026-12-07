@@ -123,7 +123,8 @@ pub enum InputEvent {
     Pinch {
         /// Gesture phase.
         phase: Phase,
-        /// Cumulative scale factor since `Phase::Begin` (`2.0` = doubled).
+        /// Cumulative scale factor since `Phase::Begin` (`2.0` = doubled); `Phase::End` only ends
+        /// the gesture, and its scale changes nothing.
         scale: f64,
         /// Midpoint between fingers in device pixels.
         center: Position,
