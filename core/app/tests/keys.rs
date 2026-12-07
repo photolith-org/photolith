@@ -116,6 +116,21 @@ fn in_any_other_layout_the_users_latin_layout_counts() {
             Tool::RectangularMarquee,
         ),
         ("Russian, Dvorak", 'м', Some('k'), "KeyV", Tool::Frame),
+        // both of Turkish Q's I keys count as I
+        (
+            "Russian, Turkish Q",
+            'ш',
+            Some('ı'),
+            "KeyI",
+            Tool::Eyedropper,
+        ),
+        (
+            "Russian, Turkish Q",
+            'э',
+            Some('i'),
+            "Quote",
+            Tool::Eyedropper,
+        ),
         // a sign where W is on a US keyboard
         ("Hebrew, US", '\'', Some('w'), "KeyW", Tool::MagicWand),
         // no letter there, so its place does not count either
