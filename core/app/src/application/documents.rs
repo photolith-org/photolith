@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use photolith_render::{GridId, Pyramid, ScreenGrid, ScreenTileCoord, View, produce};
+use photolith_render::{GridId, Pyramid, ScreenGrid, ScreenTileCoord, View, Zoom, produce};
 
 use super::{Application, Hold, Input, Job, Open, Screen};
 use crate::command::{DocumentId, FileToken, JobId};
@@ -322,7 +322,7 @@ impl Application {
         let zoom = shown.map(|open| ZoomEntry {
             document: open.id,
             percent: self.catalog.text(&Message::StatusZoom {
-                percent: percent(open.view.zoom().factor()),
+                percent: percent(open.view.zoom()),
             }),
             name: self.catalog.text(&Message::CommandViewZoom {}),
             items: menu::zoom_items(self.active, &self.catalog),
@@ -368,12 +368,12 @@ impl Application {
     }
 }
 
-/// Zoom `factor` as a whole percentage, at least 1.
+/// `zoom` as a whole percentage.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "a zoom lies between Zoom::MIN and Zoom::MAX, 1% to 6400%"
 )]
-fn percent(factor: f64) -> Percent {
-    Percent((factor * 100.0).max(1.0).round_ties_even() as u32)
+fn percent(zoom: Zoom) -> Percent {
+    Percent((zoom.factor() * 100.0).round_ties_even() as u32)
 }

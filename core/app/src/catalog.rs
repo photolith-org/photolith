@@ -161,8 +161,17 @@ mod tests {
 
     use fluent_bundle::{FluentArgs, FluentResource};
 
-    use super::{Bundles, Catalog, TRANSLATIONS, size_message};
+    use super::{Bundle, Bundles, Catalog, TRANSLATIONS, size_message};
     use crate::text::{Bytes, Message, Percent};
+
+    /// Unit messages: the catalog formats them itself, so `Message` does not declare them.
+    const UNITS: [&str; 5] = [
+        "size-bytes",
+        "size-kilobytes",
+        "size-megabytes",
+        "size-gigabytes",
+        "percent",
+    ];
 
     /// Strip Fluent bidi isolation marks (FSI/PDI).
     fn plain(text: &str) -> String {
@@ -192,17 +201,10 @@ mod tests {
 
     #[test]
     fn the_first_catalog_holds_exactly_the_messages_the_code_declares() {
-        let units = [
-            "size-bytes",
-            "size-kilobytes",
-            "size-megabytes",
-            "size-gigabytes",
-            "percent",
-        ];
         let declared: BTreeSet<String> = Message::every()
             .iter()
             .map(Message::id)
-            .chain(units)
+            .chain(UNITS)
             .map(str::to_owned)
             .collect();
         assert_eq!(defined(TRANSLATIONS[0].messages), declared);
@@ -225,33 +227,35 @@ mod tests {
         }
     }
 
+    /// Formats message `id` from `bundle`, where it has one, with a marker for each of `names`,
+    /// and fails unless it formats without problems and shows every marker.
+    fn assert_shows(bundle: &Bundle, id: &str, names: &[&str], tag: &str) {
+        let Some(pattern) = bundle.get_message(id).and_then(|found| found.value()) else {
+            return;
+        };
+        let mut arguments = FluentArgs::new();
+        for name in names {
+            arguments.set(*name, format!("<{name}>"));
+        }
+        let mut problems = Vec::new();
+        let text = bundle.format_pattern(pattern, Some(&arguments), &mut problems);
+        assert_eq!(problems, [], "`{id}` in `{tag}`");
+        for name in names {
+            let shown = text.contains(&format!("<{name}>"));
+            assert!(shown, "`{id}` in `{tag}` never shows `{name}`");
+        }
+    }
+
     #[test]
     fn every_message_gets_exactly_the_values_it_shows() {
         for translation in TRANSLATIONS {
-            let bundle = Bundles::new(translation).messages;
+            let bundles = Bundles::new(translation);
             for message in Message::every() {
-                let Some(pattern) = bundle
-                    .get_message(message.id())
-                    .and_then(|found| found.value())
-                else {
-                    continue;
-                };
-                let mut arguments = FluentArgs::new();
-                for (name, _) in message.values() {
-                    arguments.set(name, format!("<{name}>"));
-                }
-                let mut problems = Vec::new();
-                let text = bundle.format_pattern(pattern, Some(&arguments), &mut problems);
-                assert_eq!(problems, [], "`{}` in `{}`", message.id(), translation.tag);
-                for (name, _) in message.values() {
-                    let shown = text.contains(&format!("<{name}>"));
-                    assert!(
-                        shown,
-                        "`{}` in `{}` never shows `{name}`",
-                        message.id(),
-                        translation.tag
-                    );
-                }
+                let names: Vec<&str> = message.values().into_iter().map(|(name, _)| name).collect();
+                assert_shows(&bundles.messages, message.id(), &names, translation.tag);
+            }
+            for unit in UNITS {
+                assert_shows(&bundles.units, unit, &["amount"], translation.tag);
             }
         }
     }
@@ -300,11 +304,10 @@ mod tests {
     }
 
     #[test]
-    fn a_number_and_its_unit_stay_one_value_in_a_right_to_left_language() {
-        // Hebrew writes these as English does, so the texts hold for its own catalog too.
+    fn a_percentage_keeps_its_sign_beside_it_in_a_right_to_left_language() {
+        // Hebrew writes a percentage as English does, so this holds for its own catalog too.
         let catalog = Catalog::new(&["he"]);
         assert_eq!(catalog.percentage(Percent(76)), "76%");
-        assert_eq!(catalog.size(Bytes(3_460_000_000)), "3.5 GB");
         let zoom = catalog.text(&Message::StatusZoom {
             percent: Percent(76),
         });
@@ -312,10 +315,23 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_in_a_sentence_is_set_apart_whole() {
+        let catalog = Catalog::new(&["en"]);
+        let told = catalog.text(&Message::OutOfMemory {
+            needed: Bytes(3_460_000_000),
+        });
+        assert_eq!(
+            told.as_str(),
+            "The system could not provide \u{2068}3.5 GB\u{2069} of memory. \
+             Close other documents or applications and try again."
+        );
+    }
+
+    #[test]
     fn one_byte_is_not_plural() {
         let catalog = Catalog::new(&["en"]);
-        assert_eq!(plain(&catalog.size(Bytes(1))), "1 byte");
-        assert_eq!(plain(&catalog.size(Bytes(2))), "2 bytes");
-        assert_eq!(plain(&catalog.size(Bytes(0))), "0 bytes");
+        assert_eq!(catalog.size(Bytes(1)), "1 byte");
+        assert_eq!(catalog.size(Bytes(2)), "2 bytes");
+        assert_eq!(catalog.size(Bytes(0)), "0 bytes");
     }
 }

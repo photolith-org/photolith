@@ -277,6 +277,8 @@ menu-about = About Photolith
 ## The status bar. $percent is the zoom as a percentage, sign included;
 ## $width and $height are whole numbers.
 
+# The text of the zoom field, which is typed over to zoom, so the value stands
+# alone; where the sign goes is set in percent.
 status-zoom = { $percent }
 status-size = { $width } × { $height } px
 
