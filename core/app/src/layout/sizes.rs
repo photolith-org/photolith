@@ -71,28 +71,63 @@ pub enum Way {
     Smaller,
 }
 
+/// Requested change of a dock column's or group's size, in device-independent pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "kebab-case")]
+pub enum SizeChange {
+    /// An exact size, as a drag ends on it, kept to the part's limits.
+    To {
+        /// Size in device-independent pixels.
+        size: u32,
+    },
+    /// One step from the size the core holds, kept to the part's limits and to `most`.
+    Step {
+        /// Direction of the step.
+        way: Way,
+        /// Largest size the part fits now, as the interface measured it.
+        most: u32,
+    },
+}
+
 impl DockSizes {
+    fn range(&self, part: Resizable) -> SizeRange {
+        match part {
+            Resizable::Column => self.column,
+            Resizable::Group => self.group,
+        }
+    }
+
     /// Clamps `size` to `part`'s `[least, min(most, room).max(least)]` range.
     #[must_use]
     pub fn kept(&self, part: Resizable, size: i32, room: i32) -> u32 {
-        let range = match part {
-            Resizable::Column => self.column,
-            Resizable::Group => self.group,
-        };
+        let range = self.range(part);
         let (least, most) = (whole(range.least), whole(range.most));
         let kept = size.clamp(least, most.min(room).max(least));
         u32::try_from(kept).unwrap_or_default()
     }
 
-    /// Steps `size` by `self.step` in direction `way` and clamps via [`Self::kept`].
-    #[must_use]
-    pub fn stepped(&self, part: Resizable, size: i32, way: Way, room: i32) -> u32 {
+    /// Steps by `self.step` in direction `way` from `size`, or from `room` where `size` exceeds
+    /// it, and clamps via [`Self::kept`].
+    pub(crate) fn stepped(&self, part: Resizable, size: i32, way: Way, room: i32) -> u32 {
         let by = whole(self.step);
+        let from = size.min(room);
         let size = match way {
-            Way::Larger => size.saturating_add(by),
-            Way::Smaller => size.saturating_sub(by),
+            Way::Larger => from.saturating_add(by),
+            Way::Smaller => from.saturating_sub(by),
         };
         self.kept(part, size, room)
+    }
+
+    /// The size `part` takes after `change`, from the size it holds (`None` is its default).
+    pub(crate) fn changed(&self, part: Resizable, held: Option<u32>, change: SizeChange) -> u32 {
+        let range = self.range(part);
+        match change {
+            SizeChange::To { size } => range.clamp(size),
+            SizeChange::Step { way, most } => {
+                let held = whole(held.unwrap_or(range.start));
+                self.stepped(part, held, way, whole(most))
+            }
+        }
     }
 }
 
@@ -226,7 +261,9 @@ pub fn fit_tabs(tabs: &[Want], front: usize, more: i32, room: i32) -> Vec<Option
 
 #[cfg(test)]
 mod tests {
-    use super::{DockSizes, Resizable, SizeRange, Want, Way, fit_tabs, share_length, tabs_width};
+    use super::{
+        DockSizes, Resizable, SizeChange, SizeRange, Want, Way, fit_tabs, share_length, tabs_width,
+    };
 
     const LIMITS: DockSizes = DockSizes {
         column: SizeRange {
@@ -261,6 +298,27 @@ mod tests {
         assert_eq!(stepped(200, Way::Smaller), 184);
         assert_eq!(stepped(295, Way::Larger), 300);
         assert_eq!(stepped(55, Way::Smaller), 50);
+    }
+
+    #[test]
+    fn a_step_starts_from_the_room_where_the_size_held_is_larger() {
+        // a group a short column squeezes to 300 still holds 350
+        let stepped = |way| LIMITS.stepped(Resizable::Group, 350, way, 300);
+        assert_eq!(stepped(Way::Smaller), 284);
+        assert_eq!(stepped(Way::Larger), 300);
+    }
+
+    #[test]
+    fn a_change_is_an_exact_size_or_a_step_from_the_size_held() {
+        let changed = |held, change| LIMITS.changed(Resizable::Column, held, change);
+        let to = |size| SizeChange::To { size };
+        let step = |way| SizeChange::Step { way, most: 400 };
+        assert_eq!(changed(Some(300), to(250)), 250);
+        assert_eq!(changed(Some(300), to(900)), 500);
+        assert_eq!(changed(Some(300), step(Way::Larger)), 316);
+        // a part that holds no size steps from its default
+        assert_eq!(changed(None, step(Way::Smaller)), 184);
+        assert_eq!(changed(Some(390), step(Way::Larger)), 400);
     }
 
     fn want(least: i32, wish: i32) -> Want {

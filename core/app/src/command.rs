@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{Fold, Panel};
+use crate::layout::{Fold, Panel, SizeChange};
 use crate::preferences::PreferenceValue;
 use crate::text::Message;
 use crate::toolbox::Tool;
@@ -257,15 +257,15 @@ commands! {
     DockResizeColumn {
         /// Target column.
         column: ColumnId,
-        /// Size in device-independent pixels, clamped to valid bounds.
-        size: u32,
+        /// An exact size or one step, in device-independent pixels.
+        change: SizeChange,
     } => ("dock.resize-column", CommandDockResizeColumn, Nothing),
     /// Resizes a panel group along its column axis.
     DockResizeGroup {
         /// Target group.
         group: GroupId,
-        /// Size in device-independent pixels, clamped to valid bounds.
-        size: u32,
+        /// An exact size or one step, in device-independent pixels.
+        change: SizeChange,
     } => ("dock.resize-group", CommandDockResizeGroup, Nothing),
     /// Moves a panel, group, or column to a new dock destination.
     DockMove {
@@ -343,8 +343,9 @@ impl Default for Environment {
 pub(crate) mod tests {
     use super::{
         COMMANDS, ColumnId, Command, DockItem, DockPlace, DocumentId, FileToken, Fold, GroupId,
-        JobId, Lanes, Panel, Position, ZoomChange,
+        JobId, Lanes, Panel, Position, SizeChange, ZoomChange,
     };
+    use crate::layout::Way;
 
     pub(crate) fn every() -> Vec<Command> {
         let document = DocumentId(3);
@@ -407,11 +408,14 @@ pub(crate) mod tests {
             Command::DockLanes { lanes: Lanes::Two },
             Command::DockResizeColumn {
                 column: ColumnId(1),
-                size: 320,
+                change: SizeChange::To { size: 320 },
             },
             Command::DockResizeGroup {
                 group: GroupId(2),
-                size: 200,
+                change: SizeChange::Step {
+                    way: Way::Larger,
+                    most: 600,
+                },
             },
             Command::DockMove {
                 item: DockItem::Panel { panel: Panel::Info },

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
     App, ColumnEntry, ColumnId, Command, DockItem, DockPlace, Edge, Environment, Fold, GroupEntry,
-    Holds, Lanes, Panel, Place, Setup, Step, Stepper, Store,
+    GroupId, Holds, Lanes, Panel, Place, Setup, SizeChange, Step, Stepper, Store, Way,
 };
 
 fn start(store: &Arc<MemoryStore>) -> (App, Stepper) {
@@ -93,10 +93,13 @@ fn rearrange(app: &App, stepper: &mut Stepper) {
         Command::DockSelect {
             panel: Panel::Patterns,
         },
-        Command::DockResizeColumn { column, size: 400 },
+        Command::DockResizeColumn {
+            column,
+            change: SizeChange::To { size: 400 },
+        },
         Command::DockResizeGroup {
             group: group.id,
-            size: 180,
+            change: SizeChange::To { size: 180 },
         },
     ] {
         app.send(command).unwrap();
@@ -155,6 +158,69 @@ fn the_restored_dock_can_be_rearranged() {
     let left = shape(&app);
     drop(app);
     assert_eq!(shape(&start(&store).0), left);
+}
+
+/// The sizes the layout publishes for column `id` and for `group` in it.
+fn sizes_of(app: &App, id: ColumnId, group: GroupId) -> (u32, u32) {
+    let layout = app.board().layout().state;
+    let column = [&layout.left, &layout.right, &layout.top, &layout.bottom]
+        .into_iter()
+        .flatten()
+        .find(|column| column.id == id)
+        .unwrap();
+    let Holds::Panels { size, groups, .. } = &column.holds else {
+        panic!("column {id:?} holds no panels");
+    };
+    let group = groups.iter().find(|entry| entry.id == group).unwrap();
+    (*size, group.size)
+}
+
+#[test]
+fn every_step_of_a_held_key_lands_however_late_the_window_lays_out() {
+    let store = Arc::new(MemoryStore::default());
+    let (app, mut stepper) = start(&store);
+    let (column, group) = open_column(&app);
+    let group = group.id;
+    let limits = app.board().layout().state.sizes;
+    let (width, height) = sizes_of(&app, column, group);
+    let widen = |most| {
+        let change = SizeChange::Step {
+            way: Way::Larger,
+            most,
+        };
+        app.send(Command::DockResizeColumn { column, change })
+            .unwrap();
+    };
+    let shorten = || {
+        let change = SizeChange::Step {
+            way: Way::Smaller,
+            most: 1000,
+        };
+        app.send(Command::DockResizeGroup { group, change })
+            .unwrap();
+    };
+
+    // A held key's repeats wait in line while the window is busy, and each carries the room
+    // the window last measured.
+    for _ in 0..5 {
+        widen(1000);
+        shorten();
+    }
+    settle(&mut stepper);
+    let five = 5 * limits.step;
+    assert_eq!(sizes_of(&app, column, group), (width + five, height - five));
+
+    // steps stop at the room measured, and at the least size
+    let most = width + five + 20;
+    for _ in 0..3 {
+        widen(most);
+    }
+    for _ in 0..40 {
+        shorten();
+    }
+    settle(&mut stepper);
+    assert_eq!(sizes_of(&app, column, group), (most, limits.group.least));
+    assert_eq!(app.board().rejections().version, 0);
 }
 
 #[test]
