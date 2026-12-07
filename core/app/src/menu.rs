@@ -1206,13 +1206,13 @@ const ZOOM: &[Entry] = &[
     Entry::Item(
         "zoom-in",
         Message::MenuZoomIn {},
-        &["primary plus", "primary equal"],
+        &["primary plus", "primary equal", "primary KP_Add"],
         Does::ZoomIn,
     ),
     Entry::Item(
         "zoom-out",
         Message::MenuZoomOut {},
-        &["primary minus"],
+        &["primary minus", "primary KP_Subtract"],
         Does::ZoomOut,
     ),
     Entry::Item("fit", Message::MenuFit {}, &["primary 0"], Does::Fit),
@@ -1557,8 +1557,21 @@ mod tests {
                 anchor: None,
             })
         );
-        assert_eq!(zoom_in.shortcuts.len(), 2);
+        assert_eq!(zoom_in.shortcuts.len(), 3);
         assert_eq!(zoom_in.name.as_str(), "Zoom In");
+    }
+
+    #[test]
+    fn the_keypads_plus_and_minus_zoom_as_the_main_rows_do() {
+        let state = state(None);
+        let all = items(&state.bar);
+        let keys = |id: &str| {
+            let item = all.iter().find(|item| item.id == id).unwrap();
+            let primary = item.shortcuts.iter().filter(|chord| chord.primary);
+            primary.map(|chord| chord.key.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(keys("zoom-in"), ["plus", "equal", "KP_Add"]);
+        assert_eq!(keys("zoom-out"), ["minus", "KP_Subtract"]);
     }
 
     #[test]
