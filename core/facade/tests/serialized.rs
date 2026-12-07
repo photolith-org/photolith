@@ -129,7 +129,7 @@ fn a_command_in_serialized_form_drives_the_core() {
 
 #[test]
 fn input_events_survive_serialization() {
-    use photolith::{InputEvent, Modifiers, Phase, Scroll, ScrollUnit};
+    use photolith::{InputEvent, Modifiers, Phase, Pinch, Scroll, ScrollUnit};
     let at = Position { x: 12.5, y: 40.0 };
     let events = vec![
         InputEvent::Drag {
@@ -147,11 +147,12 @@ fn input_events_survive_serialization() {
                 alt: true,
             },
         }),
-        InputEvent::Pinch {
-            phase: Phase::End,
+        InputEvent::Pinch(Pinch::Begin),
+        InputEvent::Pinch(Pinch::Update {
             scale: 1.75,
             center: at,
-        },
+        }),
+        InputEvent::Pinch(Pinch::End),
     ];
     round_trip(&events);
 }

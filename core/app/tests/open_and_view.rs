@@ -741,7 +741,7 @@ fn the_window_title_names_the_document_shown() {
 }
 
 mod input {
-    use photolith_app::{InputEvent, Modifiers, Phase, Position, Scroll, ScrollUnit};
+    use photolith_app::{InputEvent, Modifiers, Phase, Pinch, Position, Scroll, ScrollUnit};
 
     use super::{Command, Scenario};
 
@@ -865,47 +865,55 @@ mod input {
         assert!((scenario.zoom() - 2.0).abs() < 1e-9);
     }
 
+    fn pinch_to(scale: f64) -> InputEvent {
+        InputEvent::Pinch(Pinch::Update {
+            scale,
+            center: at(250.0, 200.0),
+        })
+    }
+
     #[test]
     fn a_pinch_zooms_by_its_scale() {
         let (mut scenario, document) = actual_size();
-        let pinch = |phase, scale| InputEvent::Pinch {
-            phase,
-            scale,
-            center: at(250.0, 200.0),
-        };
-        scenario
-            .app
-            .input(
-                document,
-                vec![
-                    pinch(Phase::Begin, 1.0),
-                    pinch(Phase::Update, 1.5),
-                    pinch(Phase::Update, 3.0),
-                    pinch(Phase::End, 3.0),
-                ],
-            )
-            .unwrap();
+        let gesture = vec![
+            InputEvent::Pinch(Pinch::Begin),
+            pinch_to(1.5),
+            pinch_to(3.0),
+            InputEvent::Pinch(Pinch::End),
+        ];
+        scenario.app.input(document, gesture).unwrap();
         scenario.settle();
         assert!((scenario.zoom() - 3.0).abs() < 1e-9);
     }
 
     #[test]
-    fn a_pinch_keeps_its_zoom_when_its_end_reports_no_scale() {
+    fn a_pinch_ends_where_its_last_update_left_the_view() {
         let (mut scenario, document) = actual_size();
-        let pinch = |phase, scale| InputEvent::Pinch {
-            phase,
-            scale,
-            center: at(250.0, 200.0),
-        };
-        // GTK reports a scale of 1 once the gesture is over
-        let gesture = vec![
-            pinch(Phase::Begin, 1.0),
-            pinch(Phase::Update, 2.0),
-            pinch(Phase::End, 1.0),
+        let begin = vec![
+            InputEvent::Pinch(Pinch::Begin),
+            pinch_to(1.5),
+            pinch_to(2.0),
         ];
-        scenario.app.input(document, gesture).unwrap();
+        scenario.app.input(document, begin).unwrap();
         scenario.settle();
+        let before = scenario.app.board().view().version;
+
+        // the end arrives on its own, as a toolkit delivers it
+        let end = vec![InputEvent::Pinch(Pinch::End)];
+        scenario.app.input(document, end).unwrap();
+        scenario.settle();
+        assert_eq!(scenario.app.board().view().version, before);
         assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+
+        // the next pinch starts from there
+        let next = vec![
+            InputEvent::Pinch(Pinch::Begin),
+            pinch_to(1.5),
+            InputEvent::Pinch(Pinch::End),
+        ];
+        scenario.app.input(document, next).unwrap();
+        scenario.settle();
+        assert!((scenario.zoom() - 3.0).abs() < 1e-9);
     }
 
     #[test]
@@ -919,15 +927,13 @@ mod input {
             at: spot,
             modifiers: Modifiers::default(),
         });
-        let still_pinch = |phase| InputEvent::Pinch {
-            phase,
-            scale: 1.0,
-            center: spot,
-        };
         for events in [
             vec![press(Phase::Begin), press(Phase::End)],
             vec![part_of_a_notch],
-            vec![still_pinch(Phase::Begin), still_pinch(Phase::End)],
+            vec![
+                InputEvent::Pinch(Pinch::Begin),
+                InputEvent::Pinch(Pinch::End),
+            ],
         ] {
             let mut scenario = Scenario::new();
             scenario.open("/pictures/wide.png");
