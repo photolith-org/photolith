@@ -135,12 +135,13 @@ fn refuse(problem: &str) -> glib::ExitCode {
     glib::ExitCode::FAILURE
 }
 
-const STEPS: [&str; 12] = [
+const STEPS: [&str; 13] = [
     "preferences",
     "right-to-left",
     "tools-right",
     "tools-top",
     "two-lanes",
+    "reset-workspace",
     "history-left",
     "history-bottom",
     "fold-panels",
@@ -202,6 +203,7 @@ fn step(name: &str, board: &photolith::Board) -> Option<Command> {
             },
         },
         "two-lanes" => Command::DockLanes { lanes: Lanes::Two },
+        "reset-workspace" => Command::DockReset,
         "history-left" => Command::DockMove {
             item: DockItem::Panel {
                 panel: Panel::History,

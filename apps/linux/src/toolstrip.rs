@@ -29,8 +29,8 @@ pub(crate) struct ToolStrip {
     state: RefCell<ToolsState>,
     built: RefCell<Option<ToolsState>>,
     views: RefCell<Vec<SlotView>>,
-    lanes: Cell<Lanes>,
-    runs: Cell<gtk::Orientation>,
+    /// Lanes and the way the strip runs, as last laid out: one value, so both are recorded.
+    arranged: Cell<(Lanes, gtk::Orientation)>,
 }
 
 impl ToolStrip {
@@ -46,8 +46,7 @@ impl ToolStrip {
             state: RefCell::default(),
             built: RefCell::default(),
             views: RefCell::default(),
-            lanes: Cell::new(Lanes::One),
-            runs: Cell::new(gtk::Orientation::Vertical),
+            arranged: Cell::new((Lanes::One, gtk::Orientation::Vertical)),
         }
     }
 
@@ -68,18 +67,18 @@ impl ToolStrip {
     }
 
     pub(crate) fn arrange(&self, lanes: Lanes, runs: gtk::Orientation) {
-        if self.lanes.replace(lanes) != lanes || self.runs.replace(runs) != runs {
+        if self.arranged.replace((lanes, runs)) != (lanes, runs) {
             self.rebuild();
             self.sync();
         }
     }
 
     fn rebuild(&self) {
-        let lanes = match self.lanes.get() {
+        let (lanes, runs) = self.arranged.get();
+        let lanes = match lanes {
             Lanes::One => 1,
             Lanes::Two => 2,
         };
-        let runs = self.runs.get();
         let between = PADDING.unsigned_abs();
         for grid in [&self.slots, &self.foot] {
             while let Some(child) = grid.first_child() {
