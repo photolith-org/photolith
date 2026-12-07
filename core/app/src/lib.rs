@@ -39,7 +39,7 @@ pub use command::{
     ZoomChange,
 };
 pub use error::Error;
-pub use input::{InputEvent, KeyLayout, KeyPress, Modifiers, Phase, Scroll, ScrollUnit};
+pub use input::{InputEvent, KeyLayout, KeyPress, Modifiers, Phase, Pinch, Scroll, ScrollUnit};
 pub use layout::{
     Around, Bounds, Chip, ColumnBounds, ColumnEntry, ColumnShape, Design, DockSizes, DockWords,
     Flanks, Fold, GroupEntry, GroupShape, Holds, Landing, LayoutState, Mark, Panel, PanelEntry,

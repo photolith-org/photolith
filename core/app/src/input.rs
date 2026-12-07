@@ -120,14 +120,24 @@ pub enum InputEvent {
     /// Wheel or touchpad scroll.
     Scroll(Scroll),
     /// Two-finger pinch gesture.
-    Pinch {
-        /// Gesture phase.
-        phase: Phase,
-        /// Cumulative scale factor since `Phase::Begin` (`2.0` = doubled).
+    Pinch(Pinch),
+}
+
+/// Step of a two-finger pinch; only an update carries a scale.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "kebab-case")]
+pub enum Pinch {
+    /// Fingers down; the scale starts at 1.
+    Begin,
+    /// Fingers moved.
+    Update {
+        /// Cumulative scale factor since the begin (`2.0` = doubled).
         scale: f64,
         /// Midpoint between fingers in device pixels.
         center: Position,
     },
+    /// Fingers lifted, or the gesture was cancelled.
+    End,
 }
 
 impl InputEvent {
@@ -138,9 +148,10 @@ impl InputEvent {
             Self::Scroll(scroll) => {
                 scroll.dx.is_finite() && scroll.dy.is_finite() && position(&scroll.at)
             }
-            Self::Pinch { scale, center, .. } => {
+            Self::Pinch(Pinch::Update { scale, center }) => {
                 scale.is_finite() && *scale > 0.0 && position(center)
             }
+            Self::Pinch(Pinch::Begin | Pinch::End) => true,
         }
     }
 }

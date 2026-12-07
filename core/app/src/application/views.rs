@@ -14,7 +14,7 @@ use photolith_render::{
 
 use super::{Application, Hold, Input, Open, Screen, bad};
 use crate::command::{Covered, DocumentId, Position, ZoomChange};
-use crate::input::{InputEvent, Phase, Scroll, ScrollUnit};
+use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit};
 use crate::open::render_error;
 use crate::pool::Urgency;
 use crate::topics::{Rejection, ScrollSpan, ViewEntry, ViewState};
@@ -106,19 +106,14 @@ impl Application {
                     view.panned(at.x - from.x, at.y - from.y)
                 }
                 InputEvent::Scroll(scroll) => scrolled(view, &mut open.notches, &scroll),
-                InputEvent::Pinch {
-                    phase,
-                    scale,
-                    center,
-                } => {
-                    let before = open.pinched.unwrap_or(1.0);
-                    open.pinched = (phase != Phase::End).then_some(scale);
-                    let factor = if phase == Phase::Begin {
-                        1.0
-                    } else {
-                        scale / before
-                    };
-                    let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
+                InputEvent::Pinch(Pinch::Begin | Pinch::End) => {
+                    open.pinched = None;
+                    view
+                }
+                InputEvent::Pinch(Pinch::Update { scale, center }) => {
+                    let before = open.pinched.replace(scale).unwrap_or(1.0);
+                    let zoom = Zoom::clamped(view.zoom().factor() * (scale / before))
+                        .unwrap_or(view.zoom());
                     view.zoomed(
                         zoom,
                         Spot {

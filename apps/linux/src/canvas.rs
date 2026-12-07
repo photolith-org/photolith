@@ -13,8 +13,8 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 use photolith::{
-    Command, Covered, DocumentId, GridId, InputEvent, Modifiers, Phase, Position, ScreenTile,
-    ScreenTileCoord, Scroll, ScrollSpan, ScrollUnit, StaleTile,
+    Command, Covered, DocumentId, GridId, InputEvent, Modifiers, Phase, Pinch, Position,
+    ScreenTile, ScreenTileCoord, Scroll, ScrollSpan, ScrollUnit, StaleTile,
 };
 
 use crate::bridge;
@@ -247,25 +247,27 @@ impl Canvas {
         self.add_controller(scroll);
 
         let pinch = gtk::GestureZoom::new();
-        let pinched = |phase: Phase| {
+        let canvas = self.downgrade();
+        pinch.connect_scale_changed(move |gesture, scale| {
+            let Some(canvas) = canvas.upgrade() else {
+                return;
+            };
+            let (x, y) = gesture.bounding_box_center().unwrap_or((0.0, 0.0));
+            canvas.forward(InputEvent::Pinch(Pinch::Update {
+                scale,
+                center: canvas.device_position(x, y),
+            }));
+        });
+        let sends = |step: Pinch| {
             let canvas = self.downgrade();
-            move |gesture: &gtk::GestureZoom, scale: f64| {
-                let Some(canvas) = canvas.upgrade() else {
-                    return;
-                };
-                let (x, y) = gesture.bounding_box_center().unwrap_or((0.0, 0.0));
-                canvas.forward(InputEvent::Pinch {
-                    phase,
-                    scale,
-                    center: canvas.device_position(x, y),
-                });
+            move |_: &gtk::GestureZoom, _: Option<&gdk::EventSequence>| {
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.forward(InputEvent::Pinch(step));
+                }
             }
         };
-        let begin = pinched(Phase::Begin);
-        pinch.connect_begin(move |gesture, _| begin(gesture, 1.0));
-        pinch.connect_scale_changed(pinched(Phase::Update));
-        let end = pinched(Phase::End);
-        pinch.connect_end(move |gesture, _| end(gesture, gesture.scale_delta()));
+        pinch.connect_begin(sends(Pinch::Begin));
+        pinch.connect_end(sends(Pinch::End));
         self.add_controller(pinch);
     }
 
