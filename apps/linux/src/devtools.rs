@@ -178,20 +178,21 @@ fn category(step: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// Opens the preferences at the page of the category `id`.
-fn show_category(window: &gtk::Window, id: &str) {
-    if let Err(error) = WidgetExt::activate_action(window, "win.preferences", None) {
-        eprintln!("the preferences did not open: {error}");
-        return;
-    }
+/// Opens the preferences, at the page of the category `id` when one is given.
+fn open_preferences(window: &gtk::Window, id: Option<&str>) -> Result<(), String> {
+    WidgetExt::activate_action(window, "win.preferences", None)
+        .map_err(|error| format!("the preferences did not open: {error}"))?;
+    let Some(id) = id else {
+        return Ok(());
+    };
     let pages = window
         .downcast_ref::<adw::ApplicationWindow>()
         .and_then(AdwApplicationWindowExt::visible_dialog)
-        .and_then(|dialog| inside::<adw::ViewStack>(dialog.upcast_ref()));
-    match pages {
-        Some(pages) if pages.child_by_name(id).is_some() => pages.set_visible_child_name(id),
-        _ => eprintln!("the preferences have no category {id}"),
-    }
+        .and_then(|dialog| inside::<adw::ViewStack>(dialog.upcast_ref()))
+        .filter(|pages| pages.child_by_name(id).is_some())
+        .ok_or(format!("the preferences have no category {id}"))?;
+    pages.set_visible_child_name(id);
+    Ok(())
 }
 
 /// The first widget of type `T` inside `widget`, depth first.
@@ -319,12 +320,11 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
             // Apply one step per quiet window so each sees the settled state of the last.
             steps += 1;
             quiet_since = None;
-            if name == "preferences" {
-                if let Err(error) = WidgetExt::activate_action(&window, "win.preferences", None) {
-                    eprintln!("the preferences did not open: {error}");
+            if name == "preferences" || category(name).is_some() {
+                if let Err(problem) = open_preferences(&window, category(name)) {
+                    eprintln!("{problem}");
+                    failed.set(true);
                 }
-            } else if let Some(id) = category(name) {
-                show_category(&window, id);
             } else if name == "focus-visible" {
                 // As after a Tab key; a GTK timeout can hide the rings again, so take it last.
                 window.set_focus_visible(true);

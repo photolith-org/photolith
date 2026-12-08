@@ -462,8 +462,8 @@ preference-transparency = Transparency effects
 preference-transparency-about = The image shows through the bars and panels around it, blurred.
 # the mouse wheel zooms the image instead of scrolling it
 preference-wheel-zoom = Zoom with scroll wheel
-# Alt: the keyboard's Alt key
-preference-wheel-zoom-about = With Alt held, the wheel scrolls instead.
+# two-finger scrolling: on a touchpad; Alt: the keyboard's Alt key
+preference-wheel-zoom-about = The wheel and two-finger scrolling zoom; with Alt held, they scroll.
 preference-memory-limit = Memory limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 

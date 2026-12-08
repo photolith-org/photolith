@@ -106,15 +106,16 @@ impl Application {
                     open.dragged = (phase != Phase::End).then_some(at);
                     view.panned(at.x - from.x, at.y - from.y)
                 }
-                InputEvent::Scroll(scroll) => scrolled(view, wheel, &scroll),
+                InputEvent::Scroll(scroll) => scrolled(view, wheel, &mut open.notches, &scroll),
                 InputEvent::Pinch(Pinch::Begin | Pinch::End) => {
                     open.pinched = None;
                     view
                 }
                 InputEvent::Pinch(Pinch::Update { scale, center }) => {
                     let before = open.pinched.replace(scale).unwrap_or(1.0);
-                    let zoom = Zoom::clamped(view.zoom().factor() * (scale / before))
-                        .unwrap_or(view.zoom());
+                    // only a zoom past the largest overflows
+                    let zoom =
+                        Zoom::clamped(view.zoom().factor() * (scale / before)).unwrap_or(Zoom::MAX);
                     view.zoomed(
                         zoom,
                         Spot {
@@ -296,13 +297,17 @@ impl Application {
     }
 }
 
-/// Zoom factor of one wheel notch: the leading editors' wheel step, not snapped to the zoom
-/// stops (0030).
+/// Zoom factor of one wheel notch, not snapped to the zoom stops. Chosen from the leading
+/// editors' step as measured (0030).
 const NOTCH_ZOOM: f64 = 1.1;
 
 /// Touchpad scroll distance in device pixels per 2x zoom change. Chosen to feel like
 /// the platform's image viewers.
 const PIXELS_PER_DOUBLING: f64 = 200.0;
+
+/// Device pixels of a screenful still in view after Shift and a notch scroll past it: the
+/// leading editors' overlap as measured (0030).
+const OVERLAP: f64 = 16.0;
 
 /// Device pixels a wheel notch scrolls along a visible `page` of that many: the page to the
 /// power 2/3, GTK's step for its scrolled views, which takes the page in logical pixels.
@@ -310,9 +315,15 @@ fn notch(page: f64) -> f64 {
     page.powf(2.0 / 3.0)
 }
 
-/// Alt gives a scroll the role `wheel` does not; Ctrl turns it sideways; Shift adds nothing
-/// (0030).
-fn scrolled(view: View, wheel: Wheel, scroll: &Scroll) -> View {
+/// Device pixels Shift and a wheel notch scroll along a visible `page` of that many.
+fn screenful(page: f64) -> f64 {
+    (page - OVERLAP).max(0.0)
+}
+
+/// Alt gives a scroll the role `wheel` does not, Ctrl turns it sideways, and Shift makes a wheel
+/// notch's step a screenful or the next zoom stop (0030). `notches` keeps what part of a notch
+/// Shift has not yet turned into a stop.
+fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll) -> View {
     let Scroll {
         unit,
         dx,
@@ -324,14 +335,23 @@ fn scrolled(view: View, wheel: Wheel, scroll: &Scroll) -> View {
         Wheel::Scrolls => modifiers.alt,
         Wheel::Zooms => !modifiers.alt,
     };
+    // a touchpad's motion has no notches to make bigger
+    let bigger = modifiers.shift && unit == ScrollUnit::Wheel;
+    let anchor = Spot { x: at.x, y: at.y };
+    if zooms && bigger {
+        return view.zoomed(stopped(view.zoom(), notches, dy), anchor);
+    }
+    // a part of a notch counts toward a stop only while Shift keeps zooming
+    *notches = 0.0;
     if zooms {
         // only the motion up and down zooms
         let factor = match unit {
             ScrollUnit::Wheel => NOTCH_ZOOM.powf(-dy),
             ScrollUnit::Surface => (-dy / PIXELS_PER_DOUBLING).exp2(),
         };
-        let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
-        return view.zoomed(zoom, Spot { x: at.x, y: at.y });
+        // only a zoom past the largest overflows
+        let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(Zoom::MAX);
+        return view.zoomed(zoom, anchor);
     }
     let (across, down) = if modifiers.primary {
         (dy, dx)
@@ -340,13 +360,34 @@ fn scrolled(view: View, wheel: Wheel, scroll: &Scroll) -> View {
     };
     let (across, down) = match unit {
         ScrollUnit::Wheel => {
+            let step: fn(f64) -> f64 = if bigger { screenful } else { notch };
             let [horizontal, vertical] = view.spans();
-            (across * notch(horizontal.page), down * notch(vertical.page))
+            (across * step(horizontal.page), down * step(vertical.page))
         }
         ScrollUnit::Surface => (across, down),
     };
     // a scroll brings into view what lies further along, so the canvas moves the other way
     view.panned(-across, -down)
+}
+
+/// `zoom` moved a stop for each whole notch gathered in `notches`, which keeps the rest.
+fn stopped(mut zoom: Zoom, notches: &mut f64, dy: f64) -> Zoom {
+    *notches += dy;
+    while notches.abs() >= 1.0 {
+        let next = if *notches < 0.0 {
+            zoom.stepped_in()
+        } else {
+            zoom.stepped_out()
+        };
+        if next == zoom {
+            // past the last stop the notches left change nothing
+            *notches = 0.0;
+            break;
+        }
+        zoom = next;
+        *notches -= notches.signum();
+    }
+    zoom
 }
 
 fn frame(open: &Open, visible: &[ScreenTileCoord], complete: bool) -> Frame {

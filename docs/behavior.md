@@ -76,7 +76,7 @@ Files are recognized by content, never by extension.
 ## 6. View
 
 - Zoom range 1% to 6400% (chosen). Keyboard zoom moves through fixed stops and keeps the view's center fixed; wheel, touchpad and pinch zoom keep the point under the pointer fixed.
-- The wheel scrolls up and down, with Ctrl sideways, and with Alt it zooms by 10% a notch; Shift changes nothing. A two-finger scroll on a touchpad answers to the same keys, zooming continuously with Alt; a pinch zooms. The preference to zoom with the scroll wheel, off by default, swaps scrolling and zooming: with it on, Alt with the wheel scrolls, and Ctrl and Alt with it scroll sideways ([0030](decisions/0030-wheel-and-touchpad.md)).
+- The wheel scrolls up and down, with Ctrl sideways, and with Alt it zooms by 10% a notch; Shift takes bigger steps, a screenful a notch or, with Alt, the next zoom stop. A two-finger scroll on a touchpad answers to the same keys but Shift, zooming continuously with Alt; a pinch zooms. The preference to zoom with the scroll wheel, off by default, swaps scrolling and zooming: with it on, Alt with the wheel scrolls, and Ctrl and Alt with it scroll sideways ([0030](decisions/0030-wheel-and-touchpad.md)).
 - A drag pans with the Hand tool, or with Space held in any tool; the middle button does not pan.
 - Fit shows the whole canvas; 100% shows exactly one document pixel per device pixel.
 - At 100% and above, pixels are shown unfiltered, and a pixel grid appears from 800% (chosen). Below 100% the image is filtered.

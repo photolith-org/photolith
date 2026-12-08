@@ -121,6 +121,8 @@ struct Open {
     hold: Hold,
     dragged: Option<Position>,
     pinched: Option<f64>,
+    /// The part of a wheel notch Shift has not yet turned into a zoom stop.
+    notches: f64,
 }
 
 struct Job {

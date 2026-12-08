@@ -745,12 +745,16 @@ mod input {
         InputEvent, Modifiers, Phase, Pinch, Position, PreferenceValue, Scroll, ScrollUnit,
     };
 
-    use super::{Command, Scenario};
+    use super::{Command, Scenario, ZoomChange};
 
     /// How far a notch scrolls the 500 x 400 view (0030): a page to the power 2/3, so 63.00
     /// device pixels of its 500 across and 54.29 of its 400 down.
     const NOTCH_ACROSS: f64 = 62.996;
     const NOTCH_DOWN: f64 = 54.288;
+
+    /// How far Shift and a notch scroll the same view: a screenful less 16 device pixels.
+    const SCREENFUL_ACROSS: f64 = 484.0;
+    const SCREENFUL_DOWN: f64 = 384.0;
 
     const POINTER: Position = Position { x: 100.0, y: 100.0 };
 
@@ -762,6 +766,16 @@ mod input {
     const ALT: Modifiers = Modifiers {
         primary: false,
         shift: false,
+        alt: true,
+    };
+    const SHIFT: Modifiers = Modifiers {
+        primary: false,
+        shift: true,
+        alt: false,
+    };
+    const SHIFT_ALT: Modifiers = Modifiers {
+        primary: false,
+        shift: true,
         alt: true,
     };
 
@@ -837,11 +851,33 @@ mod input {
         assert!((scenario.zoom() - zoom).abs() < 1e-9, "{}", scenario.zoom());
     }
 
+    /// The wide picture at 400%, where a screenful's scroll stops short of the canvas's edge.
+    fn zoomed_in() -> Scenario {
+        let (mut scenario, document) = actual_size();
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::To { percent: 400.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        scenario
+    }
+
     fn wheel(dy: f64, modifiers: Modifiers) -> InputEvent {
         InputEvent::Scroll(Scroll {
             unit: ScrollUnit::Wheel,
             dx: 0.0,
             dy,
+            at: POINTER,
+            modifiers,
+        })
+    }
+
+    fn tilt(dx: f64, modifiers: Modifiers) -> InputEvent {
+        InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Wheel,
+            dx,
+            dy: 0.0,
             at: POINTER,
             modifiers,
         })
@@ -891,6 +927,23 @@ mod input {
     }
 
     #[test]
+    fn a_tilt_of_the_wheel_scrolls_sideways_and_with_the_primary_modifier_down() {
+        let (mut scenario, _) = actual_size();
+        let sideways = moved(&mut scenario, vec![tilt(1.0, Modifiers::default())]);
+        assert_near(sideways, (NOTCH_ACROSS, 0.0));
+        let down = moved(&mut scenario, vec![tilt(1.0, PRIMARY)]);
+        assert_near(down, (0.0, NOTCH_DOWN));
+    }
+
+    #[test]
+    fn a_sideways_motion_with_alt_neither_scrolls_nor_zooms() {
+        let (mut scenario, _) = actual_size();
+        let sideways = vec![tilt(1.0, ALT), swipe(30.0, 0.0, ALT)];
+        assert_near(moved(&mut scenario, sideways), (0.0, 0.0));
+        assert_zoom(&scenario, 1.0);
+    }
+
+    #[test]
     fn alt_with_the_wheel_zooms_by_a_tenth_a_notch_about_the_pointer() {
         let (mut scenario, _) = actual_size();
         let before = under_the_pointer(&scenario);
@@ -911,17 +964,74 @@ mod input {
     }
 
     #[test]
-    fn shift_changes_nothing_the_wheel_does() {
-        let shift = |alt| Modifiers {
-            primary: false,
+    fn shift_with_the_wheel_scrolls_a_screenful_a_notch() {
+        let mut scenario = zoomed_in();
+        let down = moved(&mut scenario, vec![wheel(1.0, SHIFT)]);
+        assert_near(down, (0.0, SCREENFUL_DOWN));
+        let both = Modifiers {
+            primary: true,
             shift: true,
-            alt,
+            alt: false,
         };
+        let sideways = moved(&mut scenario, vec![wheel(1.0, both)]);
+        assert_near(sideways, (SCREENFUL_ACROSS, 0.0));
+    }
+
+    #[test]
+    fn shift_with_alt_and_the_wheel_zooms_to_the_next_stop_a_notch() {
         let (mut scenario, _) = actual_size();
-        let down = moved(&mut scenario, vec![wheel(1.0, shift(false))]);
-        assert_near(down, (0.0, NOTCH_DOWN));
-        input(&mut scenario, vec![wheel(-1.0, shift(true))]);
-        assert_zoom(&scenario, 1.1);
+        input(&mut scenario, vec![wheel(-1.0, SHIFT_ALT)]);
+        assert_zoom(&scenario, 2.0);
+        // from between two stops a notch goes to the next one its way
+        input(&mut scenario, vec![wheel(-1.0, ALT)]);
+        input(&mut scenario, vec![wheel(1.0, SHIFT_ALT)]);
+        assert_zoom(&scenario, 2.0);
+        // quarters of a notch add up to a stop
+        input(&mut scenario, vec![wheel(-0.25, SHIFT_ALT); 3]);
+        assert_zoom(&scenario, 2.0);
+        input(&mut scenario, vec![wheel(-0.25, SHIFT_ALT)]);
+        assert_zoom(&scenario, 3.0);
+    }
+
+    #[test]
+    fn a_part_of_a_notch_toward_a_stop_is_dropped_by_any_other_scroll() {
+        let (mut scenario, _) = actual_size();
+        input(&mut scenario, vec![wheel(-0.75, SHIFT_ALT)]);
+        assert_zoom(&scenario, 1.0);
+        input(&mut scenario, vec![wheel(1.0, Modifiers::default())]);
+        input(&mut scenario, vec![wheel(-0.25, SHIFT_ALT)]);
+        assert_zoom(&scenario, 1.0);
+    }
+
+    #[test]
+    fn shift_changes_nothing_a_touchpad_does() {
+        let (mut scenario, _) = actual_size();
+        let pan = moved(&mut scenario, vec![swipe(0.0, 20.0, SHIFT)]);
+        assert_near(pan, (0.0, 20.0));
+        // 100 device pixels up zoom by the square root of 2, past no stop
+        input(&mut scenario, vec![swipe(0.0, -100.0, SHIFT_ALT)]);
+        assert_zoom(&scenario, 2.0_f64.sqrt());
+    }
+
+    #[test]
+    fn a_zoom_past_the_largest_lands_on_it() {
+        let largest = 64.0;
+        let (mut scenario, _) = actual_size();
+        input(&mut scenario, vec![wheel(-10_000.0, ALT)]);
+        assert_zoom(&scenario, largest);
+
+        let (mut scenario, _) = actual_size();
+        input(&mut scenario, vec![wheel(-1e300, SHIFT_ALT)]);
+        assert_zoom(&scenario, largest);
+
+        let (mut scenario, _) = actual_size();
+        let spread = vec![
+            InputEvent::Pinch(Pinch::Begin),
+            pinch_to(1e-300),
+            pinch_to(1e300),
+        ];
+        input(&mut scenario, spread);
+        assert_zoom(&scenario, largest);
     }
 
     #[test]
@@ -961,6 +1071,9 @@ mod input {
             vec![swipe(0.0, -200.0, Modifiers::default())],
         );
         assert_zoom(&scenario, 2.2);
+        // and Shift steps to the next stop
+        input(&mut scenario, vec![wheel(-1.0, SHIFT)]);
+        assert_zoom(&scenario, 3.0);
     }
 
     fn pinch_to(scale: f64) -> InputEvent {
@@ -1019,16 +1132,20 @@ mod input {
         let spot = at(33.3, 47.7);
         let press = |phase| InputEvent::Drag { phase, at: spot };
         // a touchpad ends a scroll with a report of no motion
-        let still = InputEvent::Scroll(Scroll {
-            unit: ScrollUnit::Surface,
-            dx: 0.0,
-            dy: 0.0,
-            at: spot,
-            modifiers: Modifiers::default(),
-        });
+        let still = |modifiers| {
+            InputEvent::Scroll(Scroll {
+                unit: ScrollUnit::Surface,
+                dx: 0.0,
+                dy: 0.0,
+                at: spot,
+                modifiers,
+            })
+        };
         for events in [
             vec![press(Phase::Begin), press(Phase::End)],
-            vec![still],
+            vec![still(Modifiers::default())],
+            // with Alt held it zooms by a factor of 1
+            vec![still(ALT)],
             vec![
                 InputEvent::Pinch(Pinch::Begin),
                 InputEvent::Pinch(Pinch::End),

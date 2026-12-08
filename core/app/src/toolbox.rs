@@ -91,7 +91,7 @@ enum Gate {
     Gated,
 }
 
-/// The icon that stands for the tools as a whole: the first tool's.
+/// The Move tool's icon, which also stands for the tools as a whole.
 pub(crate) const TOOLS_ICON: &str = "move";
 
 /// `(shortcut_letter, &[(tool, label, icon, gate)])`
@@ -102,7 +102,7 @@ const SLOTS: [Slot; 21] = [
     (
         Some('v'),
         &[
-            (Tool::Move, Message::ToolMove {}, "move", Gate::Open),
+            (Tool::Move, Message::ToolMove {}, TOOLS_ICON, Gate::Open),
             (
                 Tool::Artboard,
                 Message::ToolArtboard {},
