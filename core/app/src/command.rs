@@ -86,6 +86,41 @@ impl ZoomChange {
     }
 }
 
+/// The side of the canvas a view's step brings into view; right-to-left text turns none of them
+/// around, as the canvas does not mirror.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Toward {
+    /// The canvas's top.
+    Up,
+    /// The canvas's bottom.
+    Down,
+    /// The canvas's left side.
+    Left,
+    /// The canvas's right side.
+    Right,
+}
+
+/// How far a view's step goes (`docs/behavior.md` section 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StepSize {
+    /// The uncovered viewport's length along the step, less a small overlap.
+    Screenful,
+    /// Ten document pixels, in whole device pixels and at least one.
+    Small,
+}
+
+/// A corner of the canvas a view can show in its own corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    /// The top-left corner.
+    TopLeft,
+    /// The bottom-right corner.
+    BottomRight,
+}
+
 /// Unicode's `Bidi_Control` characters (`PropList.txt`): invisible, they only steer text direction.
 fn steers_direction(c: char) -> bool {
     matches!(
@@ -186,6 +221,23 @@ commands! {
         /// Vertical offset in view-span device pixels.
         down: f64,
     } => ("view.scroll", CommandViewScroll, Document),
+    /// Scrolls a document view a step toward a side of the canvas.
+    ViewStep {
+        /// Target document.
+        document: DocumentId,
+        /// The side the step brings into view.
+        toward: Toward,
+        /// How far the step goes.
+        size: StepSize,
+    } => ("view.step", CommandViewStep, Document),
+    /// Scrolls a document view to show a corner of the canvas in its own, along each axis on
+    /// which the canvas is longer than the uncovered viewport.
+    ViewCorner {
+        /// Target document.
+        document: DocumentId,
+        /// The corner to show.
+        corner: Corner,
+    } => ("view.corner", CommandViewCorner, Document),
     /// Fits the canvas within the uncovered viewport.
     ViewFit {
         /// Target document.
@@ -342,8 +394,8 @@ impl Default for Environment {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        COMMANDS, ColumnId, Command, DockItem, DockPlace, DocumentId, FileToken, Fold, GroupId,
-        JobId, Lanes, Panel, Position, SizeChange, ZoomChange,
+        COMMANDS, ColumnId, Command, Corner, DockItem, DockPlace, DocumentId, FileToken, Fold,
+        GroupId, JobId, Lanes, Panel, Position, SizeChange, StepSize, Toward, ZoomChange,
     };
     use crate::layout::Way;
 
@@ -369,6 +421,15 @@ pub(crate) mod tests {
                 document,
                 across: 120.0,
                 down: -8.5,
+            },
+            Command::ViewStep {
+                document,
+                toward: Toward::Right,
+                size: StepSize::Small,
+            },
+            Command::ViewCorner {
+                document,
+                corner: Corner::BottomRight,
             },
             Command::ViewFit { document },
             Command::ViewActualSize { document },

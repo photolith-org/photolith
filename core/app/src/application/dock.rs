@@ -1,21 +1,31 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Dock arrangement and toolbox command handlers.
+//! Dock arrangement, toolbox and key handlers.
 
 use super::Application;
 use crate::command::Command;
 use crate::input::KeyPress;
+use crate::keymap;
 use crate::layout;
 use crate::topics::Rejection;
 use crate::workspace::{self, Workspace};
 
 impl Application {
     pub(super) fn key(&mut self, pressed: &KeyPress) {
-        if let Some(tool) = self.toolbox.chosen_by(pressed)
-            && let Err(rejection) = self.command(Command::ToolSelect { tool })
-        {
-            log::error!("a key chose a tool that cannot be used: {rejection:?}");
+        let command = self
+            .active
+            .and_then(|document| keymap::command(pressed, document))
+            .or_else(|| {
+                let tool = self.toolbox.chosen_by(pressed)?;
+                Some(Command::ToolSelect { tool })
+            });
+        let Some(command) = command else {
+            return;
+        };
+        let id = command.id();
+        if let Err(rejection) = self.command(command) {
+            log::error!("a key sent `{id}`, which was turned down: {rejection:?}");
         }
     }
 

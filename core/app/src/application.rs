@@ -284,24 +284,18 @@ impl Application {
                 document,
                 right,
                 down,
-            } => {
-                if !(right.is_finite() && down.is_finite()) {
-                    return Err(bad("right, down"));
-                }
-                let view = self.find(document)?.view;
-                self.move_view(document, view.panned(right, down))
-            }
+            } => self.pan(document, right, down),
             Command::ViewScroll {
                 document,
                 across,
                 down,
-            } => {
-                if !(across.is_finite() && down.is_finite()) {
-                    return Err(bad("across, down"));
-                }
-                let view = self.find(document)?.view;
-                self.move_view(document, view.scrolled_to(across, down))
-            }
+            } => self.scroll(document, across, down),
+            Command::ViewStep {
+                document,
+                toward,
+                size,
+            } => self.step(document, toward, size),
+            Command::ViewCorner { document, corner } => self.corner(document, corner),
             Command::ViewFit { document } => {
                 let open = self.find(document)?;
                 let fitted =

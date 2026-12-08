@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
-    App, ColumnId, Command, DockItem, DockPlace, DocumentId, Environment, FileToken, Fold, GroupId,
-    JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, SizeChange, Step, Stepper,
-    Topic, Way, ZoomChange,
+    App, ColumnId, Command, Corner, DockItem, DockPlace, DocumentId, Environment, FileToken, Fold,
+    GroupId, JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, SizeChange, Step,
+    StepSize, Stepper, Topic, Toward, Way, ZoomChange,
 };
 
 fn png() -> Vec<u8> {
@@ -129,6 +129,21 @@ fn unknown_targets() -> Vec<(Command, Rejection)> {
     vec![
         (Command::DocumentClose { document: missing }, unknown()),
         (Command::DocumentActivate { document: missing }, unknown()),
+        (
+            Command::ViewStep {
+                document: missing,
+                toward: Toward::Down,
+                size: StepSize::Screenful,
+            },
+            unknown(),
+        ),
+        (
+            Command::ViewCorner {
+                document: missing,
+                corner: Corner::TopLeft,
+            },
+            unknown(),
+        ),
         (Command::ViewFit { document: missing }, unknown()),
         (Command::ViewActualSize { document: missing }, unknown()),
         (

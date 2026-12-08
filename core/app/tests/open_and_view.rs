@@ -742,7 +742,8 @@ fn the_window_title_names_the_document_shown() {
 
 mod input {
     use photolith_app::{
-        InputEvent, Modifiers, Phase, Pinch, Position, PreferenceValue, Scroll, ScrollUnit,
+        InputEvent, KeyLayout, KeyPress, Modifiers, NamedKey, Phase, Pinch, Position,
+        PreferenceValue, Scroll, ScrollUnit,
     };
 
     use super::{Command, Scenario, ZoomChange};
@@ -1074,6 +1075,115 @@ mod input {
         // and Shift steps to the next stop
         input(&mut scenario, vec![wheel(-1.0, SHIFT)]);
         assert_zoom(&scenario, 3.0);
+    }
+
+    fn key(named: NamedKey, modifiers: Modifiers) -> KeyPress {
+        KeyPress {
+            typed: None,
+            layout: KeyLayout::Latin,
+            place: None,
+            named: Some(named),
+            modifiers,
+            repeated: false,
+        }
+    }
+
+    /// How far `pressed` scrolls the view, across and down.
+    fn keyed(scenario: &mut Scenario, pressed: KeyPress) -> (f64, f64) {
+        let before = scrolled(scenario);
+        scenario.app.key(pressed).unwrap();
+        scenario.settle();
+        let after = scrolled(scenario);
+        (after.0 - before.0, after.1 - before.1)
+    }
+
+    #[test]
+    fn a_page_key_scrolls_a_screenful_with_the_primary_modifier_sideways() {
+        let mut scenario = zoomed_in();
+        let down = keyed(&mut scenario, key(NamedKey::PageDown, Modifiers::default()));
+        assert_near(down, (0.0, SCREENFUL_DOWN));
+        let up = keyed(&mut scenario, key(NamedKey::PageUp, Modifiers::default()));
+        assert_near(up, (0.0, -SCREENFUL_DOWN));
+        let right = keyed(&mut scenario, key(NamedKey::PageDown, PRIMARY));
+        assert_near(right, (SCREENFUL_ACROSS, 0.0));
+        let left = keyed(&mut scenario, key(NamedKey::PageUp, PRIMARY));
+        assert_near(left, (-SCREENFUL_ACROSS, 0.0));
+        assert_zoom(&scenario, 4.0);
+    }
+
+    #[test]
+    fn shift_with_a_page_key_scrolls_ten_document_pixels() {
+        let both = Modifiers {
+            primary: true,
+            shift: true,
+            alt: false,
+        };
+        // at 400% ten document pixels are 40 device pixels
+        let mut scenario = zoomed_in();
+        for (named, held, moved) in [
+            (NamedKey::PageDown, SHIFT, (0.0, 40.0)),
+            (NamedKey::PageUp, SHIFT, (0.0, -40.0)),
+            (NamedKey::PageDown, both, (40.0, 0.0)),
+            (NamedKey::PageUp, both, (-40.0, 0.0)),
+        ] {
+            assert_near(keyed(&mut scenario, key(named, held)), moved);
+        }
+    }
+
+    #[test]
+    fn a_step_stops_at_the_canvas_edge_and_moves_nothing_where_it_fits() {
+        // at 100% the canvas is 700 x 300 in the 500 x 400 view, scrolled 100 across
+        let (mut scenario, _) = actual_size();
+        let down = keyed(&mut scenario, key(NamedKey::PageDown, Modifiers::default()));
+        assert_near(down, (0.0, 0.0));
+        assert_near(moved(&mut scenario, vec![wheel(1.0, SHIFT)]), (0.0, 0.0));
+        let right = keyed(&mut scenario, key(NamedKey::PageDown, PRIMARY));
+        assert_near(right, (100.0, 0.0));
+        let more = keyed(&mut scenario, key(NamedKey::PageDown, PRIMARY));
+        assert_near(more, (0.0, 0.0));
+    }
+
+    #[test]
+    fn home_and_end_show_the_canvas_corners() {
+        let mut scenario = zoomed_in();
+        keyed(&mut scenario, key(NamedKey::End, Modifiers::default()));
+        // the canvas is 2800 x 1200 at 400%, the view 500 x 400
+        assert_near(scrolled(&scenario), (2300.0, 800.0));
+        keyed(&mut scenario, key(NamedKey::Home, Modifiers::default()));
+        assert_near(scrolled(&scenario), (0.0, 0.0));
+    }
+
+    #[test]
+    fn home_and_end_leave_an_axis_the_canvas_fits_on() {
+        // 300 of the canvas's height fit in the view's 400
+        let (mut scenario, _) = actual_size();
+        let (_, down) = scrolled(&scenario);
+        keyed(&mut scenario, key(NamedKey::End, Modifiers::default()));
+        assert_near(scrolled(&scenario), (200.0, down));
+        keyed(&mut scenario, key(NamedKey::Home, Modifiers::default()));
+        assert_near(scrolled(&scenario), (0.0, down));
+    }
+
+    #[test]
+    fn a_held_page_key_scrolls_again_with_each_repeat() {
+        let mut scenario = zoomed_in();
+        keyed(&mut scenario, key(NamedKey::Home, Modifiers::default()));
+        let repeat = KeyPress {
+            repeated: true,
+            ..key(NamedKey::PageDown, Modifiers::default())
+        };
+        assert_near(keyed(&mut scenario, repeat.clone()), (0.0, SCREENFUL_DOWN));
+        assert_near(keyed(&mut scenario, repeat), (0.0, SCREENFUL_DOWN));
+    }
+
+    #[test]
+    fn a_key_outside_the_keymap_scrolls_nothing() {
+        let mut scenario = zoomed_in();
+        let alt = keyed(&mut scenario, key(NamedKey::PageDown, ALT));
+        assert_near(alt, (0.0, 0.0));
+        let primary = keyed(&mut scenario, key(NamedKey::Home, PRIMARY));
+        assert_near(primary, (0.0, 0.0));
+        assert_eq!(scenario.app.board().rejections().version, 0);
     }
 
     fn pinch_to(scale: f64) -> InputEvent {

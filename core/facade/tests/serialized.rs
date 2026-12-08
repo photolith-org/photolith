@@ -156,3 +156,23 @@ fn input_events_survive_serialization() {
     ];
     round_trip(&events);
 }
+
+#[test]
+fn a_named_key_survives_serialization_by_its_name() {
+    use photolith::{KeyLayout, KeyPress, Modifiers, NamedKey};
+    let pressed = KeyPress {
+        typed: None,
+        layout: KeyLayout::Latin,
+        place: None,
+        named: Some(NamedKey::PageDown),
+        modifiers: Modifiers {
+            primary: true,
+            shift: true,
+            alt: false,
+        },
+        repeated: true,
+    };
+    round_trip(&pressed);
+    let text = serde_json::to_string(&pressed).unwrap();
+    assert!(text.contains(r#""named":"page-down""#), "{text}");
+}

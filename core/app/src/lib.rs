@@ -13,6 +13,7 @@ mod catalog;
 mod command;
 mod error;
 mod input;
+mod keymap;
 mod layout;
 mod logging;
 pub mod memory;
@@ -35,11 +36,13 @@ pub use appearance::{AppearanceState, Mode, TokenEntry, TokenValue};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{
-    Command, Covered, Direction, DocumentId, Environment, FileToken, JobId, Position, Ticket,
-    ZoomChange,
+    Command, Corner, Covered, Direction, DocumentId, Environment, FileToken, JobId, Position,
+    StepSize, Ticket, Toward, ZoomChange,
 };
 pub use error::Error;
-pub use input::{InputEvent, KeyLayout, KeyPress, Modifiers, Phase, Pinch, Scroll, ScrollUnit};
+pub use input::{
+    InputEvent, KeyLayout, KeyPress, Modifiers, NamedKey, Phase, Pinch, Scroll, ScrollUnit,
+};
 pub use layout::{
     Around, Bounds, Chip, ColumnBounds, ColumnEntry, ColumnShape, Design, DockSizes, DockWords,
     Flanks, Fold, GroupEntry, GroupShape, Holds, Landing, LayoutState, Mark, Panel, PanelEntry,

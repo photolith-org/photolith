@@ -39,10 +39,26 @@ pub struct KeyPress {
     pub layout: KeyLayout,
     /// Physical key location using W3C UI Events `code` names (e.g. `KeyV`).
     pub place: Option<String>,
+    /// The key's name, for a key that types nothing and has one here.
+    pub named: Option<NamedKey>,
     /// Active modifier keys.
     pub modifiers: Modifiers,
     /// `true` for OS key-repeat events.
     pub repeated: bool,
+}
+
+/// A key that types nothing, by its W3C UI Events `key` name; the keypad's count as the main ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NamedKey {
+    /// Page Up.
+    PageUp,
+    /// Page Down.
+    PageDown,
+    /// Home.
+    Home,
+    /// End.
+    End,
 }
 
 /// Latin-letter availability of the active keyboard layout for shortcut resolution.
