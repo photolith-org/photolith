@@ -15,7 +15,7 @@ A pinch zooms. Every zoom keeps the point under the pointer in place.
 
 The preference "Zoom with scroll wheel" (`tools.wheel-zoom`, off by default, in the Tools category) swaps scrolling and zooming: the wheel and the touchpad zoom with nothing held, scroll with Alt, and scroll sideways with Ctrl and Alt. Shift still takes the bigger steps.
 
-A notch scrolls the visible page's length along its axis to the power 2/3, in device pixels; with Shift, the page less 16 device pixels. A wheel that reports fractions of a notch scrolls and zooms by those fractions, and with Shift its fractions add up to a stop. `scrolled` in `core/app/src/application/views.rs` applies these rules.
+A notch scrolls the visible page's length along its axis to the power 2/3, in device pixels; with Shift, the page less 16 device pixels, stopping where the canvas's edge meets the view's and moving nothing along an axis on which the canvas fits, as a page key's screenful does. A wheel that reports fractions of a notch scrolls and zooms by those fractions, and with Shift its fractions add up to a stop. `scrolled` in `core/app/src/application/views.rs` applies these rules.
 
 A drag pans with the Hand tool, or with Space held in any tool; the middle button does not pan.
 

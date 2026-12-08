@@ -437,33 +437,44 @@ impl View {
     /// canvas is longer than that area; along the others the view stays.
     #[must_use]
     pub fn at_start(self) -> Self {
-        self.scrolled_where_longer(|_| 0.0)
+        self.placed_where_longer([0.0; 2], |axis, _| axis.start)
     }
 
     /// Shows the canvas's bottom-right corner in the uncovered area's, along each axis on which
     /// the canvas is longer than that area; along the others the view stays.
     #[must_use]
     pub fn at_end(self) -> Self {
-        self.scrolled_where_longer(|overflow| overflow)
+        self.placed_where_longer([0.0; 2], |axis, _| axis.end)
     }
 
-    /// Scrolls each axis on which the canvas overflows the uncovered area to `position` of its
-    /// overflow, the canvas's length less the area's, in [`View::spans`] coordinates. Both ends
-    /// of the overflow keep the canvas in view, and the other axes keep their exact position.
-    fn scrolled_where_longer(self, position: impl Fn(f64) -> f64) -> Self {
+    /// Translates the canvas by `(right, down)` device pixels, but not past where its edge meets
+    /// the uncovered area's, nor further out than it already lies; along an axis on which the
+    /// canvas fits that area, the view stays.
+    #[must_use]
+    pub fn stepped(self, right: f64, down: f64) -> Self {
+        self.placed_where_longer([right, down], |axis, by| {
+            (axis.now + by).clamp(axis.now.min(axis.end), axis.now.max(axis.start))
+        })
+    }
+
+    /// Places the canvas along each axis on which it is longer than the uncovered area, with
+    /// that axis's share of `by`; the other axes keep their exact position. Any place between
+    /// the axis's start and end, or between either and where the canvas lies now, keeps it in view.
+    fn placed_where_longer(self, by: [f64; 2], place: impl Fn(Overflowing, f64) -> f64) -> Self {
         let extent = self.grid().extent();
         let clear = self.clear();
-        let place = |now: f64, canvas: u32, start: f64, length: f64| {
+        let along = |now: f64, canvas: u32, start: f64, length: f64, by: f64| {
             let overflow = f64::from(canvas) - length;
             if overflow > 0.0 {
-                start - position(overflow)
+                let end = start - overflow;
+                place(Overflowing { now, start, end }, by)
             } else {
                 now
             }
         };
         Self {
-            x: place(self.x, extent.width(), clear.left, clear.width),
-            y: place(self.y, extent.height(), clear.top, clear.height),
+            x: along(self.x, extent.width(), clear.left, clear.width, by[0]),
+            y: along(self.y, extent.height(), clear.top, clear.height, by[1]),
             ..self
         }
     }
@@ -586,6 +597,18 @@ impl View {
             height: canvas.height + 2.0 * down,
         }
     }
+}
+
+/// Where the canvas starts along an axis on which it is longer than the uncovered area, in
+/// viewport device pixels.
+#[derive(Clone, Copy)]
+struct Overflowing {
+    /// Now.
+    now: f64,
+    /// When its start meets the area's: the furthest toward the end of the axis.
+    start: f64,
+    /// When its end meets the area's: the furthest toward the start of the axis.
+    end: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -771,6 +794,27 @@ mod tests {
         let view = actual_size_at(canvas(1000, 800), viewport(500, 400), -120.0, -30.0);
         assert_eq!(view.at_start().origin(), Point::new(0, 0));
         assert_eq!(view.at_end().origin(), Point::new(-500, -400));
+    }
+
+    #[test]
+    fn a_step_stops_where_the_canvas_edge_meets_the_views() {
+        let view = actual_size_at(canvas(1000, 800), viewport(500, 400), -120.0, -30.0);
+        assert_eq!(view.stepped(100.0, 0.0).origin(), Point::new(-20, -30));
+        assert_eq!(view.stepped(-9000.0, 9000.0).origin(), Point::new(-500, 0));
+    }
+
+    #[test]
+    fn a_step_moves_nothing_along_an_axis_the_canvas_fits_on() {
+        let view = actual_size_at(canvas(300, 800), viewport(500, 400), 90.0, -30.0);
+        assert_eq!(view.stepped(50.0, -50.0).origin(), Point::new(90, -80));
+    }
+
+    #[test]
+    fn a_step_never_carries_a_canvas_past_its_edge_further_out() {
+        // its left edge 100 pixels inside the view, its bottom edge 50
+        let view = actual_size_at(canvas(1000, 800), viewport(500, 400), 100.0, -450.0);
+        assert_eq!(view.stepped(50.0, -50.0).origin(), Point::new(100, -450));
+        assert_eq!(view.stepped(-50.0, 30.0).origin(), Point::new(50, -420));
     }
 
     #[test]

@@ -95,7 +95,7 @@ impl Application {
             Toward::Left => (length(horizontal), 0.0),
             Toward::Right => (-length(horizontal), 0.0),
         };
-        self.move_view(document, view.panned(right, down))
+        self.move_view(document, view.stepped(right, down))
     }
 
     pub(super) fn corner(&mut self, document: DocumentId, corner: Corner) -> Result<(), Rejection> {
@@ -432,8 +432,13 @@ fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll) -> Vie
         }
         ScrollUnit::Surface => (across, down),
     };
-    // a scroll brings into view what lies further along, so the canvas moves the other way
-    view.panned(-across, -down)
+    // a scroll brings into view what lies further along, so the canvas moves the other way;
+    // a screenful stops at the canvas's edge, as a page key's does
+    if bigger {
+        view.stepped(-across, -down)
+    } else {
+        view.panned(-across, -down)
+    }
 }
 
 /// `zoom` moved a stop for each whole notch gathered in `notches`, which keeps the rest.
@@ -497,5 +502,21 @@ fn frame(open: &Open, visible: &[ScreenTileCoord], complete: bool) -> Frame {
         canvas: open.view.canvas_area(),
         glass,
         complete,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use photolith_render::Zoom;
+
+    use super::small;
+
+    #[test]
+    fn a_small_step_is_ten_document_pixels_in_whole_device_pixels_and_at_least_one() {
+        // at 25% they are 2.5, and at 1% a tenth
+        for (factor, pixels) in [(4.0, 40.0), (0.25, 3.0), (0.01, 1.0)] {
+            let step = small(Zoom::clamped(factor).unwrap());
+            assert!((step - pixels).abs() < 1e-9, "{factor}: {step}");
+        }
     }
 }

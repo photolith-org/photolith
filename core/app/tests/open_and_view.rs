@@ -1112,7 +1112,7 @@ mod input {
     }
 
     #[test]
-    fn shift_with_a_page_key_scrolls_ten_document_pixels_in_whole_device_pixels() {
+    fn shift_with_a_page_key_scrolls_ten_document_pixels() {
         let both = Modifiers {
             primary: true,
             shift: true,
@@ -1128,18 +1128,19 @@ mod input {
         ] {
             assert_near(keyed(&mut scenario, key(named, held)), moved);
         }
-        // at 25% they are 2.5, so 3, and at 1% a tenth, so the least step there is
-        for (percent, step) in [(25.0, 3.0), (1.0, 1.0)] {
-            let (mut scenario, document) = actual_size();
-            scenario.send(Command::ViewZoom {
-                document,
-                change: ZoomChange::To { percent },
-                anchor: None,
-            });
-            scenario.settle();
-            let down = keyed(&mut scenario, key(NamedKey::PageDown, SHIFT));
-            assert_near(down, (0.0, step));
-        }
+    }
+
+    #[test]
+    fn a_step_stops_at_the_canvas_edge_and_moves_nothing_where_it_fits() {
+        // at 100% the canvas is 700 x 300 in the 500 x 400 view, scrolled 100 across
+        let (mut scenario, _) = actual_size();
+        let down = keyed(&mut scenario, key(NamedKey::PageDown, Modifiers::default()));
+        assert_near(down, (0.0, 0.0));
+        assert_near(moved(&mut scenario, vec![wheel(1.0, SHIFT)]), (0.0, 0.0));
+        let right = keyed(&mut scenario, key(NamedKey::PageDown, PRIMARY));
+        assert_near(right, (100.0, 0.0));
+        let more = keyed(&mut scenario, key(NamedKey::PageDown, PRIMARY));
+        assert_near(more, (0.0, 0.0));
     }
 
     #[test]
@@ -1166,6 +1167,7 @@ mod input {
     #[test]
     fn a_held_page_key_scrolls_again_with_each_repeat() {
         let mut scenario = zoomed_in();
+        keyed(&mut scenario, key(NamedKey::Home, Modifiers::default()));
         let repeat = KeyPress {
             repeated: true,
             ..key(NamedKey::PageDown, Modifiers::default())
