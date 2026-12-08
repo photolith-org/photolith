@@ -92,6 +92,8 @@ messages! {
     CommandViewZoom = "command-view-zoom" {}
     CommandViewPan = "command-view-pan" {}
     CommandViewScroll = "command-view-scroll" {}
+    CommandViewStep = "command-view-step" {}
+    CommandViewCorner = "command-view-corner" {}
     CommandViewFit = "command-view-fit" {}
     CommandViewActualSize = "command-view-actual-size" {}
     CommandViewResize = "command-view-resize" {}

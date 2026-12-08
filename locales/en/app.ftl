@@ -11,6 +11,10 @@ command-document-activate = Switch to Document
 command-view-zoom = Zoom
 command-view-pan = Pan
 command-view-scroll = Scroll
+# a screenful or a few pixels, as the Page Up and Page Down keys scroll
+command-view-step = Scroll a Step
+# as the Home and End keys bring the canvas's top-left or bottom-right corner into view
+command-view-corner = Scroll to a Corner
 command-view-fit = Fit on Screen
 command-view-actual-size = Actual Size
 command-view-resize = Resize View

@@ -13,7 +13,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use photolith::{
     Board, Change, Command, DocumentId, DocumentsState, KeyLayout, KeyPress, LayoutState,
-    Modifiers, NoticeId, NoticesState, Region, Side, Topic, ViewState,
+    Modifiers, NamedKey, NoticeId, NoticesState, Region, Side, Topic, ViewState,
 };
 
 use crate::bridge;
@@ -55,7 +55,7 @@ pub(crate) struct Window {
 
 impl Window {
     pub(crate) fn new(app: &adw::Application, board: &Board) -> Rc<Self> {
-        let tabs = adw::TabView::new();
+        let tabs = document_tabs();
         let tab_bar = adw::TabBar::builder()
             .view(&tabs)
             // shown even for one document, as editors do
@@ -559,7 +559,33 @@ fn layout(display: &gdk::Display, current: u32, code: u32) -> KeyLayout {
     }
 }
 
-/// Forwards unhandled key presses to the core unless focus is in an editable, popover, or dialog.
+/// The documents' tab view, without its shortcuts on Ctrl and the page keys: they scroll the
+/// document sideways, and Ctrl+Tab still switches tabs.
+fn document_tabs() -> adw::TabView {
+    let tabs = adw::TabView::new();
+    tabs.remove_shortcuts(
+        adw::TabViewShortcuts::CONTROL_PAGE_UP
+            | adw::TabViewShortcuts::CONTROL_PAGE_DOWN
+            | adw::TabViewShortcuts::CONTROL_SHIFT_PAGE_UP
+            | adw::TabViewShortcuts::CONTROL_SHIFT_PAGE_DOWN,
+    );
+    tabs
+}
+
+/// The facade's name for a key that types nothing; the keypad's count as the main ones.
+fn named(key: gdk::Key) -> Option<NamedKey> {
+    match key {
+        gdk::Key::Page_Up | gdk::Key::KP_Page_Up => Some(NamedKey::PageUp),
+        gdk::Key::Page_Down | gdk::Key::KP_Page_Down => Some(NamedKey::PageDown),
+        gdk::Key::Home | gdk::Key::KP_Home => Some(NamedKey::Home),
+        gdk::Key::End | gdk::Key::KP_End => Some(NamedKey::End),
+        _ => None,
+    }
+}
+
+/// Forwards key presses no widget took to the core unless focus is in an editable, popover, or
+/// dialog. A key the document answers goes to it only while the canvas has the focus, and no
+/// further: other widgets move with the page keys, Home and End too.
 fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
     let keys = gtk::EventControllerKey::new();
     // GTK does not expose key-repeat directly; track currently held keycodes.
@@ -576,7 +602,8 @@ fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
         let Some(window) = window.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        let taken = RootExt::focus(&window).is_some_and(|focus| {
+        let focus = RootExt::focus(&window);
+        let taken = focus.as_ref().is_some_and(|focus| {
             focus.is::<gtk::Editable>()
                 || focus.native().as_ref() != Some(window.upcast_ref())
                 || focus.ancestor(adw::Dialog::static_type()).is_some()
@@ -584,22 +611,35 @@ fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
         let system = gdk::ModifierType::SUPER_MASK
             | gdk::ModifierType::HYPER_MASK
             | gdk::ModifierType::META_MASK;
-        if !taken && !held.intersects(system) {
-            let (typed, place) = (key.to_unicode(), place(code));
-            let repeated = !down.borrow_mut().insert(code);
-            if typed.is_some() || place.is_some() {
-                bridge::key(KeyPress {
-                    typed,
-                    layout: layout(&WidgetExt::display(&window), keys.group(), code),
-                    place,
-                    modifiers: Modifiers {
-                        primary: held.contains(gdk::ModifierType::CONTROL_MASK),
-                        shift: held.contains(gdk::ModifierType::SHIFT_MASK),
-                        alt: held.contains(gdk::ModifierType::ALT_MASK),
-                    },
-                    repeated,
-                });
+        if taken || held.intersects(system) {
+            return glib::Propagation::Proceed;
+        }
+        let repeated = !down.borrow_mut().insert(code);
+        let (typed, letter, name) = (key.to_unicode(), place(code), named(key));
+        if typed.is_none() && letter.is_none() && name.is_none() {
+            return glib::Propagation::Proceed;
+        }
+        let pressed = KeyPress {
+            typed,
+            layout: layout(&WidgetExt::display(&window), keys.group(), code),
+            place: letter,
+            named: name,
+            modifiers: Modifiers {
+                primary: held.contains(gdk::ModifierType::CONTROL_MASK),
+                shift: held.contains(gdk::ModifierType::SHIFT_MASK),
+                alt: held.contains(gdk::ModifierType::ALT_MASK),
+            },
+            repeated,
+        };
+        if pressed.answered_by_document() {
+            if !focus.is_some_and(|focus| focus.is::<Canvas>()) {
+                return glib::Propagation::Proceed;
             }
+            bridge::key(pressed);
+            return glib::Propagation::Stop;
+        }
+        if pressed.typed.is_some() || pressed.place.is_some() {
+            bridge::key(pressed);
         }
         glib::Propagation::Proceed
     });
@@ -674,7 +714,29 @@ pub(crate) fn choose_file(window: &adw::ApplicationWindow) {
 
 #[cfg(test)]
 mod tests {
-    use super::place;
+    use gtk::gdk;
+    use photolith::NamedKey;
+
+    use super::{named, place};
+
+    #[test]
+    fn the_page_keys_home_and_end_have_names_on_the_keypad_too() {
+        for (key, name) in [
+            (gdk::Key::Page_Up, NamedKey::PageUp),
+            (gdk::Key::KP_Page_Up, NamedKey::PageUp),
+            (gdk::Key::Page_Down, NamedKey::PageDown),
+            (gdk::Key::KP_Page_Down, NamedKey::PageDown),
+            (gdk::Key::Home, NamedKey::Home),
+            (gdk::Key::KP_Home, NamedKey::Home),
+            (gdk::Key::End, NamedKey::End),
+            (gdk::Key::KP_End, NamedKey::End),
+        ] {
+            assert_eq!(named(key), Some(name), "{key:?}");
+        }
+        for key in [gdk::Key::a, gdk::Key::KP_9, gdk::Key::Up, gdk::Key::Tab] {
+            assert_eq!(named(key), None, "{key:?}");
+        }
+    }
 
     #[test]
     fn letter_keys_have_their_places_and_other_keys_none() {

@@ -744,6 +744,7 @@ mod tests {
             typed: key.chars().next(),
             layout: KeyLayout::Latin,
             place: None,
+            named: None,
             modifiers: Modifiers {
                 shift,
                 ..Modifiers::default()

@@ -28,6 +28,7 @@ fn key(typed: char, layout: KeyLayout, place: &str, modifiers: Modifiers) -> Key
         typed: Some(typed),
         layout,
         place: Some(place.to_owned()),
+        named: None,
         modifiers,
         repeated: false,
     }

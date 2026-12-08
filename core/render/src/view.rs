@@ -433,6 +433,41 @@ impl View {
         .kept_in_view()
     }
 
+    /// Shows the canvas's top-left corner in the uncovered area's, along each axis on which the
+    /// canvas is longer than that area; along the others the view stays.
+    #[must_use]
+    pub fn at_start(self) -> Self {
+        self.scrolled_where_longer(|_| 0.0)
+    }
+
+    /// Shows the canvas's bottom-right corner in the uncovered area's, along each axis on which
+    /// the canvas is longer than that area; along the others the view stays.
+    #[must_use]
+    pub fn at_end(self) -> Self {
+        self.scrolled_where_longer(|overflow| overflow)
+    }
+
+    /// Scrolls each axis on which the canvas overflows the uncovered area to `position` of its
+    /// overflow, the canvas's length less the area's, in [`View::spans`] coordinates. Both ends
+    /// of the overflow keep the canvas in view, and the other axes keep their exact position.
+    fn scrolled_where_longer(self, position: impl Fn(f64) -> f64) -> Self {
+        let extent = self.grid().extent();
+        let clear = self.clear();
+        let place = |now: f64, canvas: u32, start: f64, length: f64| {
+            let overflow = f64::from(canvas) - length;
+            if overflow > 0.0 {
+                start - position(overflow)
+            } else {
+                now
+            }
+        };
+        Self {
+            x: place(self.x, extent.width(), clear.left, clear.width),
+            y: place(self.y, extent.height(), clear.top, clear.height),
+            ..self
+        }
+    }
+
     fn clear(&self) -> Clear {
         Clear::of(self.viewport, self.margins)
     }
@@ -729,6 +764,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_start_and_the_end_show_the_canvas_corners_in_the_views() {
+        let view = actual_size_at(canvas(1000, 800), viewport(500, 400), -120.0, -30.0);
+        assert_eq!(view.at_start().origin(), Point::new(0, 0));
+        assert_eq!(view.at_end().origin(), Point::new(-500, -400));
+    }
+
+    #[test]
+    fn under_a_bar_the_start_and_the_end_leave_an_axis_the_canvas_fits_on_exactly() {
+        // worked out again under 80 pixels of bar, 0.3 would come back as 0.29999999999999716
+        let view = View {
+            canvas: canvas(1000, 300),
+            viewport: viewport(500, 400),
+            margins: Margins {
+                top: 80,
+                left: 60,
+                right: 40,
+                ..Margins::NONE
+            },
+            zoom: Zoom::ACTUAL,
+            x: -100.0,
+            y: 0.3,
+        };
+        // across, 400 of the 1000 show between the bars at 60 and 460
+        assert_eq!(view.at_start(), View { x: 60.0, ..view });
+        assert_eq!(view.at_end(), View { x: -540.0, ..view });
+    }
+
+    #[test]
+    fn along_an_axis_the_canvas_fits_on_the_start_and_the_end_leave_the_view() {
+        let view = actual_size_at(canvas(300, 800), viewport(500, 400), 90.0, -30.0);
+        assert_eq!(view.at_start().origin(), Point::new(90, 0));
+        assert_eq!(view.at_end().origin(), Point::new(90, -400));
     }
 
     #[test]

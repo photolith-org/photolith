@@ -61,3 +61,41 @@ fn open_fit_zoom_and_pan() {
     let rejections = scenario.topic(Topic::Rejections).unwrap();
     assert_eq!(rejections["version"], 0, "{rejections}");
 }
+
+#[test]
+fn a_corner_and_a_step_scroll_the_view() {
+    let mut scenario = Scenario::new();
+    scenario.add_file("/pictures/ramp.png", test_image(600, 400).unwrap());
+    scenario
+        .send(r#"{"command":"document.open","file":"/pictures/ramp.png"}"#)
+        .unwrap();
+    scenario.settle();
+    let document = scenario.active().unwrap();
+    let id = document.0;
+    for command in [
+        format!(r#"{{"command":"view.resize","document":{id},"width":{WIDTH},"height":{HEIGHT}}}"#),
+        format!(r#"{{"command":"view.actual-size","document":{id}}}"#),
+        format!(r#"{{"command":"view.corner","document":{id},"corner":"bottom-right"}}"#),
+        format!(r#"{{"command":"view.step","document":{id},"toward":"up","size":"small"}}"#),
+    ] {
+        scenario.send(&command).unwrap();
+        scenario.settle();
+    }
+    assert_golden!(
+        "stepped-up-from-the-corner",
+        &scenario.picture(document, WIDTH, HEIGHT).unwrap()
+    );
+
+    // the canvas's bottom-right corner in the view's, then ten pixels up at 100%
+    let view = scenario.topic(Topic::View).unwrap();
+    let spans = &view["state"]["state"]["views"][0];
+    let across = spans["across"]["position"].as_f64().unwrap();
+    let down = spans["down"]["position"].as_f64().unwrap();
+    assert_eq!(
+        (across, down),
+        (600.0 - 320.0, 400.0 - 240.0 - 10.0),
+        "{view}"
+    );
+    let rejections = scenario.topic(Topic::Rejections).unwrap();
+    assert_eq!(rejections["version"], 0, "{rejections}");
+}

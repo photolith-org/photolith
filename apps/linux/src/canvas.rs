@@ -359,6 +359,12 @@ impl Canvas {
             .focusable(false)
             .kinetic_scrolling(false)
             .build();
+        // Its key bindings would scroll the canvas by GTK's rules; the core decides what a key
+        // does, so the key goes on to the window unhandled.
+        scrolled.connect_scroll_child(|scrolled, _, _| {
+            scrolled.stop_signal_emission_by_name("scroll-child");
+            false
+        });
         // Keep the canvas and its scrollbars LTR regardless of UI text direction.
         for part in [
             scrolled.upcast_ref::<gtk::Widget>(),

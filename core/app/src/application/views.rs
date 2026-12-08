@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use photolith_render::{
-    Frame, FrameTile, GridId, Margins, RenderError, ScreenTile, ScreenTileCoord, Spot, StaleTile,
-    View, ViewportSize, Zoom, produce,
+    Frame, FrameTile, GridId, Margins, RenderError, ScreenTile, ScreenTileCoord, Span, Spot,
+    StaleTile, View, ViewportSize, Zoom, produce,
 };
 
 use super::{Application, Hold, Input, Open, Screen, bad};
-use crate::command::{Covered, DocumentId, Position, ZoomChange};
+use crate::command::{Corner, Covered, DocumentId, Position, StepSize, Toward, ZoomChange};
 use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit, Wheel};
 use crate::open::render_error;
 use crate::pool::Urgency;
@@ -48,6 +48,63 @@ impl Application {
             return Err(bad("anchor"));
         }
         self.change_view(document, view.zoomed(zoom, anchor), Hold::Free)
+    }
+
+    pub(super) fn pan(
+        &mut self,
+        document: DocumentId,
+        right: f64,
+        down: f64,
+    ) -> Result<(), Rejection> {
+        if !(right.is_finite() && down.is_finite()) {
+            return Err(bad("right, down"));
+        }
+        let view = self.find(document)?.view;
+        self.move_view(document, view.panned(right, down))
+    }
+
+    pub(super) fn scroll(
+        &mut self,
+        document: DocumentId,
+        across: f64,
+        down: f64,
+    ) -> Result<(), Rejection> {
+        if !(across.is_finite() && down.is_finite()) {
+            return Err(bad("across, down"));
+        }
+        let view = self.find(document)?.view;
+        self.move_view(document, view.scrolled_to(across, down))
+    }
+
+    pub(super) fn step(
+        &mut self,
+        document: DocumentId,
+        toward: Toward,
+        size: StepSize,
+    ) -> Result<(), Rejection> {
+        let view = self.find(document)?.view;
+        let [horizontal, vertical] = view.spans();
+        let length = |span: Span| match size {
+            StepSize::Screenful => screenful(span.page),
+            StepSize::Small => small(view.zoom()),
+        };
+        // a step brings a side into view, so the canvas moves away from it
+        let (right, down) = match toward {
+            Toward::Up => (0.0, length(vertical)),
+            Toward::Down => (0.0, -length(vertical)),
+            Toward::Left => (length(horizontal), 0.0),
+            Toward::Right => (-length(horizontal), 0.0),
+        };
+        self.move_view(document, view.panned(right, down))
+    }
+
+    pub(super) fn corner(&mut self, document: DocumentId, corner: Corner) -> Result<(), Rejection> {
+        let view = self.find(document)?.view;
+        let shown = match corner {
+            Corner::TopLeft => view.at_start(),
+            Corner::BottomRight => view.at_end(),
+        };
+        self.move_view(document, shown)
     }
 
     pub(super) fn resize(
@@ -315,9 +372,18 @@ fn notch(page: f64) -> f64 {
     page.powf(2.0 / 3.0)
 }
 
-/// Device pixels Shift and a wheel notch scroll along a visible `page` of that many.
+/// Device pixels Shift and a wheel notch, or a page key, scroll along a visible `page` of that many.
 fn screenful(page: f64) -> f64 {
     (page - OVERLAP).max(0.0)
+}
+
+/// Document pixels Shift and a page key scroll: the leading editors' "10 units", measured as
+/// document pixels at every zoom.
+const SMALL_STEP: f64 = 10.0;
+
+/// Device pixels of a small step at `zoom`: whole ones, as measured, and at least one.
+fn small(zoom: Zoom) -> f64 {
+    (SMALL_STEP * zoom.factor()).round().max(1.0)
 }
 
 /// Alt gives a scroll the role `wheel` does not, Ctrl turns it sideways, and Shift makes a wheel
