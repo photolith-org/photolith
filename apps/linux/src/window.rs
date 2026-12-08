@@ -160,7 +160,77 @@ impl Window {
     }
 
     pub(crate) fn present(&self) {
+        let shown = self.shell.is_visible();
         self.shell.present();
+        // Showing a window without a focus gives it to the first Tab stop.
+        if !shown {
+            self.focus_document();
+        }
+    }
+
+    /// Gives the keyboard to the shown document, or to nothing when none is open,
+    /// so Space and tool keys press no button.
+    fn focus_document(&self) {
+        match self
+            .tabs
+            .selected_page()
+            .and_then(|page| Canvas::inside(&page.child()))
+        {
+            Some(canvas) => {
+                canvas.grab_focus();
+            }
+            None => GtkWindowExt::set_focus(&self.shell, None::<&gtk::Widget>),
+        }
+    }
+
+    /// Gives the keyboard back to where it was when a popover opened, once the popover hands it
+    /// to its opener, where GTK 4 leaves it and Space would press the opener: a menu opened by a
+    /// click leaves the keyboard with the document, one opened from the keyboard returns to its
+    /// button. F10 only visits the menu bar, so the menu bar is never where the keyboard was.
+    fn return_focus_from_popovers(self: &Rc<Self>) {
+        // The focus outside any popover, and the opener of the popover that has the focus.
+        let outside = glib::WeakRef::<gtk::Widget>::new();
+        let opener = glib::WeakRef::<gtk::Widget>::new();
+        let this = Rc::downgrade(self);
+        self.shell.connect_focus_widget_notify(move |window| {
+            let focus = RootExt::focus(window);
+            if let Some(popover) = focus.as_ref().and_then(outermost_popover) {
+                opener.set(popover.parent().as_ref());
+                return;
+            }
+            let from = opener.upgrade();
+            opener.set(None);
+            let home = outside.upgrade();
+            // A closing popover gives the focus to its opener, or to nothing when that fails.
+            let handed = from.is_some_and(|from| {
+                focus
+                    .as_ref()
+                    .is_none_or(|focus| focus == &from || focus.is_ancestor(&from))
+            });
+            if handed && focus != home {
+                // Restored before a menu item's action runs, so a dialog it opens gives the focus back here.
+                if !home.is_some_and(|home| home.grab_focus()) {
+                    // Nothing to return to, or it refuses the focus: the document takes it.
+                    outside.set(None);
+                    if let Some(this) = this.upgrade() {
+                        this.focus_document();
+                    }
+                }
+                return;
+            }
+            let on_menu_bar = focus
+                .as_ref()
+                .is_some_and(|focus| focus.ancestor(gtk::PopoverMenuBar::static_type()).is_some());
+            if !on_menu_bar {
+                outside.set(focus.as_ref());
+            }
+        });
+    }
+
+    /// Whether the keyboard is with the documents: a canvas, a document tab, or nothing.
+    fn keyboard_with_documents(&self) -> bool {
+        RootExt::focus(&self.shell)
+            .is_none_or(|focus| focus.is_ancestor(&self.tabs) || focus.is_ancestor(&self.tab_bar))
     }
 
     fn connect(self: &Rc<Self>) {
@@ -196,6 +266,8 @@ impl Window {
         self.shell.add_action(&show);
         self.shell.add_controller(dropped_files());
         self.shell.add_controller(keys(&self.shell));
+        mark_keyboard_focus(&self.shell);
+        self.return_focus_from_popovers();
         let this = Rc::downgrade(self);
         self.tabs.connect_selected_page_notify(move |tabs| {
             let Some(this) = this.upgrade() else {
@@ -203,6 +275,9 @@ impl Window {
             };
             let Some(page) = tabs.selected_page() else {
                 this.stage.set_canvas(None);
+                if this.keyboard_with_documents() {
+                    this.focus_document();
+                }
                 return;
             };
             let active = this.documents.borrow().active;
@@ -211,6 +286,12 @@ impl Window {
             }
             this.stage
                 .set_canvas(Canvas::inside(&page.child()).as_ref());
+            // The tab bar keeps the focus while its arrow keys move through the tabs.
+            let on_tabs =
+                RootExt::focus(&this.shell).is_some_and(|focus| focus.is_ancestor(&this.tab_bar));
+            if !on_tabs {
+                this.focus_document();
+            }
         });
 
         let this: Weak<Self> = Rc::downgrade(self);
@@ -313,6 +394,7 @@ impl Window {
         self.empty.set_title(state.empty.title.as_str());
         self.empty.set_description(Some(state.empty.hint.as_str()));
 
+        let opened = state.active.is_some_and(|id| self.page_of(id).is_none());
         for entry in &state.documents {
             let page = self.page_of(entry.id).unwrap_or_else(|| {
                 let canvas = Canvas::new(entry.id);
@@ -322,9 +404,6 @@ impl Window {
                 page
             });
             page.set_title(&entry.name);
-            // Label the ScrolledWindow too because it takes keyboard focus instead of Canvas.
-            page.child()
-                .update_property(&[gtk::accessible::Property::Label(&entry.name)]);
             if let Some(canvas) = Canvas::inside(&page.child()) {
                 canvas.update_property(&[gtk::accessible::Property::Label(&entry.name)]);
             }
@@ -349,6 +428,10 @@ impl Window {
             } else {
                 "documents"
             });
+        // A new document takes the keyboard, from the tab bar too.
+        if opened {
+            self.focus_document();
+        }
     }
 
     fn show_views(&self, state: &ViewState) {
@@ -521,6 +604,45 @@ fn keys(window: &adw::ApplicationWindow) -> gtk::EventControllerKey {
         glib::Propagation::Proceed
     });
     keys
+}
+
+/// Tells each canvas that takes the focus whether a key was down, as its ring is only for focus
+/// moved from the keyboard.
+fn mark_keyboard_focus(window: &adw::ApplicationWindow) {
+    let held: Rc<RefCell<HashSet<u32>>> = Rc::default();
+    let keys = gtk::EventControllerKey::new();
+    // In the capture phase, so keys that the focused widget or a shortcut takes are seen too.
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let pressed = Rc::clone(&held);
+    keys.connect_key_pressed(move |_, _, code, _| {
+        pressed.borrow_mut().insert(code);
+        glib::Propagation::Proceed
+    });
+    let released = Rc::clone(&held);
+    keys.connect_key_released(move |_, _, code, _| {
+        released.borrow_mut().remove(&code);
+    });
+    window.add_controller(keys);
+    // Releases over other windows are not delivered here.
+    let left = Rc::clone(&held);
+    window.connect_is_active_notify(move |_| left.borrow_mut().clear());
+    window.connect_focus_widget_notify(move |window| {
+        if let Some(canvas) = RootExt::focus(window).and_downcast::<Canvas>() {
+            canvas.set_keyed(!held.borrow().is_empty());
+        }
+    });
+}
+
+/// The popover `widget` is in that no other popover holds.
+fn outermost_popover(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut popover = widget.ancestor(gtk::Popover::static_type())?;
+    while let Some(outer) = popover
+        .parent()
+        .and_then(|parent| parent.ancestor(gtk::Popover::static_type()))
+    {
+        popover = outer;
+    }
+    Some(popover)
 }
 
 fn dropped_files() -> gtk::DropTarget {

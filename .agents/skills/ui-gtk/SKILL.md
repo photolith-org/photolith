@@ -32,6 +32,7 @@ Read [pitfalls.md](pitfalls.md): GTK and libadwaita behavior that is easy to get
 - **Every control has a name** (`Property::Label`), and a tooltip if it shows only an icon. When several have the same name, describe each with what it is for (`Property::Description`).
 - **Every action works from the keyboard.** If it takes a drag, it also needs a way for the pointer without one. Menus that open on request use `context::opens`, which adds the menu keys.
 - **Go through the window with the Tab key.** `grab_focus` working, or a widget being focusable, does not mean Tab stops there: it skips an empty `gtk::Box`. To list the stops, call `child_focus(gtk::DirectionType::TabForward)` on the window from temporary code until it comes round.
+- **The document holds the keyboard.** A button on a bar or in a panel takes no focus when clicked (`focus_on_click(false)`), so Space and tool keys still reach the document, and Tab still stops on it. A press on the canvas focuses it, and a popover gives the focus back to where it was when it opened, not to its button as GTK 4 does (`return_focus_from_popovers` in `window.rs`); a popover holding a menu closes with it (`cascade-popdown`). The chrome covers the canvas's edges, so its focus ring is drawn on the surround, and only when a key brought the focus there.
 - **A scroll area that takes the focus needs a name** and a role that can have one. If everything in it takes the focus itself, make the area not focusable.
 - The focus is always visible, and nothing is shown by color alone.
 

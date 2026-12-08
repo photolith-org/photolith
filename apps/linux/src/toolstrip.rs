@@ -166,6 +166,7 @@ fn slot_view(slot: &SlotEntry, more: &str) -> SlotView {
     let button = gtk::ToggleButton::builder()
         .child(&face)
         .css_classes(["flat"])
+        .focus_on_click(false)
         .build();
     // Added after setting the Overlay child so GTK styles the button as a square icon button.
     button.add_css_class("image-button");
@@ -203,6 +204,7 @@ pub(crate) fn control_button(entry: &ControlEntry) -> gtk::Button {
         .icon_name(icon::named(&entry.icon))
         .tooltip_text(entry.tooltip.as_str())
         .sensitive(entry.available)
+        .focus_on_click(false)
         .build();
     // Added after build so `css_classes` does not overwrite GTK's `image-button` class.
     button.add_css_class("flat");

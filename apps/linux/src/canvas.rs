@@ -48,6 +48,11 @@ mod imp {
         pub(super) following: Cell<bool>,
         /// Pre-blurred canvas node for translucent chrome.
         pub(super) glass: RefCell<Option<gsk::RenderNode>>,
+        /// The widget the focus ring is drawn on, as the chrome covers the canvas's own edges.
+        pub(super) ring: RefCell<Option<gtk::Widget>>,
+        /// Whether a key was down when the focus came, with no press on the canvas since and no
+        /// fading of the visible focus.
+        pub(super) keyed: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -112,6 +117,31 @@ mod imp {
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
             self.obj().draw(snapshot);
         }
+
+        fn state_flags_changed(&self, previous: &gtk::StateFlags) {
+            self.parent_state_flags_changed(previous);
+            let now = self.obj().state_flags();
+            let faded = previous.contains(gtk::StateFlags::FOCUS_VISIBLE)
+                && !now.contains(gtk::StateFlags::FOCUS_VISIBLE)
+                && now.contains(gtk::StateFlags::FOCUSED);
+            if faded {
+                // GTK's timer hid the focus; a bare Alt or a shortcut would show it again.
+                self.keyed.set(false);
+            }
+            self.obj().show_ring();
+        }
+
+        /// Keeps the arrow keys for the document: only Tab and Shift+Tab move the focus out.
+        fn focus(&self, direction: gtk::DirectionType) -> bool {
+            let leaving = matches!(
+                direction,
+                gtk::DirectionType::TabForward | gtk::DirectionType::TabBackward
+            );
+            if self.obj().is_focus() && !leaving {
+                return true;
+            }
+            self.parent_focus(direction)
+        }
     }
 
     impl ScrollableImpl for Canvas {}
@@ -167,6 +197,7 @@ impl Canvas {
         let canvas: Self = glib::Object::builder()
             .property("hexpand", true)
             .property("vexpand", true)
+            .property("focusable", true)
             .build();
         canvas.add_css_class(class::CANVAS);
         // Clip tiles that extend past the viewport while panning.
@@ -196,6 +227,8 @@ impl Canvas {
         drag.connect_drag_begin(move |_, x, y| {
             from.set((x, y));
             if let Some(canvas) = canvas.upgrade() {
+                canvas.grab_focus();
+                canvas.set_keyed(false);
                 canvas.forward(InputEvent::Drag {
                     phase: Phase::Begin,
                     at: canvas.device_position(x, y),
@@ -271,6 +304,34 @@ impl Canvas {
         self.add_controller(pinch);
     }
 
+    /// Draws the focus ring on `around` from now on, or nowhere.
+    pub(crate) fn ring_on(&self, around: Option<&gtk::Widget>) {
+        if let Some(old) = self.imp().ring.replace(around.cloned()) {
+            old.remove_css_class(class::FOCUSED);
+        }
+        self.show_ring();
+    }
+
+    /// Records whether a key brought the focus here: the ring is for moves from the keyboard.
+    pub(crate) fn set_keyed(&self, keyed: bool) {
+        self.imp().keyed.set(keyed);
+        self.show_ring();
+    }
+
+    /// Rings the canvas while it has visible focus that a key brought. GTK also shows the focus
+    /// for a bare Alt and when keys pressed together are let go, which here is work on the document.
+    fn show_ring(&self) {
+        let Some(around) = self.imp().ring.borrow().clone() else {
+            return;
+        };
+        let visible = gtk::StateFlags::FOCUSED | gtk::StateFlags::FOCUS_VISIBLE;
+        if self.imp().keyed.get() && self.state_flags().contains(visible) {
+            around.add_css_class(class::FOCUSED);
+        } else {
+            around.remove_css_class(class::FOCUSED);
+        }
+    }
+
     fn device_position(&self, x: f64, y: f64) -> Position {
         let scale = self.scale();
         Position {
@@ -292,9 +353,10 @@ impl Canvas {
     }
 
     pub(crate) fn scrolled(&self) -> gtk::ScrolledWindow {
+        // Never focused itself: a document tab's click would focus it instead of the canvas.
         let scrolled = gtk::ScrolledWindow::builder()
             .child(self)
-            .accessible_role(gtk::AccessibleRole::Group)
+            .focusable(false)
             .kinetic_scrolling(false)
             .build();
         // Keep the canvas and its scrollbars LTR regardless of UI text direction.

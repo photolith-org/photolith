@@ -95,6 +95,8 @@ pub(crate) mod class {
     /// Clipped well inside window corners so backdrop bleed cannot show at rounded window edges.
     pub(crate) const DOCUMENTS: &str = "documents";
     pub(crate) const SURROUND: &str = "surround";
+    /// On the surround while the shown canvas shows its focus ring.
+    pub(crate) const FOCUSED: &str = "focused";
     pub(crate) const BELOW_TABS: &str = "below-tabs";
     /// Scopes transparent-bar rules to the main window so dialogs keep native backgrounds.
     pub(crate) const CHROME: &str = "chrome";
@@ -180,6 +182,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
     let canvas = class::CANVAS;
     let documents = class::DOCUMENTS;
     let surround = class::SURROUND;
+    let focused = class::FOCUSED;
     let below_tabs = class::BELOW_TABS;
     let chrome = class::CHROME;
     let panel = class::PANEL;
@@ -224,6 +227,7 @@ fn rules(tokens: &[TokenEntry]) -> String {
 .{documents} {{ background-color: var(--view-bg-color); border-radius: calc(var(--window-radius) * 2); }}
 .{surround} {{ border-radius: {radius}px; box-shadow: 0 0 0 {PAST_ANY_EDGE}px {tint}; }}
 .{surround}.{below_tabs} {{ border-top-left-radius: 0; border-top-right-radius: 0; }}
+.{surround}.{focused} {{ outline: {ring}px solid var(--accent-color); outline-offset: -{ring}px; }}
 .{panel} {{ background-color: var(--sidebar-bg-color); color: var(--sidebar-fg-color); --shade-color: var(--sidebar-shade-color); border-radius: {radius}px; }}
 {clear}
 .{glass_ground} {{ color: var(--window-bg-color); }}

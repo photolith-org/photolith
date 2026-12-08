@@ -512,15 +512,19 @@ impl Build<'_> {
                 .build();
             body.append(&head);
             body.append(&self.dock.content(panel, &self.words.unavailable));
+            // Closes with the panel's menu: GTK moves the focus to the icon button even if this stays
+            // open, and an open popover takes every key while the focus is outside it.
             let popover = gtk::Popover::builder()
                 .child(&body)
                 .position(flank.toward_documents())
+                .cascade_popdown(true)
                 .build();
             let button = gtk::MenuButton::builder()
                 .icon_name(icon(panel))
                 .tooltip_text(panel.name.as_str())
                 .popover(&popover)
                 .css_classes(["flat"])
+                .focus_on_click(false)
                 .build();
             button.update_property(&[gtk::accessible::Property::Label(panel.name.as_str())]);
             let item = DockItem::Panel { panel: panel.panel };
@@ -620,6 +624,7 @@ impl Build<'_> {
             .icon_name(icon::named("ellipsis-vertical"))
             .tooltip_text(self.words.menu.as_str())
             .css_classes(["flat"])
+            .focus_on_click(false)
             .build();
         button.update_property(&[gtk::accessible::Property::Label(self.words.menu.as_str())]);
         let menu = PartMenu::new(&button);
@@ -876,6 +881,7 @@ fn toggle(toggle: &Toggle) -> gtk::Button {
     let button = gtk::Button::builder()
         .icon_name(icon::named(&toggle.icon))
         .tooltip_text(toggle.name.as_str())
+        .focus_on_click(false)
         .build();
     // Added after build so `css_classes` does not overwrite GTK's `image-button` class.
     button.add_css_class("flat");
