@@ -150,6 +150,7 @@ impl Tabs {
                 .accessible_role(gtk::AccessibleRole::Tab)
                 .tooltip_text(entry.name.as_str())
                 .active(entry.panel == front)
+                .focus_on_click(false)
                 .build();
             button.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
             if let Some(first) = tabs.first() {
@@ -191,6 +192,7 @@ impl Tabs {
             .icon_name(icon::named("chevron-down"))
             .css_classes(["flat"])
             .tooltip_text(more)
+            .focus_on_click(false)
             .build();
         button.update_property(&[gtk::accessible::Property::Label(more)]);
         // Populated on open from whichever tabs are currently overflowed.

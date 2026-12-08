@@ -53,6 +53,7 @@ impl StatusBar {
         let menu = gtk::MenuButton::builder()
             .menu_model(&zoom_model)
             .direction(gtk::ArrowType::Up)
+            .focus_on_click(false)
             .build();
         let zoom_control = gtk::Box::builder().css_classes(["linked"]).build();
         zoom_control.append(&field);
@@ -206,6 +207,7 @@ impl WorkRow {
             cancel: gtk::Button::builder()
                 .css_classes(["flat"])
                 .valign(gtk::Align::Center)
+                .focus_on_click(false)
                 .build(),
         };
         row.cancel

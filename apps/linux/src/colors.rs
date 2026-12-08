@@ -118,6 +118,7 @@ fn swatch(entry: &SwatchEntry) -> gtk::Button {
         .css_classes(["flat", class::TIGHT])
         .tooltip_text(entry.tooltip.as_str())
         .sensitive(entry.available)
+        .focus_on_click(false)
         .build();
     button.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
     button

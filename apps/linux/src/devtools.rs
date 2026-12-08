@@ -27,7 +27,7 @@ use photolith::{
 };
 
 use crate::bridge;
-use crate::canvas::{device, narrow, rect};
+use crate::canvas::{Canvas, device, narrow, rect};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(50);
@@ -135,9 +135,10 @@ fn refuse(problem: &str) -> glib::ExitCode {
     glib::ExitCode::FAILURE
 }
 
-const STEPS: [&str; 13] = [
+const STEPS: [&str; 14] = [
     "preferences",
     "right-to-left",
+    "focus-visible",
     "tools-right",
     "tools-top",
     "two-lanes",
@@ -285,6 +286,12 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
             if name == "preferences" {
                 if let Err(error) = WidgetExt::activate_action(&window, "win.preferences", None) {
                     eprintln!("the preferences did not open: {error}");
+                }
+            } else if name == "focus-visible" {
+                // As after a Tab key; a GTK timeout can hide the rings again, so take it last.
+                window.set_focus_visible(true);
+                if let Some(canvas) = RootExt::focus(&window).and_downcast::<Canvas>() {
+                    canvas.set_keyed(true);
                 }
             } else if name == "right-to-left" {
                 // Simulate an RTL locale without loading translations.

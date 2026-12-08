@@ -65,6 +65,20 @@ impl Docks {
 struct Ground {
     backdrop: Backdrop,
     surround: gtk::Widget,
+    /// The shown canvas, which draws its focus ring on the surround.
+    ringed: RefCell<Option<Canvas>>,
+}
+
+impl Ground {
+    /// Has `canvas`, and no other, draw its focus ring on the surround.
+    fn ring(&self, canvas: Option<&Canvas>) {
+        if let Some(old) = self.ringed.replace(canvas.cloned()) {
+            old.ring_on(None);
+        }
+        if let Some(canvas) = canvas {
+            canvas.ring_on(Some(&self.surround));
+        }
+    }
 }
 
 mod imp {
@@ -391,6 +405,7 @@ impl Stage {
         let ground = Ground {
             backdrop: Backdrop::new(&pieces.documents),
             surround: drawn(class::SURROUND),
+            ringed: RefCell::default(),
         };
         widget.append(&ground.backdrop);
         widget.append(&ground.surround);
@@ -462,6 +477,7 @@ impl Stage {
     pub(crate) fn set_canvas(&self, canvas: Option<&Canvas>) {
         if let Some((_, ground)) = self.layout.imp().pieces.borrow().as_ref() {
             ground.backdrop.set_canvas(canvas);
+            ground.ring(canvas);
         }
     }
 
