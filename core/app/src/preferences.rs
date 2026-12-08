@@ -8,7 +8,9 @@ use toml::{Table, Value};
 
 use crate::appearance::{Colors, Mode, Tokens, Transparency};
 use crate::catalog::Catalog;
+use crate::input::Wheel;
 use crate::text::Message;
+use crate::toolbox::TOOLS_ICON;
 use crate::topics::{
     ColorEntry, PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesState,
 };
@@ -74,7 +76,7 @@ struct Category {
 }
 
 /// Single source of truth for preferences UI layout, validation, and settings.toml keys.
-static CATEGORIES: [Category; 2] = [
+static CATEGORIES: [Category; 3] = [
     Category {
         id: "appearance",
         name: Message::PreferenceCategoryAppearance {},
@@ -110,6 +112,19 @@ static CATEGORIES: [Category; 2] = [
                 explained: Explained::ByDescription,
             }],
         ],
+    },
+    // where the leading editors keep the wheel's role
+    Category {
+        id: "tools",
+        name: Message::PreferenceCategoryTools {},
+        icon: TOOLS_ICON,
+        groups: &[&[Preference {
+            key: "tools.wheel-zoom",
+            kind: Kind::Switch { default: false },
+            label: Message::PreferenceWheelZoom {},
+            description: Message::PreferenceWheelZoomAbout {},
+            explained: Explained::ByDescription,
+        }]],
     },
     Category {
         id: "memory",
@@ -301,6 +316,13 @@ impl Preferences {
         }
     }
 
+    pub(crate) fn wheel(&self) -> Wheel {
+        match self.value("tools.wheel-zoom") {
+            Some(PreferenceValue::Switch(true)) => Wheel::Zooms,
+            _ => Wheel::Scrolls,
+        }
+    }
+
     fn choice(&self, key: &str) -> String {
         match self.value(key) {
             Some(PreferenceValue::Choice(choice)) => choice,
@@ -412,6 +434,7 @@ mod tests {
                         vec!["appearance.transparency"]
                     ]
                 ),
+                ("Tools", vec![vec!["tools.wheel-zoom"]]),
                 ("Memory", vec![vec!["memory.limit"]]),
             ]
         );
@@ -425,7 +448,14 @@ mod tests {
             .filter(|entry| entry.description.is_some())
             .map(|entry| entry.key.as_str())
             .collect();
-        assert_eq!(described, ["appearance.transparency", "memory.limit"]);
+        assert_eq!(
+            described,
+            [
+                "appearance.transparency",
+                "tools.wheel-zoom",
+                "memory.limit"
+            ]
+        );
     }
 
     #[test]

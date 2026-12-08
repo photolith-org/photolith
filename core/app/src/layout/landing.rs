@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ColumnEntry, GroupEntry, Holds, LayoutState};
 use crate::text::Text;
+use crate::toolbox::TOOLS_ICON;
 use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId};
 
 /// Share of the documents' size along each side where a dropped column lands. Chosen:
@@ -20,9 +21,6 @@ const ZONE: f64 = 16.0;
 /// Drop mark thickness in device-independent pixels. Chosen: a little bolder than a
 /// 2-pixel focus ring, so it reads at a glance.
 const LINE: f64 = 3.0;
-
-/// A dragged tools column has no panels to show: the first tool's icon.
-const TOOLS_ICON: &str = "move";
 
 /// Rectangle in device-independent pixels in the caller's widget coordinate space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -219,6 +217,7 @@ impl LayoutState {
             }
             DockItem::Column { column } => {
                 let (entry, _) = self.column(column)?;
+                // a dragged tools column has no panels to show
                 let icons = match &entry.holds {
                     Holds::Tools { .. } => vec![TOOLS_ICON.to_owned()],
                     Holds::Panels { groups, .. } => icons(groups),

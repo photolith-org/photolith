@@ -381,6 +381,10 @@ impl View {
     #[must_use]
     pub fn zoomed(self, zoom: Zoom, anchor: Spot) -> Self {
         let zoom = zoom.limited_to(self.canvas);
+        if zoom == self.zoom {
+            // worked out again, the position could round away from where it is
+            return self;
+        }
         let ratio = zoom.0 / self.zoom.0;
         let scaled = Self {
             zoom,
@@ -709,6 +713,22 @@ mod tests {
         let closer = view.zoomed(zoom(4.0), Spot { x: 100.0, y: 300.0 });
         assert_eq!(closer.zoom(), zoom(4.0));
         assert_eq!(closer.origin(), Point::new(-100, 100));
+    }
+
+    #[test]
+    fn zooming_to_the_zoom_a_view_has_moves_nothing() {
+        // worked out again, 481.13 - (481.13 - 7.1) would come back as 7.100000000000023
+        let fitted = View::fit(canvas(700, 300), viewport(500, 400));
+        for (right, down) in [(7.1, -0.1), (-0.5, 12.345_678), (0.0, 0.0)] {
+            let view = fitted.panned(right, down);
+            for (x, y) in [(481.13, 255.7), (250.0, 33.3), (33.3, 47.7), (0.1, 399.9)] {
+                assert_eq!(
+                    view.zoomed(view.zoom(), Spot { x, y }),
+                    view,
+                    "at ({x}, {y})"
+                );
+            }
+        }
     }
 
     #[test]
