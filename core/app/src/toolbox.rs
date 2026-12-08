@@ -91,6 +91,9 @@ enum Gate {
     Gated,
 }
 
+/// The icon that stands for the tools as a whole: the first tool's.
+pub(crate) const TOOLS_ICON: &str = "move";
+
 /// `(shortcut_letter, &[(tool, label, icon, gate)])`
 type Slot = (Option<char>, &'static [(Tool, Message, &'static str, Gate)]);
 

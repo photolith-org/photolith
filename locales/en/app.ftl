@@ -452,6 +452,7 @@ dock-group-size = Tab Group Size
 
 preferences-title = Preferences
 preference-category-appearance = Appearance
+preference-category-tools = Tools
 preference-category-memory = Memory
 preference-theme = Theme
 preference-theme-about = The gray tones of windows and panels. “System” uses your desktop’s own colors and its light or dark setting.
@@ -459,6 +460,10 @@ preference-accent = Accent color
 preference-accent-about = The color of highlighted controls.
 preference-transparency = Transparency effects
 preference-transparency-about = The image shows through the bars and panels around it, blurred.
+# the mouse wheel zooms the image instead of scrolling it
+preference-wheel-zoom = Zoom with scroll wheel
+# Alt: the keyboard's Alt key
+preference-wheel-zoom-about = With Alt held, the wheel scrolls instead.
 preference-memory-limit = Memory limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 

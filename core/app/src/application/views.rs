@@ -14,7 +14,7 @@ use photolith_render::{
 
 use super::{Application, Hold, Input, Open, Screen, bad};
 use crate::command::{Covered, DocumentId, Position, ZoomChange};
-use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit};
+use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit, Wheel};
 use crate::open::render_error;
 use crate::pool::Urgency;
 use crate::topics::{Rejection, ScrollSpan, ViewEntry, ViewState};
@@ -89,6 +89,7 @@ impl Application {
     }
 
     pub(super) fn input(&mut self, document: DocumentId, events: &[InputEvent]) {
+        let wheel = self.preferences.wheel();
         let Some(open) = self.find_mut(document) else {
             log::warn!("input for document {} that is not open", document.0);
             return;
@@ -105,7 +106,7 @@ impl Application {
                     open.dragged = (phase != Phase::End).then_some(at);
                     view.panned(at.x - from.x, at.y - from.y)
                 }
-                InputEvent::Scroll(scroll) => scrolled(view, &mut open.notches, &scroll),
+                InputEvent::Scroll(scroll) => scrolled(view, wheel, &scroll),
                 InputEvent::Pinch(Pinch::Begin | Pinch::End) => {
                     open.pinched = None;
                     view
@@ -295,11 +296,23 @@ impl Application {
     }
 }
 
+/// Zoom factor of one wheel notch: the leading editors' wheel step, not snapped to the zoom
+/// stops (0030).
+const NOTCH_ZOOM: f64 = 1.1;
+
 /// Touchpad scroll distance in device pixels per 2x zoom change. Chosen to feel like
 /// the platform's image viewers.
 const PIXELS_PER_DOUBLING: f64 = 200.0;
 
-fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
+/// Device pixels a wheel notch scrolls along a visible `page` of that many: the page to the
+/// power 2/3, GTK's step for its scrolled views, which takes the page in logical pixels.
+fn notch(page: f64) -> f64 {
+    page.powf(2.0 / 3.0)
+}
+
+/// Alt gives a scroll the role `wheel` does not; Ctrl turns it sideways; Shift adds nothing
+/// (0030).
+fn scrolled(view: View, wheel: Wheel, scroll: &Scroll) -> View {
     let Scroll {
         unit,
         dx,
@@ -307,29 +320,33 @@ fn scrolled(view: View, notches: &mut f64, scroll: &Scroll) -> View {
         at,
         modifiers,
     } = *scroll;
-    let anchor = Spot { x: at.x, y: at.y };
-    match unit {
-        ScrollUnit::Wheel => {
-            *notches += dy;
-            let mut zoom = view.zoom();
-            while notches.abs() >= 1.0 {
-                zoom = if *notches < 0.0 {
-                    zoom.stepped_in()
-                } else {
-                    zoom.stepped_out()
-                };
-                *notches -= notches.signum();
-            }
-            view.zoomed(zoom, anchor)
-        }
-        ScrollUnit::Surface if modifiers.primary => {
-            let factor = (-dy / PIXELS_PER_DOUBLING).exp2();
-            let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
-            view.zoomed(zoom, anchor)
-        }
-        // Natural scrolling: canvas moves in the direction of finger motion.
-        ScrollUnit::Surface => view.panned(-dx, -dy),
+    let zooms = match wheel {
+        Wheel::Scrolls => modifiers.alt,
+        Wheel::Zooms => !modifiers.alt,
+    };
+    if zooms {
+        // only the motion up and down zooms
+        let factor = match unit {
+            ScrollUnit::Wheel => NOTCH_ZOOM.powf(-dy),
+            ScrollUnit::Surface => (-dy / PIXELS_PER_DOUBLING).exp2(),
+        };
+        let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(view.zoom());
+        return view.zoomed(zoom, Spot { x: at.x, y: at.y });
     }
+    let (across, down) = if modifiers.primary {
+        (dy, dx)
+    } else {
+        (dx, dy)
+    };
+    let (across, down) = match unit {
+        ScrollUnit::Wheel => {
+            let [horizontal, vertical] = view.spans();
+            (across * notch(horizontal.page), down * notch(vertical.page))
+        }
+        ScrollUnit::Surface => (across, down),
+    };
+    // a scroll brings into view what lies further along, so the canvas moves the other way
+    view.panned(-across, -down)
 }
 
 fn frame(open: &Open, visible: &[ScreenTileCoord], complete: bool) -> Frame {

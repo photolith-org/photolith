@@ -121,8 +121,6 @@ struct Open {
     hold: Hold,
     dragged: Option<Position>,
     pinched: Option<f64>,
-    /// Accumulated fractional mouse-wheel detents.
-    notches: f64,
 }
 
 struct Job {

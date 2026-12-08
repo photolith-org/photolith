@@ -44,7 +44,7 @@ Take a screenshot and look at it:
 cargo xtask ui-shot --size 1280x900 --open <file> --arrange <steps>
 ```
 
-It needs Podman, and shows nothing on the desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if the change cannot be reached otherwise. `set:<key>=<value>` sets a preference first, such as `set:appearance.theme=light` or `set:appearance.transparency=on`, and `right-to-left` turns the window around as a right-to-left language would. The font and the way it is drawn differ from a desktop's.
+It needs Podman, and shows nothing on the desktop. `--scale` sets the display's scale. The steps are in `STEPS` in `devtools.rs`; add one if the change cannot be reached otherwise. `set:<key>=<value>` sets a preference first, such as `set:appearance.theme=light` or `set:appearance.transparency=on`, `preferences:<category>` opens the preferences at a category's page, such as `preferences:tools`, and `right-to-left` turns the window around as a right-to-left language would. The font and the way it is drawn differ from a desktop's.
 
 The pull request shows the window before and after the change. Build the app on `main` with `cargo build --locked --package photolith-gtk --features devtools`, copy `target/debug/photolith-gtk` where the next build leaves it alone, such as `target/before/`, and take the same shot with it through `--app`: the same size, file and steps. A close-up of the part that changed, cropped from both, shows the difference best.
 

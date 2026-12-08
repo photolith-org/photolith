@@ -99,6 +99,7 @@ messages! {
     CommandPreferenceSet = "command-preference-set" {}
     PreferencesTitle = "preferences-title" {}
     PreferenceCategoryAppearance = "preference-category-appearance" {}
+    PreferenceCategoryTools = "preference-category-tools" {}
     PreferenceCategoryMemory = "preference-category-memory" {}
     PreferenceTheme = "preference-theme" {}
     PreferenceThemeAbout = "preference-theme-about" {}
@@ -108,6 +109,8 @@ messages! {
     PreferenceAccentAbout = "preference-accent-about" {}
     PreferenceTransparency = "preference-transparency" {}
     PreferenceTransparencyAbout = "preference-transparency-about" {}
+    PreferenceWheelZoom = "preference-wheel-zoom" {}
+    PreferenceWheelZoomAbout = "preference-wheel-zoom-about" {}
     ThemeBlack = "theme-black" {}
     ThemeDark = "theme-dark" {}
     ThemeGray = "theme-gray" {}

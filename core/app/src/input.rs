@@ -117,6 +117,16 @@ pub struct Scroll {
     pub modifiers: Modifiers,
 }
 
+/// What the wheel and a touchpad's two-finger scroll do without Alt; with Alt they do the other
+/// (0030).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wheel {
+    /// Scroll the view; the default.
+    Scrolls,
+    /// Zoom the view at the pointer.
+    Zooms,
+}
+
 /// Viewport input event in device pixels relative to the viewport top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]

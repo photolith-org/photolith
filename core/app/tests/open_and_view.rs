@@ -741,9 +741,29 @@ fn the_window_title_names_the_document_shown() {
 }
 
 mod input {
-    use photolith_app::{InputEvent, Modifiers, Phase, Pinch, Position, Scroll, ScrollUnit};
+    use photolith_app::{
+        InputEvent, Modifiers, Phase, Pinch, Position, PreferenceValue, Scroll, ScrollUnit,
+    };
 
     use super::{Command, Scenario};
+
+    /// How far a notch scrolls the 500 x 400 view (0030): a page to the power 2/3, so 63.00
+    /// device pixels of its 500 across and 54.29 of its 400 down.
+    const NOTCH_ACROSS: f64 = 62.996;
+    const NOTCH_DOWN: f64 = 54.288;
+
+    const POINTER: Position = Position { x: 100.0, y: 100.0 };
+
+    const PRIMARY: Modifiers = Modifiers {
+        primary: true,
+        shift: false,
+        alt: false,
+    };
+    const ALT: Modifiers = Modifiers {
+        primary: false,
+        shift: false,
+        alt: true,
+    };
 
     fn at(x: f64, y: f64) -> Position {
         Position { x, y }
@@ -773,6 +793,70 @@ mod input {
             .unwrap()
     }
 
+    /// How far the active view is scrolled, across and down, in device pixels.
+    fn scrolled(scenario: &Scenario) -> (f64, f64) {
+        let published = scenario.app.board().view();
+        let view = published
+            .state
+            .views
+            .iter()
+            .find(|view| view.document == scenario.active())
+            .unwrap();
+        (view.across.position, view.down.position)
+    }
+
+    /// The document point under [`POINTER`].
+    fn under_the_pointer(scenario: &Scenario) -> (f64, f64) {
+        let (across, down) = scrolled(scenario);
+        let zoom = scenario.zoom();
+        ((POINTER.x + across) / zoom, (POINTER.y + down) / zoom)
+    }
+
+    fn input(scenario: &mut Scenario, events: Vec<InputEvent>) {
+        scenario.app.input(scenario.active(), events).unwrap();
+        scenario.settle();
+    }
+
+    /// How far `events` scroll the view, across and down.
+    fn moved(scenario: &mut Scenario, events: Vec<InputEvent>) -> (f64, f64) {
+        let before = scrolled(scenario);
+        input(scenario, events);
+        let after = scrolled(scenario);
+        (after.0 - before.0, after.1 - before.1)
+    }
+
+    fn assert_near(actual: (f64, f64), expected: (f64, f64)) {
+        let near = |actual: f64, expected: f64| (actual - expected).abs() < 1e-3;
+        assert!(
+            near(actual.0, expected.0) && near(actual.1, expected.1),
+            "{actual:?}, not {expected:?}"
+        );
+    }
+
+    fn assert_zoom(scenario: &Scenario, zoom: f64) {
+        assert!((scenario.zoom() - zoom).abs() < 1e-9, "{}", scenario.zoom());
+    }
+
+    fn wheel(dy: f64, modifiers: Modifiers) -> InputEvent {
+        InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Wheel,
+            dx: 0.0,
+            dy,
+            at: POINTER,
+            modifiers,
+        })
+    }
+
+    fn swipe(dx: f64, dy: f64, modifiers: Modifiers) -> InputEvent {
+        InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Surface,
+            dx,
+            dy,
+            at: POINTER,
+            modifiers,
+        })
+    }
+
     #[test]
     fn a_drag_pans_by_the_pointer_movement() {
         let (mut scenario, document) = actual_size();
@@ -797,72 +881,86 @@ mod input {
     }
 
     #[test]
-    fn a_wheel_notch_steps_the_zoom_at_the_pointer() {
-        let (mut scenario, document) = actual_size();
-        let wheel = |dy| {
-            InputEvent::Scroll(Scroll {
-                unit: ScrollUnit::Wheel,
-                dx: 0.0,
-                dy,
-                at: at(100.0, 100.0),
-                modifiers: Modifiers::default(),
-            })
-        };
-        scenario.app.input(document, vec![wheel(-1.0)]).unwrap();
-        scenario.settle();
-        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
-        scenario.app.input(document, vec![wheel(2.0)]).unwrap();
-        scenario.settle();
-        assert!((scenario.zoom() - 2.0 / 3.0).abs() < 1e-9);
+    fn a_wheel_notch_scrolls_down_and_with_the_primary_modifier_sideways() {
+        let (mut scenario, _) = actual_size();
+        let down = moved(&mut scenario, vec![wheel(1.0, Modifiers::default())]);
+        assert_near(down, (0.0, NOTCH_DOWN));
+        let sideways = moved(&mut scenario, vec![wheel(1.0, PRIMARY)]);
+        assert_near(sideways, (NOTCH_ACROSS, 0.0));
+        assert_zoom(&scenario, 1.0);
     }
 
     #[test]
-    fn fractions_of_a_notch_add_up_to_a_step() {
-        let (mut scenario, document) = actual_size();
-        let fine = InputEvent::Scroll(Scroll {
-            unit: ScrollUnit::Wheel,
-            dx: 0.0,
-            dy: -0.25,
-            at: at(100.0, 100.0),
-            modifiers: Modifiers::default(),
+    fn alt_with_the_wheel_zooms_by_a_tenth_a_notch_about_the_pointer() {
+        let (mut scenario, _) = actual_size();
+        let before = under_the_pointer(&scenario);
+        input(&mut scenario, vec![wheel(-1.0, ALT)]);
+        assert_zoom(&scenario, 1.1);
+        assert_near(under_the_pointer(&scenario), before);
+        input(&mut scenario, vec![wheel(2.0, ALT)]);
+        assert_zoom(&scenario, 1.0 / 1.1);
+    }
+
+    #[test]
+    fn fractions_of_a_notch_scroll_and_zoom_by_their_share() {
+        let (mut scenario, _) = actual_size();
+        let quarters = vec![wheel(0.25, Modifiers::default()); 4];
+        assert_near(moved(&mut scenario, quarters), (0.0, NOTCH_DOWN));
+        input(&mut scenario, vec![wheel(-0.25, ALT); 4]);
+        assert_zoom(&scenario, 1.1);
+    }
+
+    #[test]
+    fn shift_changes_nothing_the_wheel_does() {
+        let shift = |alt| Modifiers {
+            primary: false,
+            shift: true,
+            alt,
+        };
+        let (mut scenario, _) = actual_size();
+        let down = moved(&mut scenario, vec![wheel(1.0, shift(false))]);
+        assert_near(down, (0.0, NOTCH_DOWN));
+        input(&mut scenario, vec![wheel(-1.0, shift(true))]);
+        assert_zoom(&scenario, 1.1);
+    }
+
+    #[test]
+    fn a_touchpad_pans_sideways_with_the_primary_modifier_and_zooms_with_alt() {
+        let (mut scenario, _) = actual_size();
+        let pan = moved(&mut scenario, vec![swipe(30.0, 0.0, Modifiers::default())]);
+        assert_near(pan, (30.0, 0.0));
+        let sideways = moved(&mut scenario, vec![swipe(0.0, 20.0, PRIMARY)]);
+        assert_near(sideways, (20.0, 0.0));
+        // 200 device pixels up double the zoom
+        input(&mut scenario, vec![swipe(0.0, -200.0, ALT)]);
+        assert_zoom(&scenario, 2.0);
+    }
+
+    #[test]
+    fn the_wheel_zoom_preference_swaps_scrolling_and_zooming() {
+        let (mut scenario, _) = actual_size();
+        scenario.send(Command::PreferenceSet {
+            key: "tools.wheel-zoom".to_owned(),
+            value: PreferenceValue::Switch(true),
         });
-        scenario.app.input(document, vec![fine; 3]).unwrap();
         scenario.settle();
-        assert!((scenario.zoom() - 1.0).abs() < 1e-9);
-        scenario.app.input(document, vec![fine]).unwrap();
-        scenario.settle();
-        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_touchpad_pans_and_zooms_with_the_primary_modifier() {
-        let (mut scenario, document) = actual_size();
-        let before = left_edge(&scenario, document);
-        let swipe = |dy, primary| {
-            InputEvent::Scroll(Scroll {
-                unit: ScrollUnit::Surface,
-                dx: 30.0,
-                dy,
-                at: at(250.0, 200.0),
-                modifiers: Modifiers {
-                    primary,
-                    ..Modifiers::default()
-                },
-            })
+        let down = moved(&mut scenario, vec![wheel(1.0, ALT)]);
+        assert_near(down, (0.0, NOTCH_DOWN));
+        let both = Modifiers {
+            primary: true,
+            shift: false,
+            alt: true,
         };
-        scenario
-            .app
-            .input(document, vec![swipe(0.0, false)])
-            .unwrap();
-        scenario.settle();
-        assert_eq!(left_edge(&scenario, document), before - 30);
-        // 200 device pixels up doubles the zoom
-        scenario
-            .app
-            .input(document, vec![swipe(-200.0, true)])
-            .unwrap();
-        scenario.settle();
-        assert!((scenario.zoom() - 2.0).abs() < 1e-9);
+        let sideways = moved(&mut scenario, vec![wheel(1.0, both)]);
+        assert_near(sideways, (NOTCH_ACROSS, 0.0));
+        input(&mut scenario, vec![wheel(-1.0, Modifiers::default())]);
+        assert_zoom(&scenario, 1.1);
+        // a two-finger scroll zooms too
+        input(
+            &mut scenario,
+            vec![swipe(0.0, -200.0, Modifiers::default())],
+        );
+        assert_zoom(&scenario, 2.2);
     }
 
     fn pinch_to(scale: f64) -> InputEvent {
@@ -920,16 +1018,17 @@ mod input {
     fn input_that_moves_nothing_leaves_the_view_fitted() {
         let spot = at(33.3, 47.7);
         let press = |phase| InputEvent::Drag { phase, at: spot };
-        let part_of_a_notch = InputEvent::Scroll(Scroll {
-            unit: ScrollUnit::Wheel,
+        // a touchpad ends a scroll with a report of no motion
+        let still = InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Surface,
             dx: 0.0,
-            dy: -0.25,
+            dy: 0.0,
             at: spot,
             modifiers: Modifiers::default(),
         });
         for events in [
             vec![press(Phase::Begin), press(Phase::End)],
-            vec![part_of_a_notch],
+            vec![still],
             vec![
                 InputEvent::Pinch(Pinch::Begin),
                 InputEvent::Pinch(Pinch::End),

@@ -4,7 +4,7 @@
 //! Development-only CLI modes, excluded from release builds.
 //!
 //! - `--screenshot <out.png> [--open <file>] [--size WxH] [--arrange <steps>]`
-//!   (`STEPS` or `set:<key>=<value>`)
+//!   (`STEPS`, `set:<key>=<value>` or `preferences:<category>`)
 //! - `--measure-pan <image> <other>` (see [`measure`])
 
 #![allow(
@@ -55,7 +55,10 @@ impl Screenshot {
                 "--open" => open = Some(PathBuf::from(value()?)),
                 "--arrange" => {
                     for name in value()?.split(',') {
-                        if !STEPS.contains(&name) && preference(name).is_none() {
+                        if !STEPS.contains(&name)
+                            && preference(name).is_none()
+                            && category(name).is_none()
+                        {
                             return Err(format!("no arrangement step {name}"));
                         }
                         arrange.push(name.to_owned());
@@ -166,6 +169,39 @@ fn preference(step: &str) -> Option<Command> {
     Some(Command::PreferenceSet {
         key: key.to_owned(),
         value,
+    })
+}
+
+/// Parses `preferences:<category>`, which opens the preferences at that category's page.
+fn category(step: &str) -> Option<&str> {
+    step.strip_prefix("preferences:")
+        .filter(|id| !id.is_empty())
+}
+
+/// Opens the preferences at the page of the category `id`.
+fn show_category(window: &gtk::Window, id: &str) {
+    if let Err(error) = WidgetExt::activate_action(window, "win.preferences", None) {
+        eprintln!("the preferences did not open: {error}");
+        return;
+    }
+    let pages = window
+        .downcast_ref::<adw::ApplicationWindow>()
+        .and_then(AdwApplicationWindowExt::visible_dialog)
+        .and_then(|dialog| inside::<adw::ViewStack>(dialog.upcast_ref()));
+    match pages {
+        Some(pages) if pages.child_by_name(id).is_some() => pages.set_visible_child_name(id),
+        _ => eprintln!("the preferences have no category {id}"),
+    }
+}
+
+/// The first widget of type `T` inside `widget`, depth first.
+fn inside<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).find_map(|child| {
+        child
+            .clone()
+            .downcast::<T>()
+            .ok()
+            .or_else(|| inside(&child))
     })
 }
 
@@ -287,6 +323,8 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
                 if let Err(error) = WidgetExt::activate_action(&window, "win.preferences", None) {
                     eprintln!("the preferences did not open: {error}");
                 }
+            } else if let Some(id) = category(name) {
+                show_category(&window, id);
             } else if name == "focus-visible" {
                 // As after a Tab key; a GTK timeout can hide the rings again, so take it last.
                 window.set_focus_visible(true);
@@ -361,7 +399,7 @@ mod tests {
 
     use photolith::{Command, PreferenceValue};
 
-    use super::{Screenshot, preference};
+    use super::{Screenshot, category, preference};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
@@ -415,5 +453,22 @@ mod tests {
         assert!(
             Screenshot::from_args(&args(&["--screenshot", "a.png", "--arrange", "set:"])).is_err()
         );
+    }
+
+    #[test]
+    fn a_step_can_open_the_preferences_at_a_category() {
+        let shot = Screenshot::from_args(&args(&[
+            "--screenshot",
+            "a.png",
+            "--arrange",
+            "preferences:tools",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(shot.arrange, ["preferences:tools"]);
+        assert_eq!(category("preferences:tools"), Some("tools"));
+        assert!(category("preferences:").is_none());
+        let empty = args(&["--screenshot", "a.png", "--arrange", "preferences:"]);
+        assert!(Screenshot::from_args(&empty).is_err());
     }
 }

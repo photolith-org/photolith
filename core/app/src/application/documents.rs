@@ -195,7 +195,6 @@ impl Application {
             hold: Hold::Fit,
             dragged: None,
             pinched: None,
-            notches: 0.0,
         });
         self.publish_view();
         self.activate(id);
