@@ -229,9 +229,43 @@ fn add_actions(actions: &gio::SimpleActionGroup, sections: &[Vec<MenuNode>]) {
 
 #[cfg(test)]
 mod tests {
-    use photolith::Chord;
+    use std::sync::Arc;
 
-    use super::accelerator;
+    use gtk::gdk;
+    use photolith::memory::{ManualClock, MemoryFiles, MemoryStore};
+    use photolith::{App, Chord, Environment, Setup, Step};
+
+    use super::{accelerator, collect};
+
+    /// GTK drops every shortcut of an action when one of them names no key.
+    #[test]
+    fn every_shortcut_the_core_publishes_names_a_gdk_key() {
+        let (app, mut stepper) = App::stepped(Setup {
+            files: Arc::new(MemoryFiles::default()),
+            store: Arc::new(MemoryStore::default()),
+            clock: Arc::new(ManualClock::default()),
+            memory: 1 << 30,
+            environment: Environment::default(),
+            log: "/logs/photolith.log".to_owned(),
+            signal: Arc::new(|_| {}),
+        });
+        while stepper.step() == Step::Worked {}
+        let mut items = Vec::new();
+        for menu in &app.board().menu().state.bar {
+            collect(menu, &mut items);
+        }
+        let keys: Vec<String> = items
+            .into_iter()
+            .flat_map(|item| item.shortcuts)
+            .map(|chord| chord.key)
+            .collect();
+        assert!(keys.iter().any(|key| key == "KP_Add"));
+        let unknown: Vec<&String> = keys
+            .iter()
+            .filter(|key| gdk::Key::from_name(key.as_str()).is_none())
+            .collect();
+        assert!(unknown.is_empty(), "{unknown:?}");
+    }
 
     #[test]
     fn a_chord_becomes_a_gtk_accelerator() {

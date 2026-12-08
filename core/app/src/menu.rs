@@ -13,7 +13,7 @@ use crate::layout::{self, Panel, Resizable, Way};
 use crate::text::{Message, Text};
 use crate::workspace::Workspace;
 
-/// Keyboard shortcut chord (`key` uses standard key names such as `o`, `plus`, `0`, `F5`).
+/// Keyboard shortcut chord.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chord {
     /// Platform primary modifier: Control, or Command where that is primary.
@@ -22,7 +22,7 @@ pub struct Chord {
     pub shift: bool,
     /// Alt / Option modifier.
     pub alt: bool,
-    /// Key name.
+    /// Key name as GDK names keys, such as `o`, `plus`, `F5` or `KP_Add` for the keypad's +.
     pub key: String,
 }
 
@@ -1206,20 +1206,25 @@ const ZOOM: &[Entry] = &[
     Entry::Item(
         "zoom-in",
         Message::MenuZoomIn {},
-        &["primary plus", "primary equal"],
+        &["primary plus", "primary equal", "primary KP_Add"],
         Does::ZoomIn,
     ),
     Entry::Item(
         "zoom-out",
         Message::MenuZoomOut {},
-        &["primary minus"],
+        &["primary minus", "primary KP_Subtract"],
         Does::ZoomOut,
     ),
-    Entry::Item("fit", Message::MenuFit {}, &["primary 0"], Does::Fit),
+    Entry::Item(
+        "fit",
+        Message::MenuFit {},
+        &["primary 0", "primary KP_0"],
+        Does::Fit,
+    ),
     Entry::Item(
         "actual-size",
         Message::MenuActualSize {},
-        &["primary 1"],
+        &["primary 1", "primary KP_1"],
         Does::ActualSize,
     ),
 ];
@@ -1465,7 +1470,7 @@ fn chord(spec: &str) -> Option<Chord> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{Ask, BAR, Entry, MenuEntry, MenuItem, MenuNode, PANEL_KEYS, chord, menu};
+    use super::{Ask, BAR, Chord, Entry, MenuEntry, MenuItem, MenuNode, PANEL_KEYS, chord, menu};
     use crate::catalog::Catalog;
     use crate::command::{Command, DocumentId, ZoomChange};
     use crate::workspace::Workspace;
@@ -1557,8 +1562,30 @@ mod tests {
                 anchor: None,
             })
         );
-        assert_eq!(zoom_in.shortcuts.len(), 2);
+        assert_eq!(zoom_in.shortcuts.len(), 3);
         assert_eq!(zoom_in.name.as_str(), "Zoom In");
+    }
+
+    #[test]
+    fn the_keypad_zooms_as_the_main_row_does() {
+        let state = state(None);
+        let all = items(&state.bar);
+        let shortcuts = |id: &str| {
+            let item = all.iter().find(|item| item.id == id).unwrap();
+            item.shortcuts.clone()
+        };
+        let ctrl = |key: &str| Chord {
+            primary: true,
+            shift: false,
+            alt: false,
+            key: key.to_owned(),
+        };
+        // the main row's first, as menus show the first
+        let zoom_in = [ctrl("plus"), ctrl("equal"), ctrl("KP_Add")];
+        assert_eq!(shortcuts("zoom-in"), zoom_in);
+        assert_eq!(shortcuts("zoom-out"), [ctrl("minus"), ctrl("KP_Subtract")]);
+        assert_eq!(shortcuts("fit"), [ctrl("0"), ctrl("KP_0")]);
+        assert_eq!(shortcuts("actual-size"), [ctrl("1"), ctrl("KP_1")]);
     }
 
     #[test]
