@@ -15,7 +15,7 @@ use std::sync::Arc;
 use adw::prelude::*;
 use gtk::{glib, graphene};
 use photolith::{
-    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, DockItem, DockSizes,
+    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, Course, DockItem, DockSizes,
     DockWords, Fold, GroupEntry, GroupId, GroupShape, Holds, Lanes, LayoutState, Panel, PanelEntry,
     StageShape, TabGap, TabRow, Text, Toggle,
 };
@@ -62,6 +62,14 @@ impl Flank {
             Self::Top => gtk::PositionType::Bottom,
             Self::Bottom => gtk::PositionType::Top,
         }
+    }
+}
+
+/// The direction of a column's own boxes, so its parts and groups follow its course.
+fn direction(course: Course) -> gtk::TextDirection {
+    match course {
+        Course::Forward => gtk::TextDirection::Ltr,
+        Course::Backward => gtk::TextDirection::Rtl,
     }
 }
 
@@ -411,6 +419,7 @@ impl Build<'_> {
         let panel = panel(
             &[bar.clone().upcast(), slots, tools.foot().clone().upcast()],
             runs,
+            column.course,
         );
         Built {
             panel,
@@ -429,6 +438,7 @@ impl Build<'_> {
             .vexpand(true)
             .hexpand(true)
             .build();
+        body.set_direction(direction(column.course));
         let mut handles = Vec::new();
         let mut landings = Vec::new();
         for (index, entry) in groups.iter().enumerate() {
@@ -453,7 +463,7 @@ impl Build<'_> {
         resize::groups(&body, &layout, handles, self.sizes);
         let bar = self.bar(column.id, &fold, flank, true);
         Built {
-            panel: panel(&[bar.clone().upcast(), body.upcast()], runs),
+            panel: panel(&[bar.clone().upcast(), body.upcast()], runs, column.course),
             bar,
             layout: Some(layout),
             landings,
@@ -464,13 +474,13 @@ impl Build<'_> {
         let unfold = toggle(&column.toggle);
         let runs = flank.runs();
         let icons = gtk::Box::new(runs, 0);
-        icons.set_direction(gtk::TextDirection::Ltr);
+        icons.set_direction(direction(column.course));
         let mut landings = Vec::new();
         for (index, group) in groups.iter().enumerate() {
             if index > 0 {
                 icons.append(&gtk::Separator::new(across(runs)));
             }
-            let (widget, landing) = self.icon_group(group, flank);
+            let (widget, landing) = self.icon_group(group, flank, column.course);
             icons.append(&widget);
             landings.push(landing);
         }
@@ -479,6 +489,7 @@ impl Build<'_> {
             panel: panel(
                 &[bar.clone().upcast(), scroller(&icons, runs).upcast()],
                 runs,
+                column.course,
             ),
             bar,
             layout: None,
@@ -486,13 +497,18 @@ impl Build<'_> {
         }
     }
 
-    fn icon_group(&self, group: &GroupEntry, flank: Flank) -> (gtk::Widget, Landing) {
+    fn icon_group(
+        &self,
+        group: &GroupEntry,
+        flank: Flank,
+        course: Course,
+    ) -> (gtk::Widget, Landing) {
         let icons = gtk::Box::builder()
             .orientation(flank.runs())
             .spacing(PADDING)
             .css_classes([class::ROW])
             .build();
-        icons.set_direction(gtk::TextDirection::Ltr);
+        icons.set_direction(direction(course));
         for panel in &group.panels {
             let heading = gtk::Label::builder()
                 .label(panel.name.as_str())
@@ -784,14 +800,15 @@ impl GroupView {
     }
 }
 
-fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
+/// A column's card, holding `parts` from its start along the way its `course` runs.
+fn panel(parts: &[gtk::Widget], runs: gtk::Orientation, course: Course) -> gtk::Box {
     // `.card` supplies libadwaita's surface edge (hairline/shadow, high-contrast ring).
     let panel = gtk::Box::builder()
         .orientation(runs)
         .css_classes([class::PANEL, "card"])
         .overflow(gtk::Overflow::Hidden)
         .build();
-    panel.set_direction(gtk::TextDirection::Ltr);
+    panel.set_direction(direction(course));
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
             panel.append(&gtk::Separator::new(across(runs)));

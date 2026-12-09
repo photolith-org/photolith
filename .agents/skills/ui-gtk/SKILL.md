@@ -21,7 +21,7 @@ The interface shows what the core publishes and sends commands. If a change need
 - **Each part takes libadwaita's surface for its role.** The header is the toolbar view's bar; the options and status bars stand on the window's ground with no background of their own; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. With transparency effects on, the backdrop draws the ground's, the header's and the panels' surfaces in libadwaita's colors, and over each the core's glass by that surface's share from the transparency tokens (`backdrop.rs`); their own widgets are clear then. Nothing is blurred in the interface, and no color is painted that is not a token.
 - **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
 - `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
-- What the core gives in screen order, such as the dock's columns, stands in a box set to left-to-right. Everything else follows the language.
+- What the core gives in screen order, such as the dock's columns, stands in a box set to left-to-right; a column's own parts and groups stand in boxes set to the direction of its course (`Course`). Everything else follows the language.
 
 ## Before working around GTK
 

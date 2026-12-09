@@ -87,10 +87,12 @@ mod imp {
                 .filler
                 .get()
                 .and_then(|filler| children.iter().position(|(index, _)| *index == filler));
+            let leftward = self.obj().leftward(widget);
             let mut start = 0;
             for ((_, child), size) in children.iter().zip(share_length(&wants, filler, length)) {
                 let allocation = match along {
                     gtk::Orientation::Vertical => gtk::Allocation::new(0, start, across, size),
+                    _ if leftward => gtk::Allocation::new(length - start - size, 0, size, across),
                     _ => gtk::Allocation::new(start, 0, size, across),
                 };
                 child.size_allocate(&allocation, -1);
@@ -124,6 +126,12 @@ impl GroupsLayout {
 
     pub(crate) fn along(&self) -> gtk::Orientation {
         self.imp().along.get()
+    }
+
+    /// Whether `widget`'s groups follow one another leftward: along a row that runs right to left.
+    pub(crate) fn leftward(&self, widget: &gtk::Widget) -> bool {
+        self.along() == gtk::Orientation::Horizontal
+            && widget.direction() == gtk::TextDirection::Rtl
     }
 
     pub(crate) fn set_size(&self, index: usize, size: Option<i32>) {

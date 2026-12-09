@@ -351,12 +351,25 @@ pub struct ColumnEntry {
     pub holds: Holds,
     /// Adjacent column drop destinations in screen order.
     pub flanks: Flanks,
+    /// The way its bar, contents and foot follow one another on screen.
+    pub course: Course,
     /// Column context menu sections.
     pub menu: Vec<Vec<MenuNode>>,
     /// Fold/lane toggle button in the column header.
     pub toggle: Toggle,
     /// Column resize handle menu and keyboard shortcuts (empty unless open panels).
     pub resize: Vec<Vec<MenuNode>>,
+}
+
+/// The way a dock column's bar, groups or tools, and foot follow one another on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Course {
+    /// Down a column at a side, or rightward along one at the top or the bottom.
+    Forward,
+    /// Leftward along a column at the top or the bottom in a right-to-left language, the
+    /// mirror image of its left-to-right form.
+    Backward,
 }
 
 /// Column header toggle button (fold/unfold panels or 1/2 tool lanes).
@@ -385,7 +398,7 @@ pub enum Holds {
         fold: Fold,
         /// Cross-axis size in device-independent pixels.
         size: u32,
-        /// Panel groups in display order.
+        /// Panel groups from the column's start, which its course places on screen.
         groups: Vec<GroupEntry>,
     },
 }
@@ -440,9 +453,10 @@ pub(crate) fn desktop(
             side,
         })
         .collect();
-    let (left, right) = match direction {
-        Direction::LeftToRight => (Edge::Start, Edge::End),
-        Direction::RightToLeft => (Edge::End, Edge::Start),
+    // a column above or below the documents runs from the side the text starts on
+    let (left, right, across) = match direction {
+        Direction::LeftToRight => (Edge::Start, Edge::End, Course::Forward),
+        Direction::RightToLeft => (Edge::End, Edge::Start, Course::Backward),
     };
     let beside = |edge| DockPlace::Column { edge, index: 0 };
     let around = Around {
@@ -451,19 +465,23 @@ pub(crate) fn desktop(
         top: beside(Edge::Top),
         bottom: beside(Edge::Bottom),
     };
-    let sides = [
-        (left, Outward::Before),
-        (right, Outward::After),
-        (Edge::Top, Outward::Before),
-        (Edge::Bottom, Outward::After),
+    let rank = |edge, outward, course| Rank {
+        edge,
+        outward,
+        course,
+    };
+    let ranks = [
+        rank(left, Outward::Before, Course::Forward),
+        rank(right, Outward::After, Course::Forward),
+        rank(Edge::Top, Outward::Before, across),
+        rank(Edge::Bottom, Outward::After, across),
     ];
-    let in_order = sides
+    let in_order = ranks
         .iter()
-        .flat_map(|&(edge, outward)| on_screen(workspace, edge, outward))
+        .flat_map(|rank| on_screen(workspace, rank.edge, rank.outward))
         .map(|(_, column)| column);
     let menus = Menus::new(in_order, around, catalog);
-    let [left, right, top, bottom] =
-        sides.map(|(edge, outward)| columns(workspace, edge, outward, &menus, catalog));
+    let [left, right, top, bottom] = ranks.map(|rank| columns(workspace, rank, &menus, catalog));
     LayoutState {
         design: Design::Desktop,
         regions,
@@ -491,6 +509,15 @@ enum Outward {
     After,
 }
 
+/// The columns along one edge of the documents: the edge, the way out from the documents, and
+/// the way each column's parts follow one another.
+#[derive(Clone, Copy)]
+struct Rank {
+    edge: Edge,
+    outward: Outward,
+    course: Course,
+}
+
 fn on_screen(workspace: &Workspace, edge: Edge, outward: Outward) -> Vec<(usize, &Column)> {
     let mut columns: Vec<(usize, &Column)> = workspace.columns(edge).iter().enumerate().collect();
     // Workspace stores columns stage-outward; reverse for left/top edges to get screen order.
@@ -502,11 +529,15 @@ fn on_screen(workspace: &Workspace, edge: Edge, outward: Outward) -> Vec<(usize,
 
 fn columns(
     workspace: &Workspace,
-    edge: Edge,
-    outward: Outward,
+    rank: Rank,
     menus: &Menus<'_>,
     catalog: &Catalog,
 ) -> Vec<ColumnEntry> {
+    let Rank {
+        edge,
+        outward,
+        course,
+    } = rank;
     let count = workspace.columns(edge).len();
     on_screen(workspace, edge, outward)
         .into_iter()
@@ -527,7 +558,12 @@ fn columns(
                 },
             };
             let standing = Standing {
-                spot: Spot { edge, index, count },
+                spot: Spot {
+                    edge,
+                    index,
+                    count,
+                    course,
+                },
                 flanks,
                 runs_down: edge.runs_down(),
                 outward,
@@ -566,11 +602,13 @@ impl Standing {
         }
     }
 
+    /// Returns `[larger_key, smaller_key]` for the separator at a group's end, which a backward
+    /// column has on the group's left.
     const fn group_keys(self) -> [&'static str; 2] {
-        if self.runs_down {
-            ["Down", "Up"]
-        } else {
-            ["Right", "Left"]
+        match (self.runs_down, self.spot.course) {
+            (true, _) => ["Down", "Up"],
+            (false, Course::Forward) => ["Right", "Left"],
+            (false, Course::Backward) => ["Left", "Right"],
         }
     }
 }
@@ -666,6 +704,7 @@ fn column_entry(
         name: catalog.text(&name),
         holds,
         flanks,
+        course: spot.course,
         menu: menus.column(column.id, spot),
         toggle,
         resize,
@@ -687,10 +726,13 @@ fn entry(panel: Panel, menu: Vec<Vec<MenuNode>>, catalog: &Catalog) -> PanelEntr
 
 #[cfg(test)]
 mod tests {
-    use super::{Around, Flanks, Fold, Holds, LayoutState, PANELS, Panel, Region, Side, desktop};
+    use super::{
+        Around, Course, Flanks, Fold, Holds, LayoutState, PANELS, Panel, Region, Side, desktop,
+    };
     use crate::catalog::Catalog;
     use crate::command::Direction;
-    use crate::workspace::{DockPlace, Edge, Workspace};
+    use crate::menu::MenuNode;
+    use crate::workspace::{DockItem, DockPlace, Edge, Workspace};
 
     fn layout(direction: Direction) -> LayoutState {
         desktop(&Workspace::default(), direction, &Catalog::new(&[]))
@@ -881,6 +923,100 @@ mod tests {
         let icons = manifest["icons"].as_table().unwrap();
         for (panel, _, _, icon) in &PANELS {
             assert!(icons.contains_key(*icon), "{panel:?}: {icon}");
+        }
+    }
+
+    /// The default dock with Paths in a column above the documents, and Layers, then Color, in a
+    /// column below them.
+    pub(super) fn with_columns_above_and_below(direction: Direction) -> LayoutState {
+        let mut workspace = Workspace::default();
+        let panel = |panel| DockItem::Panel { panel };
+        let column_at = |edge| DockPlace::Column { edge, index: 0 };
+        workspace
+            .place(panel(Panel::Paths), column_at(Edge::Top))
+            .unwrap();
+        workspace
+            .place(panel(Panel::Layers), column_at(Edge::Bottom))
+            .unwrap();
+        let column = workspace.columns(Edge::Bottom)[0].id;
+        workspace
+            .place(panel(Panel::Color), DockPlace::Group { column, index: 1 })
+            .unwrap();
+        desktop(&workspace, direction, &Catalog::new(&[]))
+    }
+
+    #[test]
+    fn a_column_above_or_below_the_documents_runs_backward_in_right_to_left_only() {
+        let plain = with_columns_above_and_below(Direction::LeftToRight);
+        let mirrored = with_columns_above_and_below(Direction::RightToLeft);
+        for (plain, mirrored) in [
+            (&plain.top, &mirrored.top),
+            (&plain.bottom, &mirrored.bottom),
+        ] {
+            assert_eq!(plain[0].course, Course::Forward);
+            assert_eq!(mirrored[0].course, Course::Backward);
+            // its groups are listed from its start either way
+            assert_eq!(row(mirrored), row(plain));
+        }
+        for layout in [&plain, &mirrored] {
+            for column in layout.left.iter().chain(&layout.right) {
+                assert_eq!(column.course, Course::Forward);
+            }
+        }
+    }
+
+    /// Every item of a menu as its id, its name's message id and its keys.
+    fn named(sections: &[Vec<MenuNode>], found: &mut Vec<(String, String, Vec<String>)>) {
+        for node in sections.iter().flatten() {
+            match node {
+                MenuNode::Item(item) => found.push((
+                    item.id.clone(),
+                    item.name.id().to_owned(),
+                    item.shortcuts
+                        .iter()
+                        .map(|chord| chord.key.clone())
+                        .collect(),
+                )),
+                MenuNode::Menu(menu) => named(&menu.sections, found),
+            }
+        }
+    }
+
+    fn find(found: &[(String, String, Vec<String>)], id: &str) -> (String, Vec<String>) {
+        let (_, name, keys) = found.iter().find(|(item, ..)| item == id).unwrap();
+        (name.clone(), keys.clone())
+    }
+
+    #[test]
+    fn a_backward_columns_moves_and_keys_go_the_way_they_say_on_screen() {
+        for (direction, earlier, later, larger, smaller) in [
+            (
+                Direction::LeftToRight,
+                "dock-left",
+                "dock-right",
+                "Right",
+                "Left",
+            ),
+            (
+                Direction::RightToLeft,
+                "dock-right",
+                "dock-left",
+                "Left",
+                "Right",
+            ),
+        ] {
+            let layout = with_columns_above_and_below(direction);
+            let Holds::Panels { groups, .. } = &layout.bottom[0].holds else {
+                panic!("the column below holds panels");
+            };
+            let mut found = Vec::new();
+            named(&groups[0].panels[0].menu, &mut found);
+            assert_eq!(find(&found, "group-earlier").0, earlier, "{direction:?}");
+            assert_eq!(find(&found, "group-later").0, later, "{direction:?}");
+            let mut found = Vec::new();
+            named(&groups[0].resize, &mut found);
+            assert_eq!(find(&found, "larger").1, [larger], "{direction:?}");
+            assert_eq!(find(&found, "smaller").1, [smaller], "{direction:?}");
         }
     }
 }
