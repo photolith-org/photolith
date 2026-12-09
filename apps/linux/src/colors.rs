@@ -42,20 +42,29 @@ mod imp {
         fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
             let corner = corner(widget);
             let side = side(widget).min(width).min(height);
-            let (x, y) = ((width - side) / 2, (height - side) / 2);
+            let (left, top) = ((width - side) / 2, (height - side) / 2);
             let swatch = side - corner;
+            // the mirror image in right-to-left text: the foreground in the top right corner
+            let mirrored = widget.direction() == gtk::TextDirection::Rtl;
             let mut children =
                 std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
-            let mut place = |x: i32, y: i32, size: i32| {
+            let mut place = |across: i32, down: i32, size: i32| {
+                let across = if mirrored {
+                    side - across - size
+                } else {
+                    across
+                };
                 if let Some(child) = children.next() {
-                    child.size_allocate(&gtk::Allocation::new(x, y, size, size), -1);
+                    let area = gtk::Allocation::new(left + across, top + down, size, size);
+                    child.size_allocate(&area, -1);
                 }
             };
-            // Child order: background, foreground, swap (top-right), reset (bottom-left).
-            place(x + corner, y + corner, swatch);
-            place(x, y, swatch);
-            place(x + swatch, y, corner);
-            place(x, y + swatch, corner);
+            // Child order, with each child's corner in left-to-right: background, foreground,
+            // swap (top-right), reset (bottom-left).
+            place(corner, corner, swatch);
+            place(0, 0, swatch);
+            place(swatch, 0, corner);
+            place(0, swatch, corner);
         }
     }
 
