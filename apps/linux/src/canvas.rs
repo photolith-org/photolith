@@ -53,6 +53,9 @@ mod imp {
         /// Whether a key was down when the focus came, with no press on the canvas since and no
         /// fading of the visible focus.
         pub(super) keyed: Cell<bool>,
+        /// Since when every draw has shown a complete frame with every tile it lists.
+        #[cfg(feature = "devtools")]
+        pub(super) sharp_since: Cell<Option<std::time::Instant>>,
     }
 
     #[glib::object_subclass]
@@ -388,6 +391,17 @@ impl Canvas {
         self.imp().glass.borrow().clone()
     }
 
+    #[cfg(feature = "devtools")]
+    pub(crate) fn document(&self) -> Option<DocumentId> {
+        self.imp().document.get()
+    }
+
+    /// Since when every draw has shown a complete frame with every tile it lists, if the last did.
+    #[cfg(feature = "devtools")]
+    pub(crate) fn sharp_since(&self) -> Option<std::time::Instant> {
+        self.imp().sharp_since.get()
+    }
+
     pub(crate) fn show_spans(&self, across: ScrollSpan, down: ScrollSpan) {
         self.imp().spans.set(Some([across, down]));
         self.follow();
@@ -562,6 +576,13 @@ impl Canvas {
             snapshot.append_texture(texture, area);
         }
         snapshot.restore();
+        #[cfg(feature = "devtools")]
+        {
+            let whole = frame.complete && sharp.len() == frame.tiles.len();
+            let since = self.imp().sharp_since.get();
+            let since = whole.then(|| since.unwrap_or_else(std::time::Instant::now));
+            self.imp().sharp_since.set(since);
+        }
         self.imp().glass.replace(glass);
         textures.retain(|key, _| listed.contains(key));
         if waiting {

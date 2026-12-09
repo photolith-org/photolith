@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use photolith::memory::MemoryStore;
 use photolith::{
-    App, Change, Command, DocumentId, Environment, FileToken, Files, Setup, SystemClock, ZoomChange,
+    App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, InputEvent, Modifiers,
+    Pinch, Position, Scroll, ScrollUnit, Setup, SystemClock, ZoomChange,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -29,13 +30,20 @@ struct Plan {
     viewport: [u32; 2],
     runs: usize,
     pans: usize,
+    /// Pinch updates on the way in, and as many on the way back out.
+    sweep: u32,
+    /// Wheel notches in a spin.
+    spin: u32,
 }
 
-/// 4K viewport, odd run count for exact median, full round-trip pan count.
+/// 4K viewport, odd run count for exact median, full round-trip pan count, a pinch of half a
+/// second each way and a spin of half a second.
 const PLAN: Plan = Plan {
     viewport: [3840, 2160],
     runs: 7,
     pans: 4 * TURN,
+    sweep: 120,
+    spin: 15,
 };
 
 /// Zoom percentages spanning >100%, 100%, exact mip levels, and in-between levels.
@@ -48,6 +56,10 @@ const STEP: f64 = 64.0;
 const TURN: usize = 80;
 /// A fast pointer's pace, 250 Hz. Chosen.
 const PACE: Duration = Duration::from_millis(4);
+/// How far a pinch zooms in before it comes back: two octaves. Chosen.
+const REACH: f64 = 4.0;
+/// Time between the notches of a quick spin of the wheel. Chosen.
+const SPIN_PACE: Duration = Duration::from_millis(30);
 const PATIENCE: Duration = Duration::from_secs(60);
 /// Simulated 16 GiB RAM (fits two 80 MP test images).
 const MEMORY: u64 = 16 << 30;
@@ -248,6 +260,115 @@ impl Bench {
         self.close_beside(document)?;
         Ok(shown)
     }
+
+    fn input(&self, document: DocumentId, event: InputEvent) -> Result<()> {
+        match self.app.input(document, vec![event]) {
+            Ok(()) => Ok(()),
+            Err(refused) => Err(format!("input was refused: {refused:?}").into()),
+        }
+    }
+
+    fn zoom_of(&self, document: DocumentId) -> Option<f64> {
+        let views = self.app.board().view().state;
+        let view = views.views.iter().find(|view| view.document == document)?;
+        Some(view.zoom)
+    }
+
+    /// Zooms to `AWAY`, by way of 100% when the view is there already, so the zoom changes.
+    fn away(&self, document: DocumentId) -> Result<()> {
+        let there = |zoom: f64| (zoom * 100.0 - AWAY).abs() < 1e-9;
+        if self.zoom_of(document).is_some_and(there) {
+            self.zoom(document, 100.0)?;
+        }
+        self.zoom(document, AWAY)?;
+        Ok(())
+    }
+
+    /// Each update of a pinch that zooms in by `REACH` and back out, until a frame shows it; and
+    /// the pinch's end, until the image is sharp.
+    fn pinch(
+        &self,
+        document: DocumentId,
+        center: Position,
+        sweep: u32,
+    ) -> Result<(Vec<Duration>, Duration)> {
+        let board = self.app.board();
+        self.input(document, InputEvent::Pinch(Pinch::Begin))?;
+        let mut updates = Vec::new();
+        for step in 1..=2 * sweep {
+            let along = step.min(2 * sweep - step);
+            let scale = REACH.powf(f64::from(along) / f64::from(sweep));
+            let before = board.frame(document).ok_or("nothing is shown")?;
+            let start = Instant::now();
+            self.input(document, InputEvent::Pinch(Pinch::Update { scale, center }))?;
+            self.wait("a pinch's update", || {
+                board
+                    .frame(document)
+                    .is_some_and(|frame| !Arc::ptr_eq(&frame, &before))
+            })?;
+            updates.push(start.elapsed());
+            thread::sleep(PACE);
+        }
+        let start = Instant::now();
+        self.input(document, InputEvent::Pinch(Pinch::End))?;
+        self.wait("a pinch's sharp image", || self.sharp(document))?;
+        Ok((updates, start.elapsed()))
+    }
+
+    /// One notch of the wheel zooming in about `center`, until shown and until sharp.
+    fn notch(&self, document: DocumentId, center: Position) -> Result<Shown> {
+        let board = self.app.board();
+        let before: Arc<Frame> = board.frame(document).ok_or("nothing is shown")?;
+        let start = Instant::now();
+        self.input(document, notch_in(center))?;
+        self.wait("a notch's zoom", || {
+            board
+                .frame(document)
+                .is_some_and(|frame| !Arc::ptr_eq(&frame, &before))
+        })?;
+        let first = start.elapsed();
+        self.wait("a notch's sharp image", || self.sharp(document))?;
+        let sharp = start.elapsed();
+        Ok(Shown { first, sharp })
+    }
+
+    /// A quick spin of the wheel zooming in about `center`, from its last notch until the image
+    /// is sharp. The notches before the last are handled within the spin's pace, so the zoom and
+    /// the frame read before the last one sends are theirs; the core publishes a zoom before the
+    /// frame that shows it.
+    fn spin(&self, document: DocumentId, center: Position, notches: u32) -> Result<Duration> {
+        for _ in 1..notches {
+            self.input(document, notch_in(center))?;
+            thread::sleep(SPIN_PACE);
+        }
+        let board = self.app.board();
+        let zoom = self.zoom_of(document);
+        let frame: Arc<Frame> = board.frame(document).ok_or("nothing is shown")?;
+        let start = Instant::now();
+        self.input(document, notch_in(center))?;
+        self.wait("a spin's last zoom", || {
+            self.zoom_of(document) != zoom
+                && board
+                    .frame(document)
+                    .is_some_and(|shown| !Arc::ptr_eq(&shown, &frame))
+        })?;
+        self.wait("a spin's sharp image", || self.sharp(document))?;
+        Ok(start.elapsed())
+    }
+}
+
+/// A notch of the wheel with Alt, which zooms in about `at`.
+fn notch_in(at: Position) -> InputEvent {
+    InputEvent::Scroll(Scroll {
+        unit: ScrollUnit::Wheel,
+        dx: 0.0,
+        dy: -1.0,
+        at,
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    })
 }
 
 fn measure(files: Arc<dyn Files>, plan: &Plan) -> Result<Vec<Line>> {
@@ -285,6 +406,33 @@ fn measure(files: Arc<dyn Files>, plan: &Plan) -> Result<Vec<Line>> {
         bench.zoom(document, 100.0)?;
     }
     lines.extend(both("Pan at 100% while opening", &busy));
+
+    let [width, height] = plan.viewport;
+    let center = Position {
+        x: f64::from(width) / 2.0,
+        y: f64::from(height) / 2.0,
+    };
+    let mut updates = Vec::new();
+    let mut ends = Vec::new();
+    for _ in 0..plan.runs {
+        bench.away(document)?;
+        let (each, end) = bench.pinch(document, center, plan.sweep)?;
+        updates.extend(each);
+        ends.push(end);
+    }
+    lines.push(Line::new("Pinch update, until shown", updates));
+    lines.push(Line::new("Pinch end, until sharp", ends));
+
+    let mut notches = Vec::new();
+    let mut spins = Vec::new();
+    for _ in 0..plan.runs {
+        bench.away(document)?;
+        notches.push(bench.notch(document, center)?);
+        bench.away(document)?;
+        spins.push(bench.spin(document, center, plan.spin)?);
+    }
+    lines.extend(both("Wheel notch", &notches));
+    lines.push(Line::new("Wheel spin's last notch, until sharp", spins));
     Ok(lines)
 }
 
@@ -360,21 +508,36 @@ mod tests {
             viewport: [400, 300],
             runs: 2,
             pans: 5,
+            sweep: 3,
+            spin: 3,
         };
         let lines = measure(Arc::new(Image(image)), &plan).unwrap();
-        let (busy, planned) = lines.split_at(1 + 2 * ZOOMS.len() + 2);
-        for line in busy.iter().take(1 + 2 * ZOOMS.len()) {
-            assert_eq!(line.times.len(), 2, "{}", line.what);
-        }
-        for line in &busy[1 + 2 * ZOOMS.len()..] {
-            assert_eq!(line.times.len(), 5, "{}", line.what);
-        }
-        let [shown, sharp] = planned else {
-            panic!("{} lines for pans while opening", planned.len());
+        let times = |what: &str| {
+            let line = lines.iter().find(|line| line.what == what);
+            line.unwrap_or_else(|| panic!("no line {what}")).times.len()
         };
-        assert_eq!(shown.times.len(), sharp.times.len());
-        for pair in lines[1..].chunks(2) {
-            assert!(pair[0].at(50) <= pair[1].at(50), "{}", pair[0].what);
+        assert_eq!(times("Open, until sharp"), 2);
+        for percent in ZOOMS {
+            assert_eq!(times(&format!("Zoom to {percent}%, until sharp")), 2);
+        }
+        assert_eq!(times("Pan at 100%, until sharp"), 5);
+        assert_eq!(
+            times("Pan at 100% while opening, until shown"),
+            times("Pan at 100% while opening, until sharp")
+        );
+        assert_eq!(times("Pinch update, until shown"), 2 * 2 * 3);
+        assert_eq!(times("Pinch end, until sharp"), 2);
+        assert_eq!(times("Wheel notch, until sharp"), 2);
+        assert_eq!(times("Wheel spin's last notch, until sharp"), 2);
+        // a line until shown and the next until sharp, of the same event
+        let paired = |(shown, sharp): &(&Line, &Line)| {
+            let event = shown.what.strip_suffix("until shown");
+            event.is_some() && event == sharp.what.strip_suffix("until sharp")
+        };
+        let pairs: Vec<_> = lines.iter().zip(&lines[1..]).filter(paired).collect();
+        assert_eq!(pairs.len(), ZOOMS.len() + 3);
+        for (shown, sharp) in pairs {
+            assert!(shown.at(50) <= sharp.at(50), "{}", shown.what);
         }
         assert!(lines[0].at(0) > Duration::ZERO);
     }
