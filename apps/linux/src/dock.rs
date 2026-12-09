@@ -649,6 +649,9 @@ impl Build<'_> {
                 .icon_name(icon::named(grip))
                 .css_classes(["dimmed", class::GRIP])
                 .build();
+            // its alignment is a screen side, as the bar's order is; it does not take the bar's
+            // direction by itself
+            grip.set_direction(gtk::TextDirection::Ltr);
             // Keep the toggle button at the outer window edge and the drag grip opposite it.
             let (first, last, toward): (&gtk::Widget, &gtk::Widget, _) = if flank.after_documents()
             {
