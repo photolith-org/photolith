@@ -25,10 +25,12 @@
     <file compressed="true">photolith-compass-symbolic.svg</file>
     <file compressed="true">photolith-contrast-symbolic.svg</file>
     <file compressed="true">photolith-corner-symbolic.svg</file>
+    <file compressed="true">photolith-corner-symbolic-rtl.svg</file>
     <file compressed="true">photolith-crop-symbolic.svg</file>
     <file compressed="true">photolith-crop-perspective-symbolic.svg</file>
     <file compressed="true">photolith-crosshair-symbolic.svg</file>
     <file compressed="true">photolith-default-colors-symbolic.svg</file>
+    <file compressed="true">photolith-default-colors-symbolic-rtl.svg</file>
     <file compressed="true">photolith-diamond-minus-symbolic.svg</file>
     <file compressed="true">photolith-diamond-plus-symbolic.svg</file>
     <file compressed="true">photolith-dodge-symbolic.svg</file>
@@ -102,6 +104,7 @@
     <file compressed="true">photolith-stamp-symbolic.svg</file>
     <file compressed="true">photolith-sticky-note-symbolic.svg</file>
     <file compressed="true">photolith-swap-colors-symbolic.svg</file>
+    <file compressed="true">photolith-swap-colors-symbolic-rtl.svg</file>
     <file compressed="true">photolith-swatch-book-symbolic.svg</file>
     <file compressed="true">photolith-tangent-symbolic.svg</file>
     <file compressed="true">photolith-text-select-symbolic.svg</file>

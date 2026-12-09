@@ -3,9 +3,11 @@
 
 //! Dock drag-and-drop hit testing, drop indicators, and drag previews.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
-use super::{ColumnEntry, GroupEntry, Holds, LayoutState};
+use super::{ColumnEntry, Course, GroupEntry, Holds, LayoutState};
 use crate::text::Text;
 use crate::toolbox::TOOLS_ICON;
 use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId};
@@ -47,6 +49,14 @@ impl Bounds {
             Runs::Across => (self.x, self.x + self.width),
         }
     }
+
+    /// The rectangle as a mirror along the middle of an area `width` wide shows it.
+    fn mirrored(self, width: f64) -> Self {
+        Self {
+            x: width - self.x - self.width,
+            ..self
+        }
+    }
 }
 
 /// Pointer coordinates in device-independent pixels relative to the queried widget.
@@ -58,6 +68,16 @@ pub struct Pointer {
     pub y: f64,
 }
 
+impl Pointer {
+    /// The point as a mirror along the middle of an area `width` wide shows it.
+    fn mirrored(self, width: f64) -> Self {
+        Self {
+            x: width - self.x,
+            ..self
+        }
+    }
+}
+
 /// Measured column geometry in column-local device-independent pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColumnShape {
@@ -67,8 +87,40 @@ pub struct ColumnShape {
     pub width: f64,
     /// Column height.
     pub height: f64,
-    /// Panel group bounds in display order (empty for the tool strip).
+    /// Panel group bounds from the column's start (empty for the tool strip).
     pub groups: Vec<GroupShape>,
+}
+
+impl ColumnShape {
+    /// The column as a mirror along its middle shows it, where a backward column runs forward.
+    fn mirrored(&self) -> Self {
+        let width = self.width;
+        let groups = self
+            .groups
+            .iter()
+            .map(|group| GroupShape {
+                group: group.group,
+                bounds: group.bounds.mirrored(width),
+                tabs: group.tabs.as_ref().map(|row| TabRow {
+                    bounds: row.bounds.mirrored(width),
+                    gaps: row
+                        .gaps
+                        .iter()
+                        .map(|gap| TabGap {
+                            x: width - gap.x,
+                            ..*gap
+                        })
+                        .collect(),
+                }),
+            })
+            .collect();
+        Self {
+            column: self.column,
+            width,
+            height: self.height,
+            groups,
+        }
+    }
 }
 
 /// Measured stage geometry in stage-local device-independent pixels.
@@ -143,6 +195,24 @@ pub enum Mark {
         /// Inner stroke thickness in device-independent pixels.
         width: f64,
     },
+}
+
+impl Mark {
+    /// The mark as a mirror along the middle of an area `width` wide shows it.
+    fn mirrored(self, width: f64) -> Self {
+        match self {
+            Self::Line { bounds } => Self::Line {
+                bounds: bounds.mirrored(width),
+            },
+            Self::Ring {
+                bounds,
+                width: line,
+            } => Self::Ring {
+                bounds: bounds.mirrored(width),
+                width: line,
+            },
+        }
+    }
 }
 
 /// Drag-preview badge content.
@@ -242,8 +312,25 @@ impl LayoutState {
     ) -> Option<Landing> {
         let (entry, runs) = self.column(shape.column)?;
         let grouped = !self.is_tools(item);
+        let width = shape.width;
+        let whole = Bounds {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height: shape.height,
+        };
+        // asked as measured: a mirror turns a span's open and closed ends round
+        if !whole.contains(at) {
+            return None;
+        }
+        // a backward column is read in its mirror image, where it runs forward
+        let (seen, at) = match entry.course {
+            Course::Forward => (Cow::Borrowed(shape), at),
+            Course::Backward => (Cow::Owned(shape.mirrored()), at.mirrored(width)),
+        };
+        let shape: &ColumnShape = &seen;
         let line = |bounds| Mark::Line { bounds };
-        Some(match spot(shape, runs, grouped, at)? {
+        let landing = match spot(shape, runs, grouped, at)? {
             Spot::Beside(order) => {
                 let to = match order {
                     Order::Before => entry.flanks.before,
@@ -295,6 +382,13 @@ impl LayoutState {
                     },
                 }
             }
+        };
+        Some(match entry.course {
+            Course::Forward => landing,
+            Course::Backward => Landing {
+                mark: landing.mark.mirrored(width),
+                ..landing
+            },
         })
     }
 
@@ -431,16 +525,8 @@ impl LayoutState {
     }
 }
 
+/// Where a part dropped at `at`, a point over the column, would go.
 fn spot(shape: &ColumnShape, runs: Runs, grouped: bool, at: Pointer) -> Option<Spot> {
-    let whole = Bounds {
-        x: 0.0,
-        y: 0.0,
-        width: shape.width,
-        height: shape.height,
-    };
-    if !whole.contains(at) {
-        return None;
-    }
     let (along, across, thickness) = match runs {
         Runs::Down => (at.y, at.x, shape.width),
         Runs::Across => (at.x, at.y, shape.height),
@@ -557,10 +643,11 @@ fn side(documents: Bounds, at: Pointer) -> Option<Side> {
 mod tests {
     use super::{
         Bounds, ColumnBounds, ColumnShape, GroupShape, LINE, Landing, Mark, Order, Pointer, Runs,
-        Side, Spot, StageShape, TabGap, TabRow, boundary, side, spot,
+        Side, Spot, StageShape, TabGap, TabRow, beside, boundary, side, spot,
     };
     use crate::catalog::Catalog;
     use crate::command::Direction;
+    use crate::layout::tests::with_columns_above_and_below;
     use crate::layout::{Holds, LayoutState, desktop};
     use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId, Workspace};
 
@@ -652,7 +739,6 @@ mod tests {
         assert_eq!(spot_in(&shape, true, 150.0, 200.0), Some(Spot::Into(0)));
         assert_eq!(spot_in(&shape, true, 150.0, 350.0), Some(Spot::Tabs(1)));
         assert_eq!(spot_in(&shape, true, 150.0, 450.0), Some(Spot::Into(1)));
-        assert_eq!(spot_in(&shape, true, 150.0, 700.0), None);
     }
 
     #[test]
@@ -794,6 +880,9 @@ mod tests {
                 width: LINE,
             }
         );
+        // past the column's end: nowhere
+        let landing = layout.landing_in_column(layers, &shape, GAP, at(150.0, 700.0));
+        assert_eq!(landing, None);
     }
 
     #[test]
@@ -948,6 +1037,101 @@ mod tests {
                 group: GroupId(9999)
             }),
             None
+        );
+    }
+
+    #[test]
+    fn a_backward_column_takes_a_drop_as_its_mirror_image_would() {
+        let layout = with_columns_above_and_below(Direction::RightToLeft);
+        let entry = &layout.bottom[0];
+        let Holds::Panels { groups, .. } = &entry.holds else {
+            panic!("the column below holds panels");
+        };
+        // laid out from the right: its first group on the right, its second on the left, each
+        // with its tab at its right end and the gaps measured from there
+        let group = |group, x: f64| GroupShape {
+            group,
+            bounds: bounds(x, 0.0, 300.0, 300.0),
+            tabs: Some(TabRow {
+                bounds: bounds(x, 0.0, 300.0, 40.0),
+                gaps: vec![
+                    TabGap {
+                        index: 0,
+                        x: x + 300.0,
+                    },
+                    TabGap {
+                        index: 1,
+                        x: x + 220.0,
+                    },
+                ],
+            }),
+        };
+        let shape = ColumnShape {
+            column: entry.id,
+            width: 600.0,
+            height: 300.0,
+            groups: vec![group(groups[0].id, 300.0), group(groups[1].id, 0.0)],
+        };
+        let history = DockItem::Panel {
+            panel: crate::layout::Panel::History,
+        };
+        let land = |x, y| layout.landing_in_column(history, &shape, GAP, at(x, y));
+        let between = |index, x| {
+            Some(Landing {
+                to: DockPlace::Group {
+                    column: entry.id,
+                    index,
+                },
+                mark: Mark::Line {
+                    bounds: bounds(x, 0.0, LINE, 300.0),
+                },
+            })
+        };
+        // before the first group at the right end, after the last at the left one, its very first
+        // pixel too; between the two from either side of their seam
+        assert_eq!(land(595.0, 150.0), between(0, 598.5));
+        assert_eq!(land(5.0, 150.0), between(2, -1.5));
+        assert_eq!(land(0.0, 150.0), between(2, -1.5));
+        assert_eq!(land(305.0, 150.0), between(1, 298.5));
+        assert_eq!(land(295.0, 150.0), between(1, 298.5));
+        // just past its right end: nowhere
+        assert_eq!(land(600.0, 150.0), None);
+        // near its long sides beside it, the line as long as the column
+        for (y, order, to) in [
+            (5.0, Order::Before, entry.flanks.before),
+            (295.0, Order::After, entry.flanks.after),
+        ] {
+            let mark = Mark::Line {
+                bounds: beside(&shape, Runs::Across, GAP, order),
+            };
+            assert_eq!(land(150.0, y), Some(Landing { to, mark }));
+        }
+        // among the first group's tabs at the gap nearest the pointer, marked where it stands
+        assert_eq!(
+            land(530.0, 20.0),
+            Some(Landing {
+                to: DockPlace::Tab {
+                    group: groups[0].id,
+                    index: 1,
+                },
+                mark: Mark::Line {
+                    bounds: bounds(518.5, 0.0, LINE, 40.0),
+                },
+            })
+        );
+        // on the left body into the second group, ringed where it stands
+        assert_eq!(
+            land(150.0, 150.0),
+            Some(Landing {
+                to: DockPlace::Tab {
+                    group: groups[1].id,
+                    index: groups[1].panels.len(),
+                },
+                mark: Mark::Ring {
+                    bounds: bounds(0.0, 0.0, 300.0, 300.0),
+                    width: LINE,
+                },
+            })
         );
     }
 }

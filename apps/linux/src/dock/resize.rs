@@ -282,10 +282,16 @@ pub(super) fn groups(
         }));
     });
     let ended = Rc::clone(&start);
+    // a separator stands at its group's end, on the group's left where groups run leftward
+    let sign = if layout.leftward(body.upcast_ref()) {
+        -1.0
+    } else {
+        1.0
+    };
     let size_at = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
         let press = start.get()?;
         let moved = pointer(drag, dx, dy, runs).map_or(0.0, |now| now - press.at);
-        let size = whole(f64::from(press.size) + moved);
+        let size = whole(f64::from(press.size) + sign * moved);
         Some((press, sizes.kept(Resizable::Group, size, press.most)))
     };
     let (resized, size) = (layout.clone(), size_at.clone());

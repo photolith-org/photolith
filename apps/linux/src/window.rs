@@ -75,6 +75,9 @@ impl Window {
             .child(&open)
             .vexpand(true)
             .build();
+        // Its margins are the stage's screen sides (`Covers`); the text inside still follows the
+        // language, as a widget without a direction of its own takes the default one.
+        empty.set_direction(gtk::TextDirection::Ltr);
         let center = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)

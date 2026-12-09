@@ -149,9 +149,16 @@ impl Drag {
             if let Some(Chip { icons, name }) = shown.and_then(|(item, layout)| layout.chip(item)) {
                 let chip = chip(&icons, name.as_str());
                 gtk::DragIcon::for_drag(started).set_child(Some(&chip));
-                // Anchor hotspot on the first icon (measured inside DragIcon to include shadow margins).
+                // Anchor hotspot on the first icon (measured inside DragIcon to include shadow margins),
+                // which leads the chip from its right end in right-to-left text.
                 let middle = chip.measure(gtk::Orientation::Vertical, -1).1 / 2;
-                started.set_hotspot(middle, middle);
+                let along = match chip.direction() {
+                    gtk::TextDirection::Rtl => {
+                        chip.measure(gtk::Orientation::Horizontal, -1).1 - middle
+                    }
+                    _ => middle,
+                };
+                started.set_hotspot(along, middle);
             }
         });
         let drag = Rc::clone(self);

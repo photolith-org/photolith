@@ -3,7 +3,7 @@
 
 //! Context menus for dock columns, panel groups, and resize handles.
 
-use super::{Around, Fold};
+use super::{Around, Course, Fold};
 use super::{Resizable, Way};
 use crate::catalog::Catalog;
 use crate::command::Command;
@@ -22,6 +22,7 @@ pub(super) struct Spot {
     pub(super) edge: Edge,
     pub(super) index: usize,
     pub(super) count: usize,
+    pub(super) course: Course,
 }
 
 impl Spot {
@@ -74,7 +75,9 @@ impl<'a> Menus<'a> {
 
     pub(super) fn column(&self, id: ColumnId, spot: Spot) -> Vec<Vec<MenuNode>> {
         let item = DockItem::Column { column: id };
-        let Spot { edge, index, count } = spot;
+        let Spot {
+            edge, index, count, ..
+        } = spot;
         // Pre-move indices include the column itself, so shifting outward targets `index + 2`.
         let toward = index.checked_sub(1);
         let away = (index + 1 < count).then_some(index + 2);
@@ -190,9 +193,11 @@ impl<'a> Menus<'a> {
         let item = DockItem::Group { group: group.id };
         let (column, index, count) = (at.column, at.index, at.groups.len());
         let within = |index: Option<usize>| index.map(|index| DockPlace::Group { column, index });
-        let (up, down) = match at.spot.edge {
-            Edge::Start | Edge::End => (Message::DockUp {}, Message::DockDown {}),
-            Edge::Top | Edge::Bottom => (Message::DockLeft {}, Message::DockRight {}),
+        // named by the way each move goes on screen
+        let (toward_start, toward_end) = match (at.spot.edge, at.spot.course) {
+            (Edge::Start | Edge::End, _) => (Message::DockUp {}, Message::DockDown {}),
+            (_, Course::Forward) => (Message::DockLeft {}, Message::DockRight {}),
+            (_, Course::Backward) => (Message::DockRight {}, Message::DockLeft {}),
         };
         let (before, after) = neighbors(self.columns.iter(), |(id, _)| *id == column);
         let join = |other: Option<&(ColumnId, &[Group])>| {
@@ -205,8 +210,8 @@ impl<'a> Menus<'a> {
         let later = within((index + 1 < count).then_some(index + 2));
         vec![
             vec![
-                self.step("group-earlier", &up, item, earlier),
-                self.step("group-later", &down, item, later),
+                self.step("group-earlier", &toward_start, item, earlier),
+                self.step("group-later", &toward_end, item, later),
             ],
             vec![
                 self.step(

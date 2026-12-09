@@ -21,6 +21,8 @@ struct SlotView {
     button: gtk::ToggleButton,
     icon: gtk::Image,
     front: Rc<Cell<Tool>>,
+    /// The list of the slot's tools, when it holds more than one.
+    list: Option<gtk::Popover>,
 }
 
 pub(crate) struct ToolStrip {
@@ -31,6 +33,8 @@ pub(crate) struct ToolStrip {
     views: RefCell<Vec<SlotView>>,
     /// Lanes and the way the strip runs, as last laid out: one value, so both are recorded.
     arranged: Cell<(Lanes, gtk::Orientation)>,
+    /// The side of its slot a list opens on, set in place so the slots outlast a move.
+    opens: Cell<gtk::PositionType>,
 }
 
 impl ToolStrip {
@@ -47,6 +51,7 @@ impl ToolStrip {
             built: RefCell::default(),
             views: RefCell::default(),
             arranged: Cell::new((Lanes::One, gtk::Orientation::Vertical)),
+            opens: Cell::new(gtk::PositionType::Right),
         }
     }
 
@@ -66,10 +71,18 @@ impl ToolStrip {
         self.sync();
     }
 
-    pub(crate) fn arrange(&self, lanes: Lanes, runs: gtk::Orientation) {
+    /// Lays the strip out in `lanes` along `runs`, with each slot's list opening on the `opens`
+    /// side of it.
+    pub(crate) fn arrange(&self, lanes: Lanes, runs: gtk::Orientation, opens: gtk::PositionType) {
+        let moved = self.opens.replace(opens) != opens;
         if self.arranged.replace((lanes, runs)) != (lanes, runs) {
             self.rebuild();
             self.sync();
+        } else if moved {
+            let views = self.views.borrow();
+            for list in views.iter().filter_map(|view| view.list.as_ref()) {
+                list.set_position(opens);
+            }
         }
     }
 
@@ -97,7 +110,7 @@ impl ToolStrip {
         let views = (0..)
             .zip(&state.slots)
             .map(|(index, slot)| {
-                let view = slot_view(slot, state.more.as_str());
+                let view = slot_view(slot, state.more.as_str(), self.opens.get());
                 put(
                     &self.slots,
                     view.button.upcast_ref(),
@@ -153,7 +166,7 @@ fn shape(state: &ToolsState) -> ToolsState {
     shape
 }
 
-fn slot_view(slot: &SlotEntry, more: &str) -> SlotView {
+fn slot_view(slot: &SlotEntry, more: &str, opens: gtk::PositionType) -> SlotView {
     let image = gtk::Image::new();
     let face = gtk::Overlay::builder().child(&image).build();
     if slot.tools.len() > 1 {
@@ -180,8 +193,8 @@ fn slot_view(slot: &SlotEntry, more: &str) -> SlotView {
         button.set_active(!button.is_active());
         bridge::send(Command::ToolSelect { tool: tool.get() });
     });
-    if slot.tools.len() > 1 {
-        let list = tool_list(slot);
+    let list = (slot.tools.len() > 1).then(|| {
+        let list = tool_list(slot, opens);
         context::opens(&list, &button, &button);
         let hold = gtk::GestureLongPress::new();
         let shown = list.downgrade();
@@ -191,11 +204,13 @@ fn slot_view(slot: &SlotEntry, more: &str) -> SlotView {
             }
         });
         button.add_controller(hold);
-    }
+        list
+    });
     SlotView {
         button,
         icon: image,
         front,
+        list,
     }
 }
 
@@ -212,11 +227,11 @@ pub(crate) fn control_button(entry: &ControlEntry) -> gtk::Button {
     button
 }
 
-fn tool_list(slot: &SlotEntry) -> gtk::Popover {
+fn tool_list(slot: &SlotEntry, opens: gtk::PositionType) -> gtk::Popover {
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let popover = gtk::Popover::builder()
         .child(&rows)
-        .position(gtk::PositionType::Right)
+        .position(opens)
         .css_classes(["menu"])
         .build();
     for entry in &slot.tools {

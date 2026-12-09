@@ -1,0 +1,4 @@
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- made by `cargo xtask icons` from design/icons/corner-rtl.svg -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path d="M2 21L2 16L2.028 15.764L2.109 15.546L2.239 15.351L2.41 15.192L2.617 15.076L2.846 15.012L3.079 15.003L3.309 15.049L3.521 15.146L3.707 15.293L8.707 20.293L8.854 20.479L8.951 20.691L8.997 20.921L8.988 21.154L8.924 21.383L8.808 21.59L8.649 21.761L8.454 21.891L8.236 21.972L8 22L3 22L2.735 21.965L2.501 21.867L2.293 21.707L2.133 21.499L2.035 21.265ZM4 18.414L4 20L5.586 20Z"/></svg>
