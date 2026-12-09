@@ -405,7 +405,7 @@ impl Build<'_> {
     fn tools(&self, column: &ColumnEntry, lanes: Lanes, flank: Flank) -> Built {
         let button = toggle(&column.toggle);
         let (tools, runs) = (&self.dock.tools, flank.runs());
-        tools.arrange(lanes, runs);
+        tools.arrange(lanes, runs, flank.toward_documents());
         let bar = self.bar(column.id, &button, flank, lanes == Lanes::Two);
         let slots = scroller(tools.slots(), runs).upcast();
         let panel = panel(
