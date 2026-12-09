@@ -46,6 +46,7 @@ UI  --commands (data)-->  app actor (single writer, own thread)
 ```
 
 - **One writer.** The actor owns all mutable application state; everything else reads immutable snapshots. The actor is a message loop. On native platforms it runs on its own thread; its API also lets a host drive it step by step, because the web build has no blocking threads. Its code is one type split by area into child modules ([0003](decisions/0003-application-actor.md)).
+- **Time** comes only from the clock service. State that waits for time, such as a view settling after a gesture, names when it is due, and the loop wakes then unless input comes first. Frames are built once per batch of inputs, so input that arrives together costs one frame.
 - **Commands** are plain serializable data with stable names. Document edits go through history. A handler validates everything in a command (ids exist, values in range, target allowed); a bad command is a typed error, never a panic, because later callers include other languages, scripts and tools.
 - The facade reports a protocol version, so an interface and a core that do not match fail clearly.
 - **Interactive edits** use begin, update, commit and cancel, so a drag is one history entry.
@@ -82,38 +83,43 @@ The core turns the composite into **screen tiles** and describes how to place th
 **Screen tiles**
 
 - A view has a document, zoom, pan, rotation, flip, viewport size in device pixels, scale factor and display profile.
-- For the current zoom and rotation the core lays a grid of fixed-size tiles (in device pixels) over the transformed document. Panning only changes which tiles are visible; zoom or rotation starts a new grid.
-- Producing a tile: read the composite at the mip level just above the needed resolution; resample (area or bilinear when reducing, nearest above 100%); draw the transparency checkerboard beneath; apply the display color transform; convert to the presenter's 8-bit premultiplied format.
-- Tiles are produced on the worker pool, visible ones first, and cached per grid. An edit invalidates only the screen tiles its dirty rectangle touches.
-- During a continuous gesture (pinch zoom, view rotation) the presenter transforms the earlier grid, and the core produces a new grid when the gesture pauses or ends.
+- A view **moves** while its zoom changes continuously: a pinch, a touchpad, a high-resolution wheel, or zoom steps closer together than `BURST` (160 ms). It is **still** once the gesture ends or pauses for `SETTLE` (120 ms), `BURST` after the last of the steps, and at once after a lone step, fit, 100% or a typed zoom. Panning leaves it as it is.
+- Still, a view shows its **exact grid**: tiles of `SCREEN_TILE` (256) device pixels at the view's zoom, drawn 1:1. The grid keeps the canvas's subpixel position from when it was made (its phase), so a pan by any amount moves it by whole pixels and keeps it; a zoom makes a new one. A tile shows, from 100% up, the document pixel under each device pixel's center; at a reduced level's own zoom, that level's pixels; below 100% otherwise, the average of the reduced level's pixels each device pixel covers, weighted by alpha. Then the display color transform, and the presenter's 8-bit premultiplied format.
+- Moving, a view shows a **reduced level**, stretched: the mip level nearest its zoom, held while the stretch stays within 0.72 to 1.6 so a gesture near a switch does not flip between two, and level 0 from 100% up. A level's tiles are its pixels with a gutter of `GUTTER` (2) pixels from their neighbors, the edge repeated at the canvas's edge, so stretched tiles meet without seams. Levels have stable grids: their tiles are made once and kept across gestures, at most 384 of them and a sixteenth of the memory limit, the least recently shown dropped first.
+- Each document has a **base**: the reduced level whose longer side is at most `BASE_EXTENT` (2048 device pixels), made in the background after opening and kept, so no part of the canvas waits empty. It stands in for every coarser level.
+- Tiles are produced on the worker pool, nearest the gesture's anchor first while the view moves and nearest its center when still; a task whose grid the view no longer wants is skipped. An edit invalidates only the screen tiles its dirty rectangle touches.
 
 **Frame description** (plain data, published per view)
 
 ```
 Frame {
-  grid:       id of the tile grid (changes with zoom and rotation)
-  origin:     where tile (0,0) sits in the viewport, integer device pixels
-  tiles:      [ { coord, version, size, pixels } ]   // only those ready; pixels is a shared buffer
-  base:       the whole canvas at low resolution, stretched, drawn first
-  stale:      tiles of up to two earlier grids, stretched, drawn over the base
-  canvas:     the part of the viewport the canvas covers; base and stale are drawn within it
-  glass:      the whole canvas very small and blurred, in a margin the blur spreads into;
-              what shows through translucent chrome
-  overlays:   [ shape ]                              // paths in device pixels, and a style
-  rulers:     { horizontal: [tick], vertical: [tick] }
-  cursor:     shape or named system cursor
+  layers:    [ { grid, filter, tiles: [ { key, clip, dest, pixels } ] } ]   // back to front
+  canvas:    the device pixels whose centers fall on the canvas
+  checker:   { light, dark, square, origin }   // laid under each tile that is not opaque
+  keep:      [ key ]                           // textures to keep though not listed now
+  glass:     the whole canvas very small and blurred, in a margin the blur spreads into;
+             what shows through translucent chrome
+  complete:  the view is still, and every visible tile of its exact grid is made
+  overlays:  [ shape ]                         // paths in device pixels, and a style
+  rulers:    { horizontal: [tick], vertical: [tick] }
+  cursor:    shape or named system cursor
 }
 ```
+
+- The layers: the base at the bottom; while the view moves, and for `RELEASE` (1 s) after its exact grid is complete, at most two **stand-ins** within an octave of its zoom (reduced levels, or the exact grid before), the one that fits worse first; the grid the view wants on top.
+- A tile's `key` names its pixels: grid, place in the grid and version. Its `clip` is the whole device pixels it alone covers, from grid lines that both neighbors round the same way, so tiles of a layer neither overlap nor leave cracks. Its `dest` is where the whole texture lies, gutter included: whole pixels 1:1, fractional while stretched. Its `pixels` are a shared buffer, with a flag that says whether every pixel is opaque.
+- `filter` says how to sample a layer: `exact` 1:1; `nearest` with the view and the layer both at 100% or above; `trilinear` where the layer is shrunk; `linear` where it is enlarged.
 
 **Presenter contract**
 
 - Pull, do not get pushed: the core only signals that a newer frame exists, and the presenter asks for the latest frame once per display refresh. Frames nobody drew are never queued.
-- Keep one texture per (grid, coord, version); drop textures for tiles no longer listed.
-- Spread texture creation over refreshes when many tiles arrive at once, current tiles first, so one refresh never carries the whole viewport.
-- Draw tiles at integer device-pixel positions without scaling; draw the base and the earlier grids stretched underneath while a new grid fills in.
+- Keep one texture per tile key, for the tiles the frame lists and those in `keep`; drop the rest.
+- Make textures within a budget of bytes per refresh, the bottom layer's first, then the other layers from the top down, each in the order listed; the rest wait for a later refresh, so one refresh never carries the whole viewport. A texture of an opaque tile is made in a format that says so, so the GPU skips what it hides.
+- Draw the layers back to front, each tile within its clip and sampled as its layer's filter says; a tile without a texture yet leaves what lies under it showing. Under a tile that is not opaque, lay the checkerboard within the clip first: squares of a fixed size on the screen, repeated from `checker.origin`.
+- Hold a new exact grid back, drawing the layers under it, until the frame is complete and every texture of the grid is made; then show it whole, and from then on as the frame lists it.
 - With transparency effects on, draw each chrome surface in its own color and the glass stretched over it by that surface's share ([0015](decisions/0015-transparency-effects.md)); never blur in the presenter.
 - Stroke overlay shapes with the styles below; draw ruler ticks and labels with the native text renderer.
-- Report viewport size, scale factor and display profile, and forward input. Nothing else.
+- Report viewport size, scale factor and display profile, and forward input, the end of a gesture included. Nothing else.
 
 **Overlay styles** (fixed, so every platform looks the same)
 
@@ -274,6 +280,7 @@ Every action should feel immediate. These rules make that true by construction; 
 | Command handler | Under 1 ms |
 | Pan | Follows the pointer in the same or the next refresh |
 | Zoom step | Stretched image at once; sharp image within about 100 ms on a 4K viewport |
+| Continuous zoom (pinch, touchpad, a spin of the wheel) | A new image every refresh while it moves; sharp image within about 100 ms of its end on a 4K viewport |
 | Brush stroke, pointer to pixel | Under about 30 ms on desktop |
 | Slider drag (opacity, blend mode) | A new image every refresh on a 4K viewport |
 | Undo, redo | Next refresh for the visible area |

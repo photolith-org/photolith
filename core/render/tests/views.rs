@@ -66,6 +66,8 @@ fn image() -> Pyramid {
     .unwrap()
 }
 
+/// What a presenter shows of `view` once it is still: its exact tiles 1:1, each laid over the
+/// checkerboard anchored at the canvas's corner.
 fn shown(image: &Pyramid, view: &View) -> Picture {
     let checker = Checker {
         light: [255, 255, 255],
@@ -73,12 +75,47 @@ fn shown(image: &Pyramid, view: &View) -> Picture {
         square: NonZeroU32::new(8).unwrap(),
     };
     let mut picture = Picture::filled(VIEWPORT.width, VIEWPORT.height, SURROUND);
-    for coord in view.visible() {
-        let tile = produce(image, &view.grid(), coord, checker).unwrap();
-        let position = view.position(coord);
-        picture.place(position.x, position.y, tile.width, &tile.pixels);
+    let grid = view.grid();
+    let placement = view.placement(Some(&grid));
+    let corner = placement.canvas().origin();
+    for coord in placement.visible(&grid, view.center()) {
+        let tile = produce(image, &grid, coord).unwrap();
+        let placed = placement.tile(&grid, coord).unwrap();
+        let (left, top) = (placed.clip.left(), placed.clip.top());
+        let width = tile.width;
+        let laid: Vec<u8> = tile
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .flat_map(|(index, pixel)| {
+                let index = u32::try_from(index).unwrap();
+                let x = left + i32::try_from(index % width).unwrap() - corner.x;
+                let y = top + i32::try_from(index / width).unwrap() - corner.y;
+                let square = i32::try_from(checker.square.get()).unwrap();
+                let light = (x.div_euclid(square) + y.div_euclid(square)) % 2 == 0;
+                let behind = if light { checker.light } else { checker.dark };
+                over(*pixel, behind)
+            })
+            .collect();
+        picture.place(left, top, width, &laid);
     }
     picture
+}
+
+/// A premultiplied pixel over an opaque one, rounded as a presenter rounds.
+fn over(pixel: [u8; 4], behind: [u8; 3]) -> [u8; 4] {
+    let uncovered = 255 - u32::from(pixel[3]);
+    let mix = |color: u8, under: u8| {
+        u8::try_from(u32::from(color) + (u32::from(under) * uncovered + 127) / 255).unwrap()
+    };
+    [
+        mix(pixel[0], behind[0]),
+        mix(pixel[1], behind[1]),
+        mix(pixel[2], behind[2]),
+        255,
+    ]
 }
 
 fn fit() -> View {

@@ -156,6 +156,8 @@ pub enum InputEvent {
     },
     /// Wheel or touchpad scroll.
     Scroll(Scroll),
+    /// The fingers on a touchpad lifted, ending a scroll.
+    ScrollEnd,
     /// Two-finger pinch gesture.
     Pinch(Pinch),
 }
@@ -188,7 +190,7 @@ impl InputEvent {
             Self::Pinch(Pinch::Update { scale, center }) => {
                 scale.is_finite() && *scale > 0.0 && position(center)
             }
-            Self::Pinch(Pinch::Begin | Pinch::End) => true,
+            Self::ScrollEnd | Self::Pinch(Pinch::Begin | Pinch::End) => true,
         }
     }
 }

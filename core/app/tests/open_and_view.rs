@@ -6,12 +6,30 @@
 #![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use photolith_app::memory::{MemoryFiles, MemoryStore};
+use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
-    App, Change, Command, DocumentId, Environment, FileToken, JobState, Position, Setup, Step,
-    Stepper, SystemClock, Topic, ZoomChange,
+    App, Change, Command, DocumentId, Environment, FileToken, Filter, Frame, JobState, LayerTile,
+    Position, Setup, Step, Stepper, SystemClock, Topic, ZoomChange,
 };
+
+/// A burst's time and more: a zoom step after this long comes on its own.
+const APART: Duration = Duration::from_millis(500);
+
+/// The tiles of the frame's last layer: the grid the view wants.
+fn shown(frame: &Frame) -> &[LayerTile] {
+    frame.layers.last().map_or(&[], |layer| &layer.tiles)
+}
+
+/// Whether the view is still and shows its exact grid, every tile made.
+fn sharp(frame: &Frame) -> bool {
+    frame.complete
+        && frame
+            .layers
+            .last()
+            .is_some_and(|layer| layer.filter == Filter::Exact)
+}
 
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -31,6 +49,7 @@ struct Scenario {
     app: App,
     stepper: Stepper,
     changes: Arc<Mutex<Vec<Change>>>,
+    clock: Arc<ManualClock>,
 }
 
 impl Scenario {
@@ -45,10 +64,11 @@ impl Scenario {
 
         let changes = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&changes);
+        let clock = Arc::new(ManualClock::default());
         let (app, stepper) = App::stepped(Setup {
             files: Arc::new(files),
             store: Arc::new(MemoryStore::default()),
-            clock: Arc::new(SystemClock::new()),
+            clock: Arc::clone(&clock) as _,
             memory: 8 << 30,
             environment: Environment::default(),
             log: "/logs/photolith.log".to_owned(),
@@ -58,7 +78,18 @@ impl Scenario {
             app,
             stepper,
             changes,
+            clock,
         }
+    }
+
+    /// Moves the clock on by `time` and handles what came due.
+    fn advance(&mut self, time: Duration) {
+        self.clock.advance(time);
+        self.settle();
+    }
+
+    fn frame(&self) -> Arc<Frame> {
+        self.app.board().frame(self.active()).unwrap()
     }
 
     fn send(&self, command: Command) {
@@ -140,8 +171,10 @@ fn an_opened_image_becomes_the_active_document_and_fills_its_view() {
     // 700 pixels fit into 500 at five sevenths; the view needs two tiles
     // across and one down.
     let frame = scenario.app.board().frame(entry.id).unwrap();
-    assert!(frame.stale.is_empty());
-    assert_eq!(frame.tiles.len(), 2);
+    assert!(sharp(&frame));
+    // the base under the view's own grid, and nothing standing in
+    assert_eq!(frame.layers.len(), 2);
+    assert_eq!(shown(&frame).len(), 2);
     let changes = scenario.changes.lock().unwrap();
     assert!(changes.contains(&Change::Topic(Topic::Documents)));
     assert!(changes.contains(&Change::Frame(entry.id)));
@@ -228,7 +261,7 @@ fn opening_an_open_file_again_switches_to_its_tab() {
 }
 
 #[test]
-fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
+fn a_zoom_step_shows_the_earlier_grid_stretched_until_the_new_one_is_made() {
     let mut scenario = Scenario::new();
     scenario.open("/pictures/wide.png");
     let document = scenario.active();
@@ -238,27 +271,36 @@ fn zooming_shows_the_old_tiles_stretched_until_the_new_ones_are_made() {
         height: 400,
     });
     scenario.settle();
-    let before = scenario.app.board().frame(document).unwrap();
+    let before = scenario.frame();
+    let earlier = before.layers.last().unwrap().grid;
 
+    // a step to a zoom no reduced level has, whose grid must be made
+    scenario.advance(APART);
     scenario.send(Command::ViewZoom {
         document,
-        change: ZoomChange::StepIn,
+        change: ZoomChange::Scale { factor: 1.2 },
         anchor: Some(Position { x: 250.0, y: 200.0 }),
     });
     scenario.stepper.step();
-    let during = scenario.app.board().frame(document).unwrap();
-    assert_ne!(during.grid, before.grid);
-    assert!(before.complete && !during.complete);
-    assert!(during.tiles.is_empty());
-    assert_eq!(during.stale.len(), before.tiles.len());
-    assert!(during.stale.iter().all(|tile| tile.grid == before.grid));
+    let during = scenario.frame();
+    assert!(sharp(&before) && !during.complete);
+    // the new grid, with nothing made yet, over the earlier one, stretched
+    let [_, stand_in, new] = &during.layers[..] else {
+        panic!("{:?}", during.layers.len());
+    };
+    assert_eq!(stand_in.grid, earlier);
+    assert_eq!(stand_in.tiles.len(), shown(&before).len());
+    assert_ne!(new.grid, earlier);
+    assert!(new.tiles.is_empty());
 
     scenario.settle();
-    let after = scenario.app.board().frame(document).unwrap();
-    assert!(after.complete);
-    assert!(after.stale.is_empty());
-    assert!(!after.tiles.is_empty());
+    let after = scenario.frame();
+    assert!(sharp(&after));
+    assert!(!shown(&after).is_empty());
     assert!(scenario.zoom() > 5.0 / 7.0);
+    // a while after, the stand-in goes
+    scenario.advance(Duration::from_secs(1));
+    assert_eq!(scenario.frame().layers.len(), 2);
 }
 
 #[test]
@@ -274,17 +316,21 @@ fn the_glass_lies_over_the_canvas_and_its_margin_and_moves_with_the_view() {
     scenario.settle();
     let frame = scenario.app.board().frame(document).unwrap();
     let glass = frame.glass.clone().expect("a glass once the image is open");
-    let canvas = frame.canvas;
+    let edges = |frame: &Frame| {
+        let canvas = frame.canvas;
+        [canvas.left(), canvas.top(), canvas.right(), canvas.bottom()].map(f64::from)
+    };
+    let [canvas_left, canvas_top, canvas_right, canvas_bottom] = edges(&frame);
     // beyond the canvas on every side, as far on one side as on the other
     let (left, right) = (
-        canvas.x - glass.area.x,
-        glass.area.x + glass.area.width - canvas.x - canvas.width,
+        canvas_left - glass.area.x,
+        glass.area.x + glass.area.width - canvas_right,
     );
     let (top, bottom) = (
-        canvas.y - glass.area.y,
-        glass.area.y + glass.area.height - canvas.y - canvas.height,
+        canvas_top - glass.area.y,
+        glass.area.y + glass.area.height - canvas_bottom,
     );
-    assert!(left > 0.0 && top > 0.0, "{glass:?} {canvas:?}");
+    assert!(left > 0.0 && top > 0.0, "{glass:?} {:?}", frame.canvas);
     assert!((left - right).abs() < 1e-9 && (top - bottom).abs() < 1e-9);
     // as far across as down, up to the rounding of the glass's size
     assert!((left - top).abs() / left < 0.02, "{left} {top}");
@@ -298,28 +344,34 @@ fn the_glass_lies_over_the_canvas_and_its_margin_and_moves_with_the_view() {
     scenario.settle();
     let panned = scenario.app.board().frame(document).unwrap();
     let moved = panned.glass.clone().unwrap();
-    assert!((moved.area.x - glass.area.x - (panned.canvas.x - canvas.x)).abs() < 1e-9);
-    assert!((moved.area.y - glass.area.y - (panned.canvas.y - canvas.y)).abs() < 1e-9);
+    let [panned_left, panned_top, ..] = edges(&panned);
+    assert!((moved.area.x - glass.area.x - (panned_left - canvas_left)).abs() < 1e-9);
+    assert!((moved.area.y - glass.area.y - (panned_top - canvas_top)).abs() < 1e-9);
 }
 
-fn covered(frame: &photolith_app::Frame, width: u32, height: u32) -> bool {
-    let canvas = frame.canvas;
-    let stretched = frame.base.iter().chain(&frame.stale).map(|tile| tile.area);
-    let unscaled = frame.tiles.iter().map(|tile| photolith_app::Area {
-        x: f64::from(tile.position.x),
-        y: f64::from(tile.position.y),
-        width: f64::from(tile.tile.width),
-        height: f64::from(tile.tile.height),
-    });
-    let areas: Vec<photolith_app::Area> = stretched.chain(unscaled).collect();
-    let inside = |area: &photolith_app::Area, x: f64, y: f64| {
-        (area.x..area.x + area.width).contains(&x) && (area.y..area.y + area.height).contains(&y)
+/// Whether every device pixel of the canvas in a `width` by `height` viewport lies in some tile's
+/// clip: nothing on the canvas waits empty.
+fn covered(frame: &Frame, width: u32, height: u32) -> bool {
+    let edges = |rect: &photolith_app::LayerTile| {
+        let clip = rect.clip;
+        (clip.left(), clip.top(), clip.right(), clip.bottom())
     };
-    (0..height).all(|row| {
-        (0..width).all(|column| {
-            let (x, y) = (f64::from(column) + 0.5, f64::from(row) + 0.5);
-            !inside(&canvas, x, y) || areas.iter().any(|area| inside(area, x, y))
-        })
+    let canvas = frame.canvas;
+    let canvas = (canvas.left(), canvas.top(), canvas.right(), canvas.bottom());
+    let clips: Vec<_> = frame
+        .layers
+        .iter()
+        .flat_map(|layer| layer.tiles.iter().map(edges))
+        .collect();
+    let inside = |(left, top, right, bottom): (i32, i32, i32, i32), x: i32, y: i32| {
+        (left..right).contains(&x) && (top..bottom).contains(&y)
+    };
+    let (width, height) = (
+        i32::try_from(width).unwrap(),
+        i32::try_from(height).unwrap(),
+    );
+    (0..height).all(|y| {
+        (0..width).all(|x| !inside(canvas, x, y) || clips.iter().any(|&clip| inside(clip, x, y)))
     })
 }
 
@@ -336,6 +388,7 @@ fn zooming_out_quickly_from_far_in_leaves_no_part_of_the_canvas_empty() {
     scenario.settle();
     let center = Some(Position { x: 250.0, y: 200.0 });
     for _ in 0..8 {
+        scenario.advance(APART);
         scenario.send(Command::ViewZoom {
             document,
             change: ZoomChange::StepIn,
@@ -343,7 +396,7 @@ fn zooming_out_quickly_from_far_in_leaves_no_part_of_the_canvas_empty() {
         });
         scenario.settle();
     }
-    // each step looked at before any of its tiles is made
+    // a quick run of steps, each looked at before any of its tiles is made
     for _ in 0..8 {
         scenario.send(Command::ViewZoom {
             document,
@@ -352,7 +405,6 @@ fn zooming_out_quickly_from_far_in_leaves_no_part_of_the_canvas_empty() {
         });
         scenario.stepper.step();
         let frame = scenario.app.board().frame(document).unwrap();
-        assert!(frame.tiles.is_empty());
         assert!(covered(&frame, 500, 400), "at {}", scenario.zoom());
     }
 }
@@ -455,7 +507,7 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
         if app
             .board()
             .frame(document)
-            .is_some_and(|frame| frame.tiles.len() == 1)
+            .is_some_and(|frame| sharp(&frame) && shown(&frame).len() == 1)
         {
             break;
         }
@@ -496,15 +548,7 @@ fn pans_that_wait_together_move_the_view_once_by_their_sum() {
     assert_eq!(frames, 1);
     scenario.settle();
     let after = scenario.app.board().frame(document).unwrap();
-    let left = |frame: &photolith_render::Frame| {
-        frame
-            .tiles
-            .iter()
-            .map(|tile| tile.position.x)
-            .min()
-            .unwrap()
-    };
-    assert_eq!(left(&after), left(&before) - 30);
+    assert_eq!(after.canvas.left(), before.canvas.left() - 30);
 }
 
 #[test]
@@ -799,13 +843,7 @@ mod input {
     }
 
     fn left_edge(scenario: &Scenario, document: photolith_app::DocumentId) -> i32 {
-        let frame = scenario.app.board().frame(document).unwrap();
-        frame
-            .tiles
-            .iter()
-            .map(|tile| tile.position.x)
-            .min()
-            .unwrap()
+        scenario.app.board().frame(document).unwrap().canvas.left()
     }
 
     /// How far the active view is scrolled, across and down, in device pixels.
@@ -1515,4 +1553,243 @@ fn waiting_scrolls_and_covers_keep_only_the_latest() {
     let views = scenario.app.board().view();
     assert_eq!(views.version, before + 1);
     assert!((views.state.views[0].zoom - 200.0 / 700.0).abs() < 1e-9);
+}
+
+/// While a zoom moves, reduced levels stand in; once it is still, the view's exact grid replaces
+/// them.
+mod motion {
+    use std::time::Duration;
+
+    use photolith_app::{
+        DocumentId, Filter, Frame, InputEvent, Modifiers, Pinch, Position, Scroll, ScrollUnit,
+    };
+
+    use super::{APART, Command, Scenario, ZoomChange, sharp};
+
+    /// The time a moving zoom waits for more before it settles, and a burst's.
+    const SETTLE: Duration = Duration::from_millis(120);
+    const BURST: Duration = Duration::from_millis(160);
+
+    const ALT: Modifiers = Modifiers {
+        primary: false,
+        shift: false,
+        alt: true,
+    };
+
+    fn center() -> Position {
+        Position { x: 250.0, y: 200.0 }
+    }
+
+    /// The wide picture fitted in a 500 by 400 view, still, its exact grid made.
+    fn fitted() -> (Scenario, DocumentId) {
+        let mut scenario = Scenario::new();
+        scenario.open("/pictures/wide.png");
+        let document = scenario.active();
+        scenario.send(Command::ViewResize {
+            document,
+            width: 500,
+            height: 400,
+        });
+        scenario.settle();
+        scenario.advance(APART);
+        (scenario, document)
+    }
+
+    fn input(scenario: &mut Scenario, event: InputEvent) {
+        scenario.app.input(scenario.active(), vec![event]).unwrap();
+        scenario.settle();
+    }
+
+    fn pinch(scenario: &mut Scenario, scales: &[f64]) {
+        input(scenario, InputEvent::Pinch(Pinch::Begin));
+        for &scale in scales {
+            let center = center();
+            input(scenario, InputEvent::Pinch(Pinch::Update { scale, center }));
+        }
+    }
+
+    fn notch(dy: f64) -> InputEvent {
+        InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Wheel,
+            dx: 0.0,
+            dy,
+            at: center(),
+            modifiers: ALT,
+        })
+    }
+
+    /// The frame's last layer: the grid the view wants.
+    fn wanted(frame: &Frame) -> (Filter, bool) {
+        let last = frame.layers.last().unwrap();
+        (last.filter, frame.complete)
+    }
+
+    #[test]
+    fn the_updates_of_a_pinch_make_no_exact_grid_until_it_ends() {
+        let (mut scenario, _) = fitted();
+        let exact = scenario.frame().layers.last().unwrap().grid;
+        pinch(&mut scenario, &[1.05, 1.1, 1.2, 1.3]);
+        let moving = scenario.frame();
+        // a reduced level stretched, the earlier exact grid among the stand-ins, nothing exact
+        assert!(!sharp(&moving), "{:?}", wanted(&moving));
+        assert_ne!(moving.layers.last().unwrap().grid, exact);
+        assert!(moving.layers.iter().any(|layer| layer.grid == exact));
+
+        input(&mut scenario, InputEvent::Pinch(Pinch::End));
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn a_pinch_that_pauses_gets_its_exact_grid() {
+        let (mut scenario, _) = fitted();
+        pinch(&mut scenario, &[1.2, 1.3]);
+        scenario.advance(SETTLE.saturating_sub(Duration::from_millis(1)));
+        assert!(!sharp(&scenario.frame()));
+        scenario.advance(Duration::from_millis(1));
+        assert!(sharp(&scenario.frame()));
+        // moving again, it waits again
+        let center = center();
+        input(
+            &mut scenario,
+            InputEvent::Pinch(Pinch::Update { scale: 1.4, center }),
+        );
+        assert!(!sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn a_touchpad_zoom_settles_when_the_fingers_lift() {
+        let (mut scenario, _) = fitted();
+        let swipe = InputEvent::Scroll(Scroll {
+            unit: ScrollUnit::Surface,
+            dx: 0.0,
+            dy: -40.0,
+            at: center(),
+            modifiers: ALT,
+        });
+        input(&mut scenario, swipe);
+        input(&mut scenario, swipe);
+        assert!(!sharp(&scenario.frame()));
+        input(&mut scenario, InputEvent::ScrollEnd);
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn a_lone_notch_is_exact_at_once_and_a_spin_after_its_last_notch() {
+        let (mut scenario, _) = fitted();
+        input(&mut scenario, notch(-1.0));
+        assert!(sharp(&scenario.frame()));
+        // the notches of a spin come closer together than a burst's time
+        for _ in 0..3 {
+            scenario.advance(Duration::from_millis(40));
+            input(&mut scenario, notch(-1.0));
+            assert!(!sharp(&scenario.frame()));
+        }
+        scenario.advance(BURST.saturating_sub(Duration::from_millis(1)));
+        assert!(!sharp(&scenario.frame()));
+        scenario.advance(Duration::from_millis(1));
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn a_high_resolution_wheel_moves_like_a_gesture() {
+        let (mut scenario, _) = fitted();
+        input(&mut scenario, notch(-0.25));
+        assert!(!sharp(&scenario.frame()));
+        scenario.advance(SETTLE);
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn held_zoom_keys_settle_after_the_last_repeat() {
+        let (mut scenario, document) = fitted();
+        let step = || Command::ViewZoom {
+            document,
+            change: ZoomChange::StepOut,
+            anchor: None,
+        };
+        scenario.send(step());
+        scenario.settle();
+        assert!(sharp(&scenario.frame()));
+        scenario.advance(Duration::from_millis(30));
+        scenario.send(step());
+        scenario.settle();
+        assert!(!sharp(&scenario.frame()));
+        scenario.advance(BURST);
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn fit_and_actual_size_are_exact_at_once_even_while_moving() {
+        let (mut scenario, document) = fitted();
+        pinch(&mut scenario, &[1.3]);
+        scenario.send(Command::ViewFit { document });
+        scenario.settle();
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn stand_ins_lie_worst_first_and_the_wanted_grid_last() {
+        let (mut scenario, _) = fitted();
+        pinch(&mut scenario, &[1.2, 1.5, 2.0]);
+        let frame = scenario.frame();
+        let filters: Vec<Filter> = frame.layers.iter().map(|layer| layer.filter).collect();
+        // the base first; no layer drawn 1:1 while moving
+        assert!(
+            filters.len() >= 2 && !filters.contains(&Filter::Exact),
+            "{filters:?}"
+        );
+    }
+
+    #[test]
+    fn at_100_percent_and_above_a_moving_view_keeps_pixels_hard() {
+        let (mut scenario, document) = fitted();
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::To { percent: 200.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        pinch(&mut scenario, &[1.3]);
+        let frame = scenario.frame();
+        let last = frame.layers.last().unwrap();
+        assert_eq!(last.filter, Filter::Nearest);
+    }
+
+    #[test]
+    fn a_pinch_counts_from_its_start_so_it_comes_back_exactly() {
+        let (mut scenario, _) = fitted();
+        let start = scenario.zoom();
+        let there_and_back: Vec<f64> = (1..=40)
+            .map(|step| 1.0 + f64::from(step) * 0.037)
+            .chain((0..40).rev().map(|step| 1.0 + f64::from(step) * 0.037))
+            .collect();
+        pinch(&mut scenario, &there_and_back);
+        assert!(
+            (scenario.zoom() - start).abs() < 1e-12,
+            "{} {start}",
+            scenario.zoom()
+        );
+    }
+
+    #[test]
+    fn the_status_is_published_only_when_the_shown_percentage_changes() {
+        let (mut scenario, _) = fitted();
+        pinch(&mut scenario, &[1.0001]);
+        let before = scenario.app.board().status().version;
+        pinch(&mut scenario, &[1.0002, 1.0003]);
+        assert_eq!(scenario.app.board().status().version, before);
+        pinch(&mut scenario, &[1.5]);
+        assert!(scenario.app.board().status().version > before);
+    }
+
+    #[test]
+    fn a_document_left_for_another_stops_moving() {
+        let (mut scenario, first) = fitted();
+        pinch(&mut scenario, &[1.3]);
+        scenario.open("/pictures/small.png");
+        scenario.send(Command::DocumentActivate { document: first });
+        scenario.settle();
+        // back on it, still and exact, with no time passed
+        assert!(sharp(&scenario.frame()));
+    }
 }

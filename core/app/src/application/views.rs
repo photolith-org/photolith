@@ -1,27 +1,196 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Viewport navigation, gesture handling, and screen-tile frame assembly.
+//! Viewport navigation, gestures, and screen-tile frames. While a zoom moves, reduced levels of
+//! the document stand in, stretched by the presenter; once it is still, the view's exact grid
+//! takes their place.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
+use photolith_pixels::{Point, Rect};
 use photolith_render::{
-    Frame, FrameTile, GridId, Margins, RenderError, ScreenTile, ScreenTileCoord, Span, Spot,
-    StaleTile, View, ViewportSize, Zoom, produce,
+    Checker, CheckerPattern, Filter, Frame, GlassTile, GridId, Layer, LayerTile, Margins,
+    Placement, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, Span, Spot, TileKey, View,
+    Viewport, ViewportSize, Zoom, level_at, moving_level, produce,
 };
 
-use super::{Application, Hold, Input, Open, Screen, bad};
+use super::documents::percent;
+use super::{Application, Hold, Input, Levels, Motion, Open, Screen, bad};
+use crate::actor::Mailbox;
 use crate::command::{Corner, Covered, DocumentId, Position, StepSize, Toward, ZoomChange};
 use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit, Wheel};
 use crate::open::render_error;
-use crate::pool::Urgency;
+use crate::pool::{Pool, Urgency};
 use crate::topics::{Rejection, ScrollSpan, ViewEntry, ViewState};
 
-/// Earlier zoom grids kept under the current one while it renders: enough for a quick
-/// run of zoom steps, past which the base covers. Chosen.
-const STALE_GRIDS: usize = 2;
+/// Time a pinch, a touchpad zoom or a high-resolution wheel can pause before the view counts as
+/// still and its exact grid is made. Chosen: longer than the gap between the updates of a moving
+/// gesture, short enough that the sharp image follows a pause at once.
+const SETTLE: Duration = Duration::from_millis(120);
+
+/// Zoom steps closer together than this are one motion, settled this long after the last: a spin
+/// of the wheel, or a held zoom key's repeats. A lone step gets its exact grid at once. Chosen
+/// above `SETTLE`, so no cadence settles the view between two steps of one burst.
+const BURST: Duration = Duration::from_millis(160);
+
+/// Time a complete exact grid keeps its stand-ins listed under it, for a presenter still making
+/// its textures to show; then they go. Chosen: many times what a presenter needs.
+const RELEASE: Duration = Duration::from_secs(1);
+
+/// Stand-in layers a frame lists at most, besides the base and the target. Chosen: the two
+/// nearest the view's zoom cover what a third would.
+const STAND_INS: usize = 2;
+
+/// Tiles of the reduced levels kept across gestures at most: at 4K about a level and a half.
+/// Chosen; a sixteenth of the memory limit caps it lower.
+const LEVEL_TILES: usize = 384;
+
+/// Bytes of one level tile with its gutter, for the cap.
+const LEVEL_TILE_BYTES: u64 = (256 + 2 * 2) * (256 + 2 * 2) * 4;
+
+/// How a zoom change came, which decides whether the view moves or is still.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Pace {
+    /// A pinch, a touchpad, or the wheel in fractions of a notch, about the spot: moving until
+    /// it ends or pauses.
+    Gesture(Spot),
+    /// A whole notch, a zoom key, a menu's zoom in or out, or a window resized while the view
+    /// fits, about the spot: still at once, unless more come within `BURST`.
+    Step(Spot),
+    /// Fit, 100% or a typed zoom: still at once.
+    Jump,
+    /// The gesture ended: still at once.
+    End,
+}
+
+impl Open {
+    /// When the view next settles or releases its stand-ins, on the clock's time line.
+    pub(super) fn due(&self) -> Option<Duration> {
+        let moving = match self.motion {
+            Motion::Moving { until, .. } => Some(until),
+            Motion::Still => None,
+        };
+        moving.into_iter().chain(self.release).min()
+    }
+
+    /// Where tiles are made first: the gesture's anchor while moving, the view's center still.
+    fn focus(&self) -> Spot {
+        match self.motion {
+            Motion::Moving { focus, .. } => focus,
+            Motion::Still => self.view.center(),
+        }
+    }
+
+    /// Records how the zoom changed at `now`: a gesture keeps the view moving until it pauses,
+    /// a step starts a burst only within `BURST` of the last one or while moving, and a jump or
+    /// the gesture's end makes it still.
+    fn paced(&mut self, pace: Pace, now: Duration) {
+        let canvas = self.document.canvas();
+        let zoom = self.view.zoom();
+        let (held, until) = match self.motion {
+            Motion::Moving { level, until, .. } => (Some(level), until),
+            Motion::Still => (None, Duration::ZERO),
+        };
+        let moving = |at: Duration, focus: Spot| Motion::Moving {
+            until: until.max(at),
+            level: moving_level(canvas, zoom, held),
+            focus,
+        };
+        self.motion = match pace {
+            Pace::Gesture(focus) => moving(now + SETTLE, focus),
+            Pace::Step(focus) => {
+                let burst = held.is_some()
+                    || self
+                        .stepped
+                        .is_some_and(|at| now.saturating_sub(at) < BURST);
+                self.stepped = Some(now);
+                if burst {
+                    moving(now + BURST, focus)
+                } else {
+                    Motion::Still
+                }
+            }
+            Pace::Jump | Pace::End => Motion::Still,
+        };
+        if matches!(self.motion, Motion::Moving { .. }) {
+            self.settled = false;
+            self.release = None;
+        }
+    }
+
+    /// The reduced level the view wants, if any: while moving, the one it shows; still, the
+    /// one whose own zoom the view has.
+    fn level_wanted(&self) -> Option<u32> {
+        match self.motion {
+            Motion::Moving { level, .. } => Some(level),
+            Motion::Still => level_at(self.view.zoom()),
+        }
+    }
+
+    /// The grid the view wants now, if not the base: while moving, its reduced level; still,
+    /// its exact grid, which at a reduced level's own zoom is that level.
+    fn target(&self) -> Option<&Screen> {
+        let base = self.base.shape.level_shown();
+        match self.level_wanted() {
+            Some(level) if Some(level) == base => None,
+            Some(level) => self.levels.grids.get(&level),
+            None => self.exact.as_ref(),
+        }
+    }
+
+    /// Makes the grid the view wants if it is new, taking ids from `ids`; returns the screens it
+    /// let go of.
+    fn aim(&mut self, ids: &mut u64) -> Vec<Screen> {
+        let mut dropped = Vec::new();
+        let canvas = self.document.canvas();
+        let base = self.base.shape.level_shown();
+        match self.level_wanted() {
+            Some(level) if Some(level) == base => {}
+            Some(level) => {
+                self.levels.grids.entry(level).or_insert_with(|| {
+                    Screen::new(next_grid(ids), ScreenGrid::level(canvas, level))
+                });
+            }
+            None => {
+                let wanted = self.view.grid();
+                let current = self.exact.as_ref().is_some_and(|exact| {
+                    exact.shape == ScreenGrid::exact(canvas, self.view.zoom(), exact.shape.phase())
+                });
+                if !current {
+                    let made = Screen::new(next_grid(ids), wanted);
+                    if let Some(old) = self.exact.replace(made) {
+                        if old.made.is_empty() {
+                            dropped.push(old);
+                        } else {
+                            dropped.extend(self.earlier.replace(old));
+                        }
+                    }
+                    self.settled = false;
+                    self.release = None;
+                }
+            }
+        }
+        dropped
+    }
+
+    fn screen_mut(&mut self, grid: GridId) -> Option<&mut Screen> {
+        std::iter::once(&mut self.base)
+            .chain(std::iter::once(&mut self.glass))
+            .chain(&mut self.exact)
+            .chain(&mut self.earlier)
+            .chain(self.levels.grids.values_mut())
+            .find(|screen| screen.id == grid)
+    }
+}
+
+fn next_grid(ids: &mut u64) -> GridId {
+    let id = GridId(*ids);
+    *ids += 1;
+    id
+}
 
 impl Application {
     pub(super) fn zoom(
@@ -47,7 +216,12 @@ impl Application {
         if !(anchor.x.is_finite() && anchor.y.is_finite()) {
             return Err(bad("anchor"));
         }
-        self.change_view(document, view.zoomed(zoom, anchor), Hold::Free)
+        let pace = match change {
+            ZoomChange::To { .. } => Pace::Jump,
+            _ => Pace::Step(anchor),
+        };
+        let zoomed = view.zoomed(zoom, anchor);
+        self.change_view(document, zoomed, Hold::Free, Some(pace))
     }
 
     pub(super) fn pan(
@@ -60,7 +234,7 @@ impl Application {
             return Err(bad("right, down"));
         }
         let view = self.find(document)?.view;
-        self.move_view(document, view.panned(right, down))
+        self.move_view(document, view.panned(right, down), None)
     }
 
     pub(super) fn scroll(
@@ -73,7 +247,7 @@ impl Application {
             return Err(bad("across, down"));
         }
         let view = self.find(document)?.view;
-        self.move_view(document, view.scrolled_to(across, down))
+        self.move_view(document, view.scrolled_to(across, down), None)
     }
 
     pub(super) fn step(
@@ -95,7 +269,7 @@ impl Application {
             Toward::Left => (length(horizontal), 0.0),
             Toward::Right => (-length(horizontal), 0.0),
         };
-        self.move_view(document, view.stepped(right, down))
+        self.move_view(document, view.stepped(right, down), None)
     }
 
     pub(super) fn corner(&mut self, document: DocumentId, corner: Corner) -> Result<(), Rejection> {
@@ -104,7 +278,7 @@ impl Application {
             Corner::TopLeft => view.at_start(),
             Corner::BottomRight => view.at_end(),
         };
-        self.move_view(document, shown)
+        self.move_view(document, shown, None)
     }
 
     pub(super) fn resize(
@@ -119,7 +293,7 @@ impl Application {
         };
         let hold = open.hold;
         self.viewport = size;
-        self.change_view(document, view, hold)
+        self.change_view(document, view, hold, Some(Pace::Step(view.center())))
     }
 
     pub(super) fn cover(
@@ -142,7 +316,7 @@ impl Application {
             Hold::Free => (open.view.covered(margins), Hold::Free),
         };
         self.covered = margins;
-        self.change_view(document, view, hold)
+        self.change_view(document, view, hold, Some(Pace::Step(view.center())))
     }
 
     pub(super) fn input(&mut self, document: DocumentId, events: &[InputEvent]) {
@@ -152,144 +326,165 @@ impl Application {
             return;
         };
         let mut view = open.view;
+        let mut pace = None;
         for event in events {
             if !event.finite() {
                 log::warn!("input with a number that is not finite: {event:?}");
                 continue;
             }
-            view = match *event {
+            let before = view.zoom();
+            let (next, how) = match *event {
                 InputEvent::Drag { phase, at } => {
                     let from = open.dragged.unwrap_or(at);
                     open.dragged = (phase != Phase::End).then_some(at);
-                    view.panned(at.x - from.x, at.y - from.y)
+                    (view.panned(at.x - from.x, at.y - from.y), None)
                 }
-                InputEvent::Scroll(scroll) => scrolled(view, wheel, &mut open.notches, &scroll),
-                InputEvent::Pinch(Pinch::Begin | Pinch::End) => {
-                    open.pinched = None;
-                    view
+                InputEvent::Scroll(scroll) => (
+                    scrolled(view, wheel, &mut open.notches, &scroll),
+                    Some(scroll_pace(&scroll)),
+                ),
+                InputEvent::ScrollEnd => (view, Some(Pace::End)),
+                InputEvent::Pinch(Pinch::Begin) => {
+                    open.pinch = Some(view.zoom().factor());
+                    (view, None)
                 }
                 InputEvent::Pinch(Pinch::Update { scale, center }) => {
-                    let before = open.pinched.replace(scale).unwrap_or(1.0);
+                    let start = *open.pinch.get_or_insert(view.zoom().factor() / scale);
                     // only a zoom past the largest overflows
-                    let zoom =
-                        Zoom::clamped(view.zoom().factor() * (scale / before)).unwrap_or(Zoom::MAX);
-                    view.zoomed(
-                        zoom,
-                        Spot {
-                            x: center.x,
-                            y: center.y,
-                        },
-                    )
+                    let zoom = Zoom::clamped(start * scale).unwrap_or(Zoom::MAX);
+                    let at = Spot {
+                        x: center.x,
+                        y: center.y,
+                    };
+                    (view.zoomed(zoom, at), Some(Pace::Gesture(at)))
+                }
+                InputEvent::Pinch(Pinch::End) => {
+                    open.pinch = None;
+                    (view, Some(Pace::End))
                 }
             };
+            // a zoom change or an end decides how the view moves; the last one counts
+            if next.zoom() != before || how == Some(Pace::End) {
+                pace = how.or(pace);
+            }
+            view = next;
         }
-        if let Err(rejection) = self.move_view(document, view) {
+        if let Err(rejection) = self.move_view(document, view, pace) {
             log::error!("input lost its view: {rejection}");
         }
     }
 
     /// Keeps `Hold::Fit` if a no-op gesture (e.g. a plain click) did not move the view.
-    pub(super) fn move_view(&mut self, document: DocumentId, view: View) -> Result<(), Rejection> {
+    pub(super) fn move_view(
+        &mut self,
+        document: DocumentId,
+        view: View,
+        pace: Option<Pace>,
+    ) -> Result<(), Rejection> {
         let open = self.find(document)?;
         let hold = if open.view == view {
             open.hold
         } else {
             Hold::Free
         };
-        self.change_view(document, view, hold)
+        self.change_view(document, view, hold, pace)
     }
 
+    /// Shows `view`; `pace` says how its zoom changed, which decides whether it moves or is still.
     pub(super) fn change_view(
         &mut self,
         document: DocumentId,
         view: View,
         hold: Hold,
+        pace: Option<Pace>,
     ) -> Result<(), Rejection> {
+        let now = self.now;
         let open = self
             .find_mut(document)
             .ok_or(Rejection::UnknownDocument { document })?;
         let (moved, zoomed) = (open.view != view, open.view.zoom() != view.zoom());
+        let shown = percent(open.view.zoom()) != percent(view.zoom());
         open.view = view;
         open.hold = hold;
+        if let Some(pace) = pace.filter(|&pace| zoomed || pace == Pace::End) {
+            open.paced(pace, now);
+        }
         if moved {
             self.publish_views();
         }
-        if zoomed {
+        if shown {
             self.publish_status();
         }
         self.refresh(document);
         Ok(())
     }
 
+    /// Settles views whose gestures paused and releases the stand-ins of complete exact grids.
+    pub(super) fn settle_due(&mut self) {
+        let now = self.now;
+        let mut still = Vec::new();
+        let mut released = Vec::new();
+        for open in &mut self.documents {
+            if let Motion::Moving { until, .. } = open.motion
+                && until <= now
+            {
+                open.motion = Motion::Still;
+                still.push(open.id);
+            }
+            if open.release.is_some_and(|at| at <= now) {
+                open.release = None;
+                open.settled = true;
+                open.dirty = true;
+                released.extend(open.earlier.take());
+            }
+        }
+        if !released.is_empty() {
+            self.free(released);
+        }
+        for document in still {
+            self.refresh(document);
+        }
+    }
+
+    /// Asks for the tiles the view wants and has its frame built again at the next flush.
     pub(super) fn refresh(&mut self, document: DocumentId) {
         if self.active != Some(document) {
             return;
         }
-        let new_grid = GridId(self.next_id);
-        let Some(open) = self.documents.iter_mut().find(|open| open.id == document) else {
+        let cap = self.level_cap();
+        let Some(index) = self.documents.iter().position(|open| open.id == document) else {
             return;
         };
-        let shape = open.view.grid();
-        let mut used_id = false;
-        if open.screen.shape != shape {
-            let replaced = std::mem::replace(
-                &mut open.screen,
-                Screen {
-                    id: new_grid,
-                    shape,
-                    made: BTreeMap::new(),
-                    asked: BTreeSet::new(),
-                },
-            );
-            if !replaced.made.is_empty() {
-                open.stale.push(replaced);
-                if open.stale.len() > STALE_GRIDS {
-                    let oldest = open.stale.remove(0);
-                    self.pool.submit(Urgency::Background, move || drop(oldest));
-                }
+        let dropped = self.documents[index].aim(&mut self.next_id);
+        let open = &mut self.documents[index];
+        open.dirty = true;
+        let aimed = open.target().map(|screen| screen.id);
+        if open.aim != aimed {
+            // tasks of the grid wanted before are skipped, so what they asked is asked again
+            open.wanted.fetch_add(1, Ordering::Relaxed);
+            open.aim = aimed;
+            let asked = open.levels.grids.values_mut().chain(&mut open.exact);
+            for screen in asked.chain(&mut open.earlier) {
+                screen.asked.clear();
             }
-            open.shown.store(new_grid.0, Ordering::Relaxed);
-            used_id = true;
         }
-        let visible = open.view.visible();
-        let checker = self.tokens.checker();
-        // Evict off-screen tiles immediately; panning back re-renders them.
-        open.screen.made.retain(|coord, _| visible.contains(coord));
-        open.screen.asked.retain(|coord| visible.contains(coord));
-        for &coord in &visible {
-            if open.screen.made.contains_key(&coord) || !open.screen.asked.insert(coord) {
-                continue;
-            }
-            let pyramid = Arc::clone(&open.pyramid);
-            let mailbox = self.mailbox.clone();
-            let grid = open.screen.id;
-            let shown = Arc::clone(&open.shown);
-            self.pool.submit(Urgency::Interactive, move || {
-                // Skip if a newer zoom already superseded this grid.
-                if shown.load(Ordering::Relaxed) != grid.0 {
-                    return;
-                }
-                let tile = produce(&*pyramid, &shape, coord, checker);
-                mailbox.deliver(Input::TileMade {
-                    document,
-                    grid,
-                    coord,
-                    tile,
-                });
-            });
+        if let Some(grid) = aimed {
+            ask(open, grid, &self.pool, &self.mailbox);
         }
-        let complete = visible
-            .iter()
-            .all(|coord| open.screen.made.contains_key(coord));
-        let stale = (complete && !open.stale.is_empty()).then(|| std::mem::take(&mut open.stale));
-        let frame = frame(open, &visible, complete);
-        if used_id {
-            self.next_id += 1;
+        let evicted = evict(&mut open.levels, cap);
+        if !evicted.is_empty() {
+            self.free(evicted);
         }
-        self.board.publish_frame(document, Some(frame));
-        if let Some(stale) = stale {
-            self.free(stale);
+        if !dropped.is_empty() {
+            self.free(dropped);
         }
+    }
+
+    /// Tiles of the reduced levels kept at most: `LEVEL_TILES`, or a sixteenth of the memory
+    /// limit if that is fewer.
+    fn level_cap(&self) -> usize {
+        let share = self.budget.limit() / 16 / LEVEL_TILE_BYTES;
+        usize::try_from(share).map_or(LEVEL_TILES, |share| share.min(LEVEL_TILES))
     }
 
     pub(super) fn tile_made(
@@ -302,20 +497,14 @@ impl Application {
         let Some(open) = self.find_mut(document) else {
             return;
         };
-        let screen = if open.screen.id == grid {
-            &mut open.screen
-        } else if open.base.id == grid {
-            &mut open.base
-        } else if open.glass.id == grid {
-            &mut open.glass
-        } else {
+        let Some(screen) = open.screen_mut(grid) else {
             return;
         };
         screen.asked.remove(&coord);
         match tile {
             Ok(tile) => {
                 screen.made.insert(coord, tile);
-                self.refresh(document);
+                open.dirty = true;
             }
             Err(error) => {
                 log::error!("a screen tile could not be made: {error}");
@@ -323,6 +512,26 @@ impl Application {
                     self.notify(&error);
                 }
             }
+        }
+    }
+
+    /// Builds and publishes the frame of the active document if anything in it changed.
+    pub(super) fn publish_frames(&mut self) {
+        let checker = self.tokens.checker();
+        let now = self.now;
+        for open in &mut self.documents {
+            if !open.dirty {
+                continue;
+            }
+            open.dirty = false;
+            if Some(open.id) != self.active {
+                continue;
+            }
+            let frame = frame(open, checker);
+            if frame.complete && !open.settled && open.release.is_none() {
+                open.release = Some(now + RELEASE);
+            }
+            self.board.publish_frame(open.id, Some(frame));
         }
     }
 
@@ -351,6 +560,262 @@ impl Application {
             })
             .collect();
         self.board.publish_view(ViewState { views });
+    }
+}
+
+/// How a scroll that zooms moves the view: a touchpad, or a wheel in fractions of a notch, as a
+/// gesture; a wheel's whole notches, which a wheel without high resolution reports exactly, as
+/// steps.
+fn scroll_pace(scroll: &Scroll) -> Pace {
+    let at = Spot {
+        x: scroll.at.x,
+        y: scroll.at.y,
+    };
+    match scroll.unit {
+        ScrollUnit::Wheel if scroll.dy.fract() == 0.0 => Pace::Step(at),
+        ScrollUnit::Wheel | ScrollUnit::Surface => Pace::Gesture(at),
+    }
+}
+
+/// Asks the pool for `grid`'s tiles in view that are neither made nor asked, nearest the focus
+/// first; a worker skips one once the view wants another grid.
+fn ask(open: &mut Open, grid: GridId, pool: &Pool, mailbox: &Mailbox<Input>) {
+    let document = open.id;
+    let still = matches!(open.motion, Motion::Still);
+    let focus = open.focus();
+    let view = open.view;
+    let pyramid = Arc::clone(&open.pyramid);
+    let wanted = Arc::clone(&open.wanted);
+    let generation = wanted.load(Ordering::Relaxed);
+    let Some(screen) = open.screen_mut(grid) else {
+        return;
+    };
+    let placement = view.placement(still.then_some(&screen.shape));
+    for coord in placement.visible(&screen.shape, focus) {
+        if screen.made.contains_key(&coord) || !screen.asked.insert(coord) {
+            continue;
+        }
+        let (pyramid, mailbox, wanted) =
+            (Arc::clone(&pyramid), mailbox.clone(), Arc::clone(&wanted));
+        let shape = screen.shape;
+        pool.submit(Urgency::Interactive, move || {
+            if wanted.load(Ordering::Relaxed) != generation {
+                return;
+            }
+            let tile = produce(&*pyramid, &shape, coord);
+            mailbox.deliver(Input::TileMade {
+                document,
+                grid,
+                coord,
+                tile,
+            });
+        });
+    }
+}
+
+/// Drops the reduced-level tiles least recently shown past `cap`, never one the last frame
+/// showed; returns them.
+fn evict(levels: &mut Levels, cap: usize) -> Vec<ScreenTile> {
+    let mut dropped = Vec::new();
+    let count: usize = levels.grids.values().map(|grid| grid.made.len()).sum();
+    if count <= cap {
+        return dropped;
+    }
+    let mut ages: Vec<(u64, u32, ScreenTileCoord)> = levels
+        .grids
+        .iter()
+        .flat_map(|(&level, grid)| {
+            let shown = &levels.shown;
+            grid.made.keys().map(move |&coord| {
+                let at = shown.get(&(level, coord)).copied().unwrap_or(0);
+                (at, level, coord)
+            })
+        })
+        .collect();
+    ages.sort_unstable();
+    for (at, level, coord) in ages.into_iter().take(count - cap) {
+        if at >= levels.frames {
+            break;
+        }
+        levels.shown.remove(&(level, coord));
+        let grid = levels.grids.get_mut(&level);
+        dropped.extend(grid.and_then(|grid| grid.made.remove(&coord)));
+    }
+    dropped
+}
+
+/// How the presenter samples `grid`'s tiles in a view at `zoom`: 1:1 for the grid a still view
+/// shows; nearest where the view and the grid are both at 100% or above, keeping pixels hard;
+/// trilinear where the grid is shrunk, against aliasing; linear where it is enlarged.
+fn filter(zoom: f64, grid: &ScreenGrid, still: bool) -> Filter {
+    let factor = grid.factor();
+    if still {
+        Filter::Exact
+    } else if zoom >= 1.0 && factor >= 1.0 {
+        Filter::Nearest
+    } else if zoom < factor {
+        Filter::Trilinear
+    } else if zoom > factor {
+        Filter::Linear
+    } else {
+        Filter::Nearest
+    }
+}
+
+/// `screen`'s tiles made and in view, nearest the focus first.
+fn layer(screen: &Screen, placement: &Placement, focus: Spot, filter: Filter) -> Layer {
+    let tiles = placement
+        .visible(&screen.shape, focus)
+        .into_iter()
+        .filter_map(|coord| {
+            let tile = screen.made.get(&coord)?;
+            let placed = placement.tile(&screen.shape, coord)?;
+            Some(LayerTile {
+                key: TileKey {
+                    grid: screen.id,
+                    coord,
+                    version: 0,
+                },
+                clip: placed.clip,
+                dest: placed.dest,
+                tile: tile.clone(),
+            })
+        })
+        .collect();
+    Layer {
+        grid: screen.id,
+        filter,
+        tiles,
+    }
+}
+
+/// How far `grid`'s zoom is from `zoom`, in octaves.
+fn misfit(zoom: f64, grid: &ScreenGrid) -> f64 {
+    (grid.factor() / zoom).log2().abs()
+}
+
+/// The frame of `open`'s view: the base; while it moves, or until the stand-ins are released,
+/// the stand-ins nearest its zoom, worst first; and the grid it wants, last.
+fn frame(open: &mut Open, checker: Checker) -> Frame {
+    let zoom = open.view.zoom().factor();
+    let still = matches!(open.motion, Motion::Still);
+    let focus = open.focus();
+    let target = open.target().map(|screen| screen.id);
+    let target_shape = open.target().map_or(open.base.shape, |screen| screen.shape);
+    let placement = open.view.placement(still.then_some(&target_shape));
+    open.levels.frames += 1;
+    let frames = open.levels.frames;
+
+    // the base lies under everything, unless it is the grid the view wants, which lies on top
+    let mut layers = Vec::new();
+    if target.is_some() {
+        let base_filter = filter(zoom, &open.base.shape, false);
+        layers.push(layer(&open.base, &placement, focus, base_filter));
+    }
+    if !(still && open.settled) {
+        let mut stand_ins: Vec<&Screen> = open
+            .levels
+            .grids
+            .values()
+            .chain(&open.exact)
+            .chain(&open.earlier)
+            .filter(|screen| Some(screen.id) != target && screen.id != open.base.id)
+            .filter(|screen| !screen.made.is_empty())
+            .filter(|screen| misfit(zoom, &screen.shape) <= 1.0)
+            .collect();
+        // worst first, and of two as far, the finer last, so the best lies on top
+        stand_ins.sort_by(|a, b| {
+            let (a_off, b_off) = (misfit(zoom, &a.shape), misfit(zoom, &b.shape));
+            b_off
+                .total_cmp(&a_off)
+                .then(a.shape.factor().total_cmp(&b.shape.factor()))
+        });
+        let best = stand_ins.len().saturating_sub(STAND_INS);
+        for screen in &stand_ins[best..] {
+            layers.push(layer(
+                screen,
+                &placement,
+                focus,
+                filter(zoom, &screen.shape, false),
+            ));
+        }
+    }
+    let wanted = open.target().unwrap_or(&open.base);
+    layers.push(layer(
+        wanted,
+        &placement,
+        focus,
+        filter(zoom, &wanted.shape, still),
+    ));
+    let complete = still && covers(wanted, &placement, focus);
+
+    let listed: BTreeSet<TileKey> = layers
+        .iter()
+        .flat_map(|layer| layer.tiles.iter().map(|tile| tile.key))
+        .collect();
+    let mut keep = Vec::new();
+    for (&level, grid) in &open.levels.grids {
+        for &coord in grid.made.keys() {
+            let key = TileKey {
+                grid: grid.id,
+                coord,
+                version: 0,
+            };
+            if listed.contains(&key) {
+                open.levels.shown.insert((level, coord), frames);
+            } else {
+                keep.push(key);
+            }
+        }
+    }
+    let base_keys = open.base.made.keys().map(|&coord| TileKey {
+        grid: open.base.id,
+        coord,
+        version: 0,
+    });
+    keep.extend(base_keys.filter(|key| !listed.contains(key)));
+
+    let glass = open.glass.made.values().next().map(|tile| GlassTile {
+        key: TileKey {
+            grid: open.glass.id,
+            coord: ScreenTileCoord { x: 0, y: 0 },
+            version: 0,
+        },
+        area: placement.glass_area(&open.glass.shape),
+        tile: tile.clone(),
+    });
+    Frame {
+        layers,
+        canvas: placement.canvas(),
+        checker: pattern(checker, placement.canvas()),
+        keep,
+        glass,
+        complete,
+    }
+}
+
+/// Whether every tile of `screen` in view is made.
+fn covers(screen: &Screen, placement: &Placement, focus: Spot) -> bool {
+    placement
+        .visible(&screen.shape, focus)
+        .iter()
+        .all(|coord| screen.made.contains_key(coord))
+}
+
+/// The checkerboard anchored at `canvas`'s corner, moved by whole pairs of squares to lie near
+/// the viewport's origin.
+fn pattern(checker: Checker, canvas: Rect<Viewport>) -> CheckerPattern {
+    let pair = i32::try_from(checker.square.get())
+        .unwrap_or(i32::MAX)
+        .saturating_mul(2);
+    CheckerPattern {
+        light: checker.light,
+        dark: checker.dark,
+        square: checker.square,
+        origin: Point::new(
+            canvas.left().rem_euclid(pair),
+            canvas.top().rem_euclid(pair),
+        ),
     }
 }
 
@@ -459,50 +924,6 @@ fn stopped(mut zoom: Zoom, notches: &mut f64, dy: f64) -> Zoom {
         *notches -= notches.signum();
     }
     zoom
-}
-
-fn frame(open: &Open, visible: &[ScreenTileCoord], complete: bool) -> Frame {
-    let tiles = visible
-        .iter()
-        .filter_map(|coord| {
-            let tile = open.screen.made.get(coord)?;
-            Some(FrameTile {
-                coord: *coord,
-                version: 0,
-                position: open.view.position(*coord),
-                tile: tile.clone(),
-            })
-        })
-        .collect();
-    let stretched = |screen: &Screen| -> Vec<StaleTile> {
-        screen
-            .made
-            .iter()
-            .map(|(coord, tile)| StaleTile {
-                grid: screen.id,
-                coord: *coord,
-                version: 0,
-                area: open.view.stale_area(&screen.shape, *coord),
-                tile: tile.clone(),
-            })
-            .collect()
-    };
-    let glass = open.glass.made.values().next().map(|tile| StaleTile {
-        grid: open.glass.id,
-        coord: ScreenTileCoord { x: 0, y: 0 },
-        version: 0,
-        area: open.view.glass_area(&open.glass.shape),
-        tile: tile.clone(),
-    });
-    Frame {
-        grid: open.screen.id,
-        tiles,
-        base: stretched(&open.base),
-        stale: open.stale.iter().flat_map(stretched).collect(),
-        canvas: open.view.canvas_area(),
-        glass,
-        complete,
-    }
 }
 
 #[cfg(test)]

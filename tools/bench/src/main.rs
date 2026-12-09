@@ -162,7 +162,7 @@ impl Bench {
 
     fn sharp(&self, document: DocumentId) -> bool {
         let frame = self.app.board().frame(document);
-        frame.is_some_and(|frame| frame.complete && !frame.tiles.is_empty())
+        frame.is_some_and(|frame| frame.complete)
     }
 
     fn ask_to_open(&mut self) -> Result<()> {
@@ -206,15 +206,18 @@ impl Bench {
 
     fn zoom(&self, document: DocumentId, percent: f64) -> Result<Shown> {
         let board = self.app.board();
-        let before = board.frame(document).map(|frame| frame.grid);
-        let grid = || board.frame(document).map(|frame| frame.grid);
+        let before = board.frame(document).ok_or("nothing is shown")?;
         let start = Instant::now();
         self.send(Command::ViewZoom {
             document,
             change: ZoomChange::To { percent },
             anchor: None,
         })?;
-        self.wait("a zoom", || grid() != before)?;
+        self.wait("a zoom", || {
+            board
+                .frame(document)
+                .is_some_and(|frame| !Arc::ptr_eq(&frame, &before))
+        })?;
         let first = start.elapsed();
         self.wait("a zoom's tiles", || self.sharp(document))?;
         let sharp = start.elapsed();

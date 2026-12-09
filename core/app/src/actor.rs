@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Duration;
 
 use crate::panics::caught;
@@ -17,8 +17,20 @@ use crate::services::Clock;
 pub(crate) trait Machine {
     type Input: Send + 'static;
 
-    /// Must return quickly; slow work is offloaded to the worker pool.
-    fn handle(&mut self, input: Self::Input) -> Flow;
+    /// Must return quickly; slow work is offloaded to the worker pool. `now` is the clock's time
+    /// when the input is taken.
+    fn handle(&mut self, input: Self::Input, now: Duration) -> Flow;
+
+    /// When the machine next wants [`Machine::wake`], on the clock's time line; `None` while
+    /// only an input can change it.
+    fn due(&self) -> Option<Duration>;
+
+    /// Called once the clock has reached [`Machine::due`], with the clock's time.
+    fn wake(&mut self, now: Duration) -> Flow;
+
+    /// Called after each batch of inputs and after each wake, so what a batch changed is
+    /// published once.
+    fn flush(&mut self);
 
     fn label(input: &Self::Input) -> &'static str;
 
@@ -140,9 +152,16 @@ impl<M: Machine> Actor<M> {
     }
 
     fn take(&mut self, input: M::Input) {
-        let timed = cfg!(debug_assertions).then(|| (M::label(&input), self.clock.now()));
+        let now = self.clock.now();
+        let label = M::label(&input);
+        self.guarded(label, now, |machine| machine.handle(input, now));
+    }
+
+    /// Runs `work` on the machine, catching a panic, which stops the actor after the machine has
+    /// reported it; in development builds it also counts and logs work over the budget.
+    fn guarded(&mut self, label: &str, started: Duration, work: impl FnOnce(&mut M) -> Flow) {
         let machine = &mut self.machine;
-        match caught(|| machine.handle(input)) {
+        match caught(|| work(machine)) {
             Ok(Flow::Continue) => {}
             Ok(Flow::Stop) => self.stopped = true,
             Err(panic) => {
@@ -152,7 +171,7 @@ impl<M: Machine> Actor<M> {
                 }
             }
         }
-        if let Some((label, started)) = timed {
+        if cfg!(debug_assertions) {
             let spent = self.clock.now().saturating_sub(started);
             if spent > HANDLER_BUDGET {
                 self.over_budget += 1;
@@ -163,6 +182,27 @@ impl<M: Machine> Actor<M> {
                 );
             }
         }
+    }
+
+    fn flush(&mut self) {
+        if !self.stopped {
+            let started = self.clock.now();
+            self.guarded("flush", started, |machine| {
+                machine.flush();
+                Flow::Continue
+            });
+        }
+    }
+
+    /// Wakes the machine if what it waits for is due; `true` if it did.
+    fn wake_if_due(&mut self) -> bool {
+        let now = self.clock.now();
+        if self.stopped || self.machine.due().is_none_or(|due| due > now) {
+            return false;
+        }
+        self.guarded("wake", now, |machine| machine.wake(now));
+        self.flush();
+        true
     }
 
     fn take_waiting(&mut self, first: (Origin, M::Input)) {
@@ -196,10 +236,12 @@ impl<M: Machine> Actor<M> {
             }
             self.take(input);
         }
+        self.flush();
         self.stopped |= disconnected;
     }
 
-    /// Drains pending inputs first; if idle on a single-threaded pool, executes one pool task.
+    /// Handles everything waiting first; then, if nothing was, wakes the machine if it is due;
+    /// then, if nothing was and the pool has no threads, runs one pool task.
     pub(crate) fn step(&mut self) -> Step {
         if self.stopped {
             return Step::Stopped;
@@ -216,17 +258,45 @@ impl<M: Machine> Actor<M> {
         if self.stopped {
             return Step::Stopped;
         }
+        if !worked && self.wake_if_due() {
+            worked = true;
+        }
         if !worked && !self.pool.has_threads() && self.pool.run_next() {
             worked = true;
         }
-        if worked { Step::Worked } else { Step::Idle }
+        if self.stopped {
+            Step::Stopped
+        } else if worked {
+            Step::Worked
+        } else {
+            Step::Idle
+        }
     }
 
+    /// Takes inputs as they come, waiting no longer than until the machine is due, and wakes it
+    /// then.
     pub(crate) fn run(mut self) {
         while !self.stopped {
-            match self.inbox.recv() {
-                Ok(first) => self.take_waiting(first),
-                Err(_) => self.stopped = true,
+            let received = if let Some(due) = self.machine.due() {
+                let wait = due.saturating_sub(self.clock.now());
+                match self.inbox.recv_timeout(wait) {
+                    Ok(first) => Some(first),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        self.stopped = true;
+                        None
+                    }
+                }
+            } else {
+                let first = self.inbox.recv().ok();
+                self.stopped |= first.is_none();
+                first
+            };
+            match received {
+                Some(first) => self.take_waiting(first),
+                None => {
+                    self.wake_if_due();
+                }
             }
         }
     }
@@ -239,6 +309,7 @@ impl<M: Machine> Actor<M> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -246,23 +317,50 @@ mod tests {
     use std::time::Duration;
 
     use super::{Actor, Flow, Machine, Mailbox, Refused, Step};
+    use crate::memory::ManualClock;
     use crate::pool::{Pool, Urgency};
     use crate::services::Clock;
 
+    /// Records what it is given, and counts flushes; "wait" asks to be woken a millisecond after
+    /// it comes, "now" at once.
     struct Recorder {
         seen: Arc<Mutex<Vec<String>>>,
+        flushes: Arc<AtomicUsize>,
+        due: Option<Duration>,
     }
 
     impl Machine for Recorder {
         type Input = &'static str;
 
-        fn handle(&mut self, input: &'static str) -> Flow {
+        fn handle(&mut self, input: &'static str, now: Duration) -> Flow {
             self.seen.lock().unwrap().push(input.to_owned());
             match input {
                 "quit" => Flow::Stop,
                 "explode" => panic!("the state is gone"),
+                "wait" => {
+                    self.due = Some(now + Duration::from_millis(1));
+                    Flow::Continue
+                }
+                "now" => {
+                    self.due = Some(now);
+                    Flow::Continue
+                }
                 _ => Flow::Continue,
             }
+        }
+
+        fn due(&self) -> Option<Duration> {
+            self.due
+        }
+
+        fn wake(&mut self, now: Duration) -> Flow {
+            self.due = None;
+            self.seen.lock().unwrap().push(format!("woken at {now:?}"));
+            Flow::Continue
+        }
+
+        fn flush(&mut self) {
+            self.flushes.fetch_add(1, Ordering::Relaxed);
         }
 
         fn label(input: &&'static str) -> &'static str {
@@ -309,6 +407,8 @@ mod tests {
         let pool = Arc::new(Pool::new(threads, |_| {}));
         let machine = Recorder {
             seen: Arc::clone(&seen),
+            flushes: Arc::default(),
+            due: None,
         };
         let (actor, mailbox) = Actor::new(
             Arc::clone(&pool),
@@ -369,13 +469,16 @@ mod tests {
         let seen = Seen::default();
         let machine = Recorder {
             seen: Arc::clone(&seen),
+            flushes: Arc::default(),
+            due: None,
         };
         let pool = Arc::new(Pool::new(0, |_| {}));
         let clock = Arc::new(Jumping(Mutex::new(Duration::ZERO)));
         let (mut actor, mailbox) = Actor::new(pool, clock, 8, |_| machine);
         mailbox.offer("zoom").unwrap();
         actor.step();
-        assert_eq!(actor.over_budget(), u64::from(cfg!(debug_assertions)));
+        // the input's handling and the batch's flush
+        assert_eq!(actor.over_budget(), 2 * u64::from(cfg!(debug_assertions)));
 
         let (mut quick, mailbox, _, _) = recorder(0, 8);
         mailbox.offer("zoom").unwrap();
@@ -440,6 +543,80 @@ mod tests {
         mailbox.offer("quit").unwrap();
         running.join().unwrap();
         assert_eq!(seen(&record), ["decoded", "quit"]);
+    }
+
+    /// A stepped recorder on a clock the test moves, with its flush count.
+    fn waiting() -> (
+        Actor<Recorder>,
+        Mailbox<&'static str>,
+        Seen,
+        Arc<ManualClock>,
+        Arc<AtomicUsize>,
+    ) {
+        let seen = Seen::default();
+        let flushes = Arc::new(AtomicUsize::new(0));
+        let machine = Recorder {
+            seen: Arc::clone(&seen),
+            flushes: Arc::clone(&flushes),
+            due: None,
+        };
+        let clock = Arc::new(ManualClock::default());
+        let pool = Arc::new(Pool::new(0, |_| {}));
+        let (actor, mailbox) = Actor::new(pool, Arc::clone(&clock) as _, 8, |_| machine);
+        (actor, mailbox, seen, clock, flushes)
+    }
+
+    #[test]
+    fn a_stepped_actor_wakes_its_machine_once_the_clock_reaches_its_due_time() {
+        let (mut actor, mailbox, record, clock, _) = waiting();
+        mailbox.offer("wait").unwrap();
+        assert_eq!(actor.step(), Step::Worked);
+        // not yet due
+        clock.advance(Duration::from_micros(999));
+        assert_eq!(actor.step(), Step::Idle);
+        clock.advance(Duration::from_micros(1));
+        assert_eq!(actor.step(), Step::Worked);
+        assert_eq!(seen(&record), ["wait", "woken at 1ms"]);
+        assert_eq!(actor.step(), Step::Idle);
+    }
+
+    #[test]
+    fn what_waits_is_handled_before_a_due_wake() {
+        let (mut actor, mailbox, record, clock, _) = waiting();
+        mailbox.offer("wait").unwrap();
+        actor.step();
+        clock.advance(Duration::from_millis(5));
+        mailbox.offer("pinch").unwrap();
+        actor.step();
+        assert_eq!(seen(&record), ["wait", "pinch"]);
+        actor.step();
+        assert_eq!(seen(&record), ["wait", "pinch", "woken at 5ms"]);
+    }
+
+    #[test]
+    fn a_batch_and_a_wake_each_flush_once() {
+        let (mut actor, mailbox, _, clock, flushes) = waiting();
+        for input in ["tile", "tile", "wait"] {
+            mailbox.offer(input).unwrap();
+        }
+        actor.step();
+        assert_eq!(flushes.load(Ordering::Relaxed), 1);
+        clock.advance(Duration::from_millis(1));
+        actor.step();
+        assert_eq!(flushes.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn on_its_own_thread_the_actor_wakes_its_machine_when_due() {
+        let (actor, mailbox, record, _, _) = waiting();
+        let running = thread::spawn(move || actor.run());
+        mailbox.offer("now").unwrap();
+        while seen(&record).len() < 2 {
+            thread::yield_now();
+        }
+        mailbox.offer("quit").unwrap();
+        running.join().unwrap();
+        assert_eq!(seen(&record), ["now", "woken at 0ns", "quit"]);
     }
 
     #[test]

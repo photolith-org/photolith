@@ -3,13 +3,12 @@
 
 //! Document lifecycle, open jobs, and status bar publishing.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use photolith_render::{GridId, Pyramid, ScreenGrid, ScreenTileCoord, View, Zoom, produce};
 
-use super::{Application, Hold, Input, Job, Open, Screen};
+use super::{Application, Hold, Input, Job, Levels, Motion, Open, Screen};
 use crate::command::{DocumentId, FileToken, JobId};
 use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage};
@@ -158,29 +157,15 @@ impl Application {
 
     fn add(&mut self, file: FileToken, loaded: Loaded) -> DocumentId {
         let id = DocumentId(self.new_id());
-        let view = View::fit_clear_of(loaded.document.canvas(), self.viewport, self.covered);
-        let screen = Screen {
-            id: GridId(self.new_id()),
-            shape: view.grid(),
-            made: BTreeMap::new(),
-            asked: BTreeSet::new(),
-        };
-        let base = Screen {
-            id: GridId(self.new_id()),
-            shape: ScreenGrid::base(loaded.document.canvas()),
-            made: BTreeMap::new(),
-            asked: BTreeSet::new(),
-        };
+        let canvas = loaded.document.canvas();
+        let view = View::fit_clear_of(canvas, self.viewport, self.covered);
+        let base = Screen::new(GridId(self.new_id()), ScreenGrid::base(canvas));
         self.make_base(id, &base, &loaded.pyramid);
-        let glass = Screen {
-            id: GridId(self.new_id()),
-            shape: ScreenGrid::glass(loaded.document.canvas()),
-            made: BTreeMap::new(),
-            asked: BTreeSet::new(),
-        };
+        let glass = Screen::new(GridId(self.new_id()), ScreenGrid::glass(canvas));
         self.make_glass(id, &glass, &loaded.pyramid);
         self.documents.push(Open {
-            shown: Arc::new(AtomicU64::new(screen.id.0)),
+            wanted: Arc::new(AtomicU64::new(0)),
+            aim: None,
             id,
             name: self.files.name(&file),
             file,
@@ -188,14 +173,20 @@ impl Application {
             pyramid: loaded.pyramid,
             _memory: loaded.memory,
             view,
-            screen,
             base,
+            levels: Levels::default(),
+            exact: None,
+            earlier: None,
+            release: None,
+            settled: false,
             glass,
-            stale: Vec::new(),
+            motion: Motion::Still,
             hold: Hold::Fit,
             dragged: None,
-            pinched: None,
+            pinch: None,
             notches: 0.0,
+            stepped: None,
+            dirty: true,
         });
         self.publish_view();
         self.activate(id);
@@ -204,12 +195,11 @@ impl Application {
 
     /// Background urgency so visible interactive tiles render first; valid across all zooms.
     fn make_base(&self, document: DocumentId, base: &Screen, pyramid: &Arc<Pyramid>) {
-        let checker = self.tokens.checker();
         for coord in base.shape.every() {
             let (pyramid, mailbox) = (Arc::clone(pyramid), self.mailbox.clone());
             let (grid, shape) = (base.id, base.shape);
             self.pool.submit(Urgency::Background, move || {
-                let tile = produce(&*pyramid, &shape, coord, checker);
+                let tile = produce(&*pyramid, &shape, coord);
                 mailbox.deliver(Input::TileMade {
                     document,
                     grid,
@@ -236,6 +226,21 @@ impl Application {
     }
 
     pub(super) fn activate(&mut self, document: DocumentId) {
+        let left = self.active.filter(|&active| active != document);
+        if let Some(open) = left.and_then(|left| self.find_mut(left)) {
+            // a document out of view moves no more, makes no tiles and keeps no stand-ins
+            open.motion = Motion::Still;
+            open.pinch = None;
+            open.release = None;
+            open.wanted.fetch_add(1, Ordering::Relaxed);
+            open.aim = None;
+            let levels = std::mem::take(&mut open.levels);
+            let earlier = open.earlier.take();
+            if let Some(exact) = &mut open.exact {
+                exact.asked.clear();
+            }
+            self.free((levels, earlier));
+        }
         self.active = Some(document);
         self.publish_documents();
         self.publish_commands();
@@ -249,6 +254,7 @@ impl Application {
             .position(|open| open.id == document)
             .ok_or(Rejection::UnknownDocument { document })?;
         let closed = self.documents.remove(index);
+        closed.wanted.fetch_add(1, Ordering::Relaxed);
         // Clear the board's frame Arcs first so the worker drops the last reference to tiles.
         self.board.publish_frame(document, None);
         self.free(closed);
@@ -374,6 +380,6 @@ impl Application {
     clippy::cast_sign_loss,
     reason = "a zoom lies between Zoom::MIN and Zoom::MAX, 1% to 6400%"
 )]
-fn percent(zoom: Zoom) -> Percent {
+pub(super) fn percent(zoom: Zoom) -> Percent {
     Percent((zoom.factor() * 100.0).round_ties_even() as u32)
 }
