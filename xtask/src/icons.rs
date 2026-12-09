@@ -24,6 +24,8 @@ const GTK_APP_PREFIX: &str = "/org/photolith/editor/icons/scalable/apps";
 const GTK_APP_ICON: &str = "org.photolith.editor.svg";
 /// Prefix prevents system icon theme entries from shadowing bundled icons.
 const GTK_NAME: &str = "photolith-";
+/// Ending of a source's name that makes it the right-to-left form of the icon without it.
+const RIGHT_TO_LEFT: &str = "-rtl";
 
 /// Curve flattening tolerance in 24-unit grid space (< 0.03 px at 64 px).
 const TOLERANCE: f64 = 0.01;
@@ -106,9 +108,7 @@ fn outputs(root: &Path) -> Result<Vec<Output>> {
             .and_then(outline)
             .map_err(|problem| Failure(format!("{SOURCES}/{}.svg: {problem}", icon.name)))?;
         outputs.push(Output {
-            path: root
-                .join(GTK_ICONS)
-                .join(format!("{GTK_NAME}{}-symbolic.svg", icon.name)),
+            path: root.join(GTK_ICONS).join(icon.gtk_file()),
             text: gtk_icon(icon, &shapes),
         });
     }
@@ -156,6 +156,15 @@ impl Icon {
         // REUSE-IgnoreEnd
         header
     }
+
+    /// The icon's file in the app's resources. For a right-to-left widget GTK's icon theme looks
+    /// up the name with `-rtl` after it first (`choose_icon` in `gtk/gtkicontheme.c`).
+    fn gtk_file(&self) -> String {
+        match self.name.strip_suffix(RIGHT_TO_LEFT) {
+            Some(icon) => format!("{GTK_NAME}{icon}-symbolic{RIGHT_TO_LEFT}.svg"),
+            None => format!("{GTK_NAME}{}-symbolic.svg", self.name),
+        }
+    }
 }
 
 fn manifest(text: &str) -> std::result::Result<Vec<Icon>, String> {
@@ -179,6 +188,13 @@ fn manifest(text: &str) -> std::result::Result<Vec<Icon>, String> {
     icons
         .iter()
         .map(|(name, sets)| {
+            if let Some(icon) = name.strip_suffix(RIGHT_TO_LEFT)
+                && !icons.contains_key(icon)
+            {
+                return Err(format!(
+                    "`{name}` is the right-to-left form of `{icon}`, which is not listed"
+                ));
+            }
             let sets = sets
                 .as_array()
                 .filter(|sets| !sets.is_empty())
@@ -358,8 +374,8 @@ fn gtk_resources(icons: &[Icon]) -> String {
     for icon in icons {
         let _ = writeln!(
             files,
-            "    <file compressed=\"true\">{GTK_NAME}{}-symbolic.svg</file>",
-            icon.name
+            "    <file compressed=\"true\">{}</file>",
+            icon.gtk_file()
         );
     }
     // REUSE-IgnoreStart
@@ -399,7 +415,7 @@ fn number(value: f64) -> String {
 mod tests {
     use std::f64::consts::PI;
 
-    use super::{manifest, outline, path_data};
+    use super::{Icon, manifest, outline, path_data};
 
     fn drawing(body: &str) -> String {
         format!(
@@ -522,5 +538,32 @@ mod tests {
         assert!(icons[1].header().contains("2013 B"));
         assert!(!icons[0].header().contains("MIT"));
         assert!(manifest("[upstream]\n[icons]\nthree = [\"c\"]\n").is_err());
+    }
+
+    #[test]
+    fn a_right_to_left_form_takes_the_name_gtk_looks_up_for_right_to_left() {
+        let icons = manifest(
+            "[upstream.a]\ncopyright = \"2026 A\"\nlicense = \"ISC\"\n\
+             [icons]\ncorner = [\"a\"]\ncorner-rtl = [\"a\"]\n",
+        )
+        .unwrap();
+        let files: Vec<String> = icons.iter().map(Icon::gtk_file).collect();
+        assert_eq!(
+            files,
+            [
+                "photolith-corner-symbolic.svg",
+                "photolith-corner-symbolic-rtl.svg"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_right_to_left_form_without_its_icon_is_refused() {
+        let problem = manifest(
+            "[upstream.a]\ncopyright = \"2026 A\"\nlicense = \"ISC\"\n\
+             [icons]\ncorner-rtl = [\"a\"]\n",
+        )
+        .unwrap_err();
+        assert!(problem.contains("`corner`"), "{problem}");
     }
 }

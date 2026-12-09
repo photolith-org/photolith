@@ -236,7 +236,7 @@ The main window's rules are the same on every platform; each platform supplies t
 
 ### Icons and fonts
 
-- One icon set on every platform ([0017](decisions/0017-icons.md)). Sources are SVG files under `design/icons/` with a manifest: name, origin (upstream name and version, or "original"), license. Company logos are never included. Icons take their color from the theme; none carries a color of its own.
+- One icon set on every platform ([0017](decisions/0017-icons.md)). Sources are SVG files under `design/icons/` with a manifest: name, origin (upstream name and version, or "original"), license. Company logos are never included. Icons take their color from the theme; none carries a color of its own. An icon that must face the other way in right-to-left languages, such as a tool slot's corner mark, has a second source named `<icon>-rtl` with its right-to-left form, which each platform shows in the icon's place where text runs right to left; on GTK the icon theme picks it by itself.
 - Interface text uses the platform's font, so it follows the user's size and script settings. Fonts for document text are decided with text layers: a small bundled set under open font licenses, so documents render the same everywhere.
 
 ## 12. Web build (after the first release)
