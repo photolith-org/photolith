@@ -52,7 +52,7 @@ Issues are planned tasks and reports. The [milestones](https://github.com/photol
 
 1. **Pick an issue** with no open blocker and nobody assigned, in a milestone or not, and assign yourself. For new work, open an issue first with the Task or Decision form; a small fix, such as a typo, can go straight to a pull request.
 2. **Branch** from `main`, one branch per issue: in this repository if you have write access, in your fork if not.
-3. **Open a pull request** with the template. Its title becomes the commit message on `main`: an imperative sentence of at most 60 characters, such as "Open files dropped on the window"; a check enforces it. For a visual change, attach screenshots before and after it.
+3. **Open a pull request** with the template. Its title becomes the commit message on `main`: an imperative sentence of at most 60 characters, such as "Open files dropped on the window"; a check enforces it. For a visual change, attach screenshots before and after it, and a video where the change shows in motion.
 4. **Merge** happens by squash once the checks pass and every changed file has an approval from one of its owners in `.github/CODEOWNERS` other than the author.
 5. **Note it** under "Unreleased" in [CHANGELOG.md](CHANGELOG.md) when users will notice the change.
 
