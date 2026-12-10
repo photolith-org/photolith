@@ -84,9 +84,11 @@ The core turns the composite into **screen tiles** and describes how to place th
 
 - A view has a document, zoom, pan, rotation, flip, viewport size in device pixels, scale factor and display profile.
 - A view **moves** while its zoom changes continuously: a pinch, a touchpad, a high-resolution wheel, or zoom steps closer together than `BURST` (160 ms). It is **still** once the gesture ends or pauses for `SETTLE` (120 ms), `BURST` after the last of the steps, and at once after a lone step, fit, 100% or a typed zoom. Panning leaves it as it is.
-- Still, a view shows its **exact grid**: tiles of `SCREEN_TILE` (256) device pixels at the view's zoom, drawn 1:1. The grid keeps the canvas's subpixel position from when it was made (its phase), so a pan by any amount moves it by whole pixels and keeps it; a zoom makes a new one. A tile shows, from 100% up, the document pixel under each device pixel's center; at a reduced level's own zoom, that level's pixels; below 100% otherwise, the average of the reduced level's pixels each device pixel covers, weighted by alpha. Then the display color transform, and the presenter's 8-bit premultiplied format.
-- Moving, a view shows a **reduced level**, stretched: the mip level nearest its zoom, held while the stretch stays within 0.72 to 1.6 so a gesture near a switch does not flip between two, and level 0 from 100% up. A level's tiles are its pixels with a gutter of `GUTTER` (2) pixels from their neighbors, the edge repeated at the canvas's edge, so stretched tiles meet without seams. Levels have stable grids: their tiles are made once and kept across gestures, at most 384 of them and a sixteenth of the memory limit, the least recently shown dropped first.
-- Each document has a **base**: the reduced level whose longer side is at most `BASE_EXTENT` (2048 device pixels), made in the background after opening and kept, so no part of the canvas waits empty. It stands in for every coarser level.
+- From 100% up, a view shows the document's own pixels, level 0, enlarged with nearest sampling, whether it moves or is still: nearest sampling picks the pixel an exact grid would, so nothing changes on screen when a zoom stops, and level 0's tiles serve every zoom. At exactly 100% they are drawn 1:1.
+- Below 100%, a still view shows its **exact grid**: tiles of `SCREEN_TILE` (256) device pixels at the view's zoom, drawn 1:1. The grid keeps the canvas's subpixel position from when it was made (its phase), so a pan by any amount moves it by whole pixels and keeps it; a zoom makes a new one. A tile shows, at a reduced level's own zoom, that level's pixels, and otherwise the average of the reduced level's pixels each device pixel covers, weighted by alpha. Then the display color transform, and the presenter's 8-bit premultiplied format.
+- Below 100%, a moving view shows a **reduced level**, stretched: the mip level nearest its zoom, held while the stretch stays within 0.72 to 1.6 so a gesture near a switch does not flip between two. A level's tiles are its pixels with a gutter of `GUTTER` (2) pixels from their neighbors, the edge repeated at the canvas's edge, so stretched tiles meet without seams down to half size. Levels have stable grids: their tiles are made once and kept across gestures, at most 512 of them and a sixteenth of the memory limit, the least recently shown dropped first and never one the last frame listed.
+- Each document has a **base**: the reduced level whose longer side is at most `BASE_EXTENT` (2048 device pixels), in one tile whose mipmaps the presenter makes across the whole canvas, made at once after opening and kept, so no part of the canvas waits empty. It stands in for every coarser level.
+- **Ahead of need**: while the view shows a reduced level at a stretch of at least 0.85, the ring of its tiles around the view is made too, so a pan or a zoom out finds them; and once a still view below 100% is whole, the level a zoom from it would show first is made, in view and around it. Both come after everything in view.
 - Tiles are produced on the worker pool, nearest the gesture's anchor first while the view moves and nearest its center when still; a task whose grid the view no longer wants is skipped. An edit invalidates only the screen tiles its dirty rectangle touches.
 
 **Frame description** (plain data, published per view)
@@ -97,26 +99,28 @@ Frame {
   canvas:    the device pixels whose centers fall on the canvas
   checker:   { light, dark, square, origin }   // laid under each tile that is not opaque
   keep:      [ key ]                           // textures to keep though not listed now
+  ahead:     [ { key, pixels } ]               // textures to make ahead of need
   glass:     the whole canvas very small and blurred, in a margin the blur spreads into;
              what shows through translucent chrome
-  complete:  the view is still, and every visible tile of its exact grid is made
+  still:     the view's zoom does not move
+  complete:  the view is still, and every visible tile of the grid it wants is made
   overlays:  [ shape ]                         // paths in device pixels, and a style
   rulers:    { horizontal: [tick], vertical: [tick] }
   cursor:    shape or named system cursor
 }
 ```
 
-- The layers: the base at the bottom; while the view moves, and for `RELEASE` (1 s) after its exact grid is complete, at most two **stand-ins** within an octave of its zoom (reduced levels, or the exact grid before), the one that fits worse first; the grid the view wants on top.
+- The layers: the base at the bottom; until the view has been still and whole for `RELEASE` (1 s), at most two **stand-ins** (reduced levels, or the exact grid before), the nearest its zoom with tiles made, none shrunk more than twice, the one that fits worse first; the grid the view wants on top. A grid the view wants that misses tiles, after a pan or a zoom, brings the stand-ins back.
 - A tile's `key` names its pixels: grid, place in the grid and version. Its `clip` is the whole device pixels it alone covers, from grid lines that both neighbors round the same way, so tiles of a layer neither overlap nor leave cracks. Its `dest` is where the whole texture lies, gutter included: whole pixels 1:1, fractional while stretched. Its `pixels` are a shared buffer, with a flag that says whether every pixel is opaque.
-- `filter` says how to sample a layer: `exact` 1:1; `nearest` with the view and the layer both at 100% or above; `trilinear` where the layer is shrunk; `linear` where it is enlarged.
+- `filter` says how to sample a layer: `exact` 1:1; `nearest` with the view and the layer both at 100% or above; `trilinear` where the layer is shrunk; `linear` otherwise.
 
 **Presenter contract**
 
 - Pull, do not get pushed: the core only signals that a newer frame exists, and the presenter asks for the latest frame once per display refresh. Frames nobody drew are never queued.
-- Keep one texture per tile key, for the tiles the frame lists and those in `keep`; drop the rest.
-- Make textures within a budget of bytes per refresh, the bottom layer's first, then the other layers from the top down, each in the order listed; the rest wait for a later refresh, so one refresh never carries the whole viewport. A texture of an opaque tile is made in a format that says so, so the GPU skips what it hides.
-- Draw the layers back to front, each tile within its clip and sampled as its layer's filter says; a tile without a texture yet leaves what lies under it showing. Under a tile that is not opaque, lay the checkerboard within the clip first: squares of a fixed size on the screen, repeated from `checker.origin`.
-- Hold a new exact grid back, drawing the layers under it, until the frame is complete and every texture of the grid is made; then show it whole, and from then on as the frame lists it.
+- Keep one texture per tile key, for the tiles the frame lists, those `ahead` and those in `keep`; drop the rest.
+- Make textures within a budget of bytes per refresh, larger while the view is still, in the order `Frame::order` gives: what shows now or next first, `ahead` last. The rest wait for a later refresh, so one refresh never carries the whole viewport. An opaque tile's texture is made in a format that says so, so the GPU skips what it hides.
+- Draw the layers `Frame::shown` gives, back to front, each tile within its clip and sampled as its layer's filter says; a tile without a texture yet leaves what lies under it showing. Under a tile that is not opaque, lay the checkerboard within the clip first, in whole copies from `checker.origin` at whole device pixels.
+- While the view is still, a top layer whose grid the last draw drew nothing of waits, the layers under it showing, until it can show whole (`Frame::shown`). A grid on screen is never hidden for something blurrier.
 - With transparency effects on, draw each chrome surface in its own color and the glass stretched over it by that surface's share ([0015](decisions/0015-transparency-effects.md)); never blur in the presenter.
 - Stroke overlay shapes with the styles below; draw ruler ticks and labels with the native text renderer.
 - Report viewport size, scale factor and display profile, and forward input, the end of a gesture included. Nothing else.

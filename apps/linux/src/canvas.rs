@@ -6,6 +6,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
+use std::ops::Range;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -20,18 +22,22 @@ use crate::bridge;
 use crate::stage::Covers;
 use crate::style::class;
 
-/// Bytes of new textures a draw makes while the view moves; the rest wait for a later draw, so no
-/// refresh carries the whole viewport. Chosen: 24 tiles of 256 by 256 pixels.
+/// New texture bytes a draw makes while the view moves, so no refresh carries the whole view.
+/// Chosen: 24 tiles of 256 px.
 const MOVING_BYTES: usize = 6 << 20;
 
-/// Bytes of new textures a draw makes while it holds back a still view's exact grid: nothing on
-/// screen changes meanwhile, so fewer and longer draws show the grid sooner. Chosen.
+/// New texture bytes a draw makes while the view is still: nothing moves, so longer draws show a
+/// held-back grid sooner. Chosen.
 const STILL_BYTES: usize = 16 << 20;
+
+/// Least checkerboard texture edge in device pixels, rounded up to square pairs. Chosen: a few
+/// copies per tile.
+const SQUARES_EDGE: u32 = 512;
 
 mod imp {
     use std::sync::OnceLock;
 
-    use super::{Cell, CheckerPattern, Covered, Covers, HashMap, RefCell, ScrollSpan, TileKey};
+    use super::{Cell, Covered, Covers, HashMap, RefCell, ScrollSpan, Squares, TileKey};
     use super::{DocumentId, GridId, gdk, glib, gsk};
     use adw::prelude::*;
     use adw::subclass::prelude::*;
@@ -40,10 +46,10 @@ mod imp {
     pub(crate) struct Canvas {
         pub(super) document: Cell<Option<DocumentId>>,
         pub(super) textures: RefCell<HashMap<TileKey, gdk::Texture>>,
-        /// The last exact grid shown: shown once every texture of it was made, then as it comes.
-        pub(super) revealed: Cell<Option<GridId>>,
-        /// The checkerboard's squares, and the pattern they were made for.
-        pub(super) checker: RefCell<Option<(CheckerPattern, gdk::Texture)>>,
+        /// Grids the last draw drew tiles of: never held back.
+        pub(super) drawn: RefCell<Vec<GridId>>,
+        /// The checkerboard texture, remade when its colors or size change.
+        pub(super) checker: RefCell<Option<Squares>>,
         pub(super) reported: Cell<Option<(u32, u32)>>,
         /// Chrome insets in logical pixels.
         pub(super) covered: Cell<Covers>,
@@ -59,7 +65,7 @@ mod imp {
         /// Whether a key was down when the focus came, with no press on the canvas since and no
         /// fading of the visible focus.
         pub(super) keyed: Cell<bool>,
-        /// Since when every draw has shown a complete frame with every tile it lists.
+        /// Since when every draw has shown the grid the view wants whole.
         #[cfg(feature = "devtools")]
         pub(super) sharp_since: Cell<Option<std::time::Instant>>,
     }
@@ -131,7 +137,7 @@ mod imp {
         fn unmap(&self) {
             self.parent_unmap();
             self.textures.borrow_mut().clear();
-            self.revealed.set(None);
+            self.drawn.borrow_mut().clear();
         }
 
         fn state_flags_changed(&self, previous: &gtk::StateFlags) {
@@ -195,8 +201,7 @@ pub(crate) fn narrow(value: f64) -> f32 {
     value as f32
 }
 
-/// Wraps tile pixels without copying. An opaque tile's format says so, so GSK can skip what it
-/// covers and need not blend it.
+/// Wraps tile pixels without copying; an opaque format lets GSK skip blending and what it hides.
 fn texture(tile: &ScreenTile) -> gdk::Texture {
     let stride = tile.width as usize * 4;
     let format = if tile.opaque {
@@ -214,31 +219,78 @@ fn texture(tile: &ScreenTile) -> gdk::Texture {
     .upcast()
 }
 
-/// `pattern`'s two light and two dark squares, the light ones top-left and bottom-right: what the
-/// checkerboard repeats.
-fn checker_texture(pattern: &CheckerPattern) -> gdk::Texture {
-    let CheckerPattern {
-        light,
-        dark,
-        square,
-        ..
-    } = *pattern;
-    let square = square.get();
-    let side = square.saturating_mul(2);
-    let pixels: Vec<u8> = (0..side)
-        .flat_map(|y| (0..side).map(move |x| (x / square + y / square) % 2 == 0))
-        .flat_map(|is_light| if is_light { light } else { dark })
-        .collect();
-    let side = i32::try_from(side).unwrap_or(i32::MAX);
-    let stride = usize::try_from(side).unwrap_or(0) * 3;
-    gdk::MemoryTexture::new(
-        side,
-        side,
-        gdk::MemoryFormat::R8g8b8,
-        &glib::Bytes::from_owned(pixels),
-        stride,
-    )
-    .upcast()
+/// The checkerboard in one texture, `edge` pixels a side: whole square pairs, so copies tile.
+struct Squares {
+    light: [u8; 3],
+    dark: [u8; 3],
+    square: NonZeroU32,
+    edge: i32,
+    texture: gdk::Texture,
+}
+
+impl Squares {
+    /// `pattern`'s squares, a light one at the corner.
+    fn new(pattern: &CheckerPattern) -> Self {
+        let CheckerPattern {
+            light,
+            dark,
+            square,
+            ..
+        } = *pattern;
+        let pair = square.get().saturating_mul(2);
+        let edge = SQUARES_EDGE.div_ceil(pair).saturating_mul(pair);
+        let side = |at: u32| at / square.get() % 2;
+        let pixels: Vec<u8> = (0..edge)
+            .flat_map(|y| (0..edge).map(move |x| side(x) == side(y)))
+            .flat_map(|is_light| if is_light { light } else { dark })
+            .collect();
+        let edge = i32::try_from(edge).unwrap_or(i32::MAX);
+        let texture = gdk::MemoryTexture::new(
+            edge,
+            edge,
+            gdk::MemoryFormat::R8g8b8,
+            &glib::Bytes::from_owned(pixels),
+            usize::try_from(edge).unwrap_or(0) * 3,
+        )
+        .upcast();
+        Self {
+            light,
+            dark,
+            square,
+            edge,
+            texture,
+        }
+    }
+
+    /// Whether these are `pattern`'s colors and size.
+    fn matches(&self, pattern: &CheckerPattern) -> bool {
+        (self.light, self.dark, self.square) == (pattern.light, pattern.dark, pattern.square)
+    }
+
+    /// Lays the checkerboard over `across` by `down`, whole copies from `origin` on whole pixels,
+    /// sharp at every scale.
+    fn lay(
+        &self,
+        snapshot: &gtk::Snapshot,
+        origin: (i32, i32),
+        across: Range<i32>,
+        down: Range<i32>,
+    ) {
+        if across.is_empty() || down.is_empty() {
+            return;
+        }
+        let edge = f64::from(self.edge);
+        let starts = |span: Range<i32>, origin: i32| {
+            let first = origin + (span.start - origin).div_euclid(self.edge) * self.edge;
+            (first..span.end).step_by(usize::try_from(self.edge).unwrap_or(1))
+        };
+        for y in starts(down, origin.1) {
+            for x in starts(across.clone(), origin.0) {
+                let copy = rect(f64::from(x), f64::from(y), edge, edge);
+                snapshot.append_texture(&self.texture, &copy);
+            }
+        }
+    }
 }
 
 impl Canvas {
@@ -326,7 +378,7 @@ impl Canvas {
             }));
             glib::Propagation::Stop
         });
-        // a touchpad's lift; GTK sends no scroll without motion
+        // a touchpad lift; GTK sends no scroll without motion
         let canvas = self.downgrade();
         scroll.connect_scroll_end(move |_| {
             if let Some(canvas) = canvas.upgrade() {
@@ -444,12 +496,13 @@ impl Canvas {
         self.imp().glass.borrow().clone()
     }
 
+    /// The document the canvas shows.
     #[cfg(feature = "devtools")]
     pub(crate) fn document(&self) -> Option<DocumentId> {
         self.imp().document.get()
     }
 
-    /// Since when every draw has shown a complete frame with every tile it lists, if the last did.
+    /// Since when every draw has shown the grid the view wants whole, if the last did.
     #[cfg(feature = "devtools")]
     pub(crate) fn sharp_since(&self) -> Option<std::time::Instant> {
         self.imp().sharp_since.get()
@@ -559,59 +612,38 @@ impl Canvas {
         let Some(Some(frame)) = bridge::read(|board| board.frame(document)) else {
             return;
         };
-        let exact = frame
-            .layers
-            .last()
-            .filter(|layer| layer.filter == Filter::Exact);
-        if exact.is_none() {
-            imp.revealed.set(None);
-        }
-        // a still view's exact grid stays hidden until all of it can be shown at once
-        let staged = exact.filter(|layer| imp.revealed.get() != Some(layer.grid));
-        let budget = if staged.is_some() {
+        let budget = if frame.still {
             STILL_BYTES
         } else {
             MOVING_BYTES
         };
+        let last = imp.drawn.take();
         let mut textures = imp.textures.borrow_mut();
-        let waiting = make_textures(&mut textures, &frame, budget);
-        let has_all = |layer: &Layer| {
-            layer
-                .tiles
-                .iter()
-                .all(|tile| textures.contains_key(&tile.key))
-        };
-        let shown = match staged {
-            Some(layer) if frame.complete && has_all(layer) => {
-                imp.revealed.set(Some(layer.grid));
-                &frame.layers[..]
-            }
-            Some(_) => &frame.layers[..frame.layers.len() - 1],
-            None => &frame.layers[..],
-        };
+        let order = frame.order(&last, |key| textures.contains_key(key));
+        let waiting = make_textures(&mut textures, &order, budget);
+        let shown = frame.shown(&last, |key| textures.contains_key(key));
 
         // Undo GTK's logical scale so tiles land on exact device pixels.
         let scale = narrow(self.scale());
         snapshot.save();
         snapshot.scale(1.0 / scale, 1.0 / scale);
-        self.lay(snapshot, &frame, shown, &textures);
+        let drawn = self.lay(snapshot, &frame, shown, &textures);
         snapshot.restore();
+        imp.drawn.replace(drawn);
 
         // Built for the backdrop's glass effect; not drawn on the canvas itself.
         let glass = frame.glass.as_ref().and_then(|glass| {
             let texture = textures.get(&glass.key)?;
-            let drawn = gtk::Snapshot::new();
-            drawn.scale(1.0 / scale, 1.0 / scale);
+            let backdrop = gtk::Snapshot::new();
+            backdrop.scale(1.0 / scale, 1.0 / scale);
             let area = &glass.area;
-            drawn.append_texture(texture, &rect(area.x, area.y, area.width, area.height));
-            drawn.to_node()
+            backdrop.append_texture(texture, &rect(area.x, area.y, area.width, area.height));
+            backdrop.to_node()
         });
         imp.glass.replace(glass);
         #[cfg(feature = "devtools")]
         {
-            let sharp = frame.complete
-                && exact
-                    .is_some_and(|layer| imp.revealed.get() == Some(layer.grid) && has_all(layer));
+            let sharp = frame.whole(|key| textures.contains_key(key));
             let since = imp.sharp_since.get();
             let since = sharp.then(|| since.unwrap_or_else(std::time::Instant::now));
             imp.sharp_since.set(since);
@@ -620,6 +652,7 @@ impl Canvas {
             .layers
             .iter()
             .flat_map(|layer| layer.tiles.iter().map(|tile| tile.key))
+            .chain(frame.ahead.iter().map(|ahead| ahead.key))
             .chain(frame.keep.iter().copied())
             .chain(frame.glass.as_ref().map(|glass| glass.key))
             .collect();
@@ -634,32 +667,43 @@ impl Canvas {
         }
     }
 
-    /// Draws `layers` of `frame` back to front, each tile within its clip and a transparent one
-    /// over the checkerboard; a tile without a texture leaves what lies under it showing.
+    /// Draws `layers` back to front, each tile in its clip, transparent ones over the checkerboard.
+    /// Returns the grids it drew tiles of.
     fn lay(
         &self,
         snapshot: &gtk::Snapshot,
         frame: &Frame,
         layers: &[Layer],
         textures: &HashMap<TileKey, gdk::Texture>,
-    ) {
-        let mut checker = None;
+    ) -> Vec<GridId> {
+        let scale = self.scale();
+        let size = |logical: i32| i32::try_from(device(logical, scale)).unwrap_or(i32::MAX);
+        let (width, height) = (size(self.width()), size(self.height()));
+        let origin = (frame.checker.origin.x, frame.checker.origin.y);
+        let mut checker = self.imp().checker.borrow_mut();
+        let mut drawn = Vec::new();
         for layer in layers {
             for tile in &layer.tiles {
                 let Some(texture) = textures.get(&tile.key) else {
                     continue;
                 };
+                if drawn.last() != Some(&layer.grid) {
+                    drawn.push(layer.grid);
+                }
                 let clip = &tile.clip;
-                let clip = rect(
+                snapshot.push_clip(&rect(
                     f64::from(clip.left()),
                     f64::from(clip.top()),
                     f64::from(clip.width()),
                     f64::from(clip.height()),
-                );
-                snapshot.push_clip(&clip);
+                ));
                 if !tile.tile.opaque {
-                    let squares = checker.get_or_insert_with(|| self.checker(&frame.checker));
-                    lay_checker(snapshot, &frame.checker, squares, &clip);
+                    checker.take_if(|squares| !squares.matches(&frame.checker));
+                    let squares = checker.get_or_insert_with(|| Squares::new(&frame.checker));
+                    // in view only: a stretched tile can be far larger
+                    let across = clip.left().max(0)..clip.right().min(width);
+                    let down = clip.top().max(0)..clip.bottom().min(height);
+                    squares.lay(snapshot, origin, across, down);
                 }
                 let dest = &tile.dest;
                 let dest = rect(dest.x, dest.y, dest.width, dest.height);
@@ -676,39 +720,18 @@ impl Canvas {
                 snapshot.pop();
             }
         }
-    }
-
-    /// The checkerboard's squares for `pattern`, made again only when its colors or size change.
-    fn checker(&self, pattern: &CheckerPattern) -> gdk::Texture {
-        let same = |made: &CheckerPattern| {
-            (made.light, made.dark, made.square) == (pattern.light, pattern.dark, pattern.square)
-        };
-        let mut checker = self.imp().checker.borrow_mut();
-        if let Some((made, squares)) = checker.as_ref()
-            && same(made)
-        {
-            return squares.clone();
-        }
-        let squares = checker_texture(pattern);
-        checker.replace((*pattern, squares.clone()));
-        squares
+        drawn
     }
 }
 
-/// Makes the textures `frame` lists and `textures` lacks until `budget` bytes are spent, at least
-/// one: the bottom layer's first, as it covers the whole canvas, then the other layers from the
-/// top down, each nearest the eye first, and the glass last. Returns whether any is left over.
+/// Makes missing textures of `order` until `budget` bytes, at least one; `true` if some wait.
 fn make_textures(
     textures: &mut HashMap<TileKey, gdk::Texture>,
-    frame: &Frame,
+    order: &[(TileKey, &ScreenTile)],
     budget: usize,
 ) -> bool {
-    let bottom = frame.layers.first().into_iter();
-    let layers = bottom.chain(frame.layers.iter().skip(1).rev());
-    let tiles = layers.flat_map(|layer| layer.tiles.iter().map(|tile| (tile.key, &tile.tile)));
-    let glass = frame.glass.iter().map(|glass| (glass.key, &glass.tile));
     let mut spent = 0;
-    for (key, tile) in tiles.chain(glass) {
+    for &(key, tile) in order {
         if textures.contains_key(&key) {
             continue;
         }
@@ -720,21 +743,6 @@ fn make_textures(
         textures.insert(key, texture(tile));
     }
     false
-}
-
-/// Lays `pattern`'s checkerboard over `clip`, its `squares` repeated from the pattern's origin.
-fn lay_checker(
-    snapshot: &gtk::Snapshot,
-    pattern: &CheckerPattern,
-    squares: &gdk::Texture,
-    clip: &graphene::Rect,
-) {
-    let pair = f64::from(pattern.square.get()) * 2.0;
-    let origin = pattern.origin;
-    let cell = rect(f64::from(origin.x), f64::from(origin.y), pair, pair);
-    snapshot.push_repeat(clip, Some(&cell));
-    snapshot.append_texture(squares, &cell);
-    snapshot.pop();
 }
 
 #[cfg(test)]

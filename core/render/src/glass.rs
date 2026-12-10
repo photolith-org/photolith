@@ -71,8 +71,8 @@ pub fn glass(compositor: &dyn Compositor, checker: Checker) -> Result<ScreenTile
     })
 }
 
-/// A premultiplied pixel laid over the checkerboard square it lies on, counted in the glass's
-/// own pixels from the canvas's top-left corner, where a light square starts.
+/// A premultiplied pixel over its checkerboard square, in glass pixels from the canvas corner,
+/// where a light square starts.
 fn over_checker(pixel: [u8; BYTES], checker: Checker, column: usize, row: usize) -> [u8; BYTES] {
     let square = usize::try_from(checker.square.get()).unwrap_or(usize::MAX);
     let light = (column / square) % 2 == (row / square) % 2;

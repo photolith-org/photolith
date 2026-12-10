@@ -12,7 +12,8 @@ The rules, in `core/app/src/layout/` unless named otherwise:
 - how a group's row of tabs fits its width (`tabs_width`, `fit_tabs`);
 - how an open column shares its length (`share_length`);
 - a typed zoom (`ZoomChange::typed`, in `core/app/src/command.rs`);
-- whether the document answers a key, so that no widget around it takes the key as well (`KeyPress::answered_by_document`, in `core/app/src/keymap.rs`).
+- whether the document answers a key, so that no widget around it takes the key as well (`KeyPress::answered_by_document`, in `core/app/src/keymap.rs`);
+- which layers of a canvas frame a presenter draws and which textures it makes first, from the grids it drew last and a lookup of the textures it holds (`Frame::shown`, `Frame::order`, `Frame::whole`, in `core/render/src/frame.rs`).
 
 Controls that act are published like menu items: each column's bar button (`toggle`: icon, name, command) and the menus of the resize handles (`resize`), whose items ask the interface to measure the largest size the part fits first. The command carries it with the step, and the core takes the step from the size it holds, so no step is lost while the window lays out.
 

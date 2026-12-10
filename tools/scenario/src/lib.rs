@@ -15,8 +15,7 @@ use photolith::{
 use photolith_golden::Picture;
 use serde_json::Value;
 
-/// Time [`Scenario::settle`] lets pass each time the core is idle: longer than anything the core
-/// waits for, the longest of which is a second.
+/// Time [`Scenario::settle`] lets pass when the core is idle: past its longest wait, a second.
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Stepped core instance backed by in-memory platform services.
@@ -78,9 +77,8 @@ impl Scenario {
             .map_err(|refused| Trouble(format!("{json}: {refused:?}")))
     }
 
-    /// Advances the core stepper until no pending work remains, letting time pass while the core
-    /// waits for it, as for a view to settle after a zoom: each command comes as a step of its
-    /// own, apart from the one before.
+    /// Steps the core until no work remains, letting time pass while it waits (a view settling),
+    /// so each command comes apart from the one before.
     pub fn settle(&mut self) {
         loop {
             while self.stepper.step() == Step::Worked {}
@@ -114,9 +112,9 @@ impl Scenario {
             .ok_or_else(|| Trouble(format!("no active document in {topic}")))
     }
 
-    /// Composites `document`'s complete frame into a `width` by `height`
-    /// [`Picture`] via JSON frame data and tile handles, as a presenter shows it once the view is
-    /// still: its exact grid 1:1, each tile within its clip and over the checkerboard.
+    /// Composites `document`'s complete frame into a `width` by `height` [`Picture`] through JSON
+    /// and tile handles, as a presenter shows it still: the wanted grid, sampled nearest, each
+    /// tile in its clip over the checkerboard.
     ///
     /// # Errors
     ///
@@ -138,7 +136,7 @@ impl Scenario {
         let still = frame
             .layers
             .last()
-            .filter(|layer| layer.filter == FilterData::Exact);
+            .filter(|layer| matches!(layer.filter, FilterData::Exact | FilterData::Nearest));
         let (Some(still), true) = (still, frame.complete) else {
             return Err(Trouble(
                 "the view still moves or waits for tiles; settle first".to_owned(),
@@ -150,13 +148,18 @@ impl Scenario {
                 .pixels(&tile.tile)
                 .ok_or_else(|| Trouble(format!("{:?} is gone", tile.tile)))?;
             let clip = tile.clip;
-            let (left, top) = (whole(tile.dest.left), whole(tile.dest.top));
+            // the tile pixel under each device pixel's center
+            let (columns, rows) = (tile.width.cast_signed(), tile.height.cast_signed());
+            let pick = |at: i32, from: f64, across: f64, count: i32| {
+                let stretch = across / f64::from(count);
+                floor((f64::from(at) + 0.5 - from) / stretch).clamp(0, count - 1)
+            };
             let mut laid = Vec::new();
             for y in clip.top..clip.bottom {
+                let row = index(pick(y, tile.dest.top, tile.dest.down, rows));
                 for x in clip.left..clip.right {
-                    let (column, row) = (index(x - left), index(y - top));
-                    let at = (row * index(tile.width.cast_signed()) + column) * 4;
-                    let pixel = [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]];
+                    let column = index(pick(x, tile.dest.left, tile.dest.across, columns));
+                    let pixel = pixels.as_chunks::<4>().0[row * index(columns) + column];
                     laid.extend(over_checker(pixel, &frame.checker, x, y));
                 }
             }
@@ -179,23 +182,22 @@ impl Scenario {
     }
 }
 
-/// A whole number of device pixels held in an `f64`.
+/// The largest whole number at most `value`.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "a 1:1 tile lies on whole device pixels, far inside i32"
+    reason = "pixels of a picture, far inside i32"
 )]
-fn whole(value: f64) -> i32 {
-    value.round() as i32
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
 }
 
 fn index(value: i32) -> usize {
     usize::try_from(value).unwrap_or(0)
 }
 
-/// A premultiplied pixel over the checkerboard square under device pixel (`x`, `y`), rounded as
-/// a presenter rounds.
+/// A premultiplied pixel over the checkerboard at (`x`, `y`), rounded as a presenter rounds.
 fn over_checker(pixel: [u8; 4], checker: &CheckerData, x: i32, y: i32) -> [u8; 4] {
-    let square = i32::try_from(checker.square).unwrap_or(i32::MAX);
+    let square = i32::try_from(checker.square.get()).unwrap_or(i32::MAX);
     let parity = (x - checker.left).div_euclid(square) + (y - checker.top).div_euclid(square);
     let behind = if parity % 2 == 0 {
         checker.light

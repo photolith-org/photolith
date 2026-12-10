@@ -5,6 +5,7 @@
 
 #![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -12,7 +13,9 @@ use std::sync::Arc;
 use photolith_document::{CanvasSize, Document};
 use photolith_golden::{Picture, assert_golden};
 use photolith_pixels::{Canvas, ColorModel, Depth, PixelBuffer, PixelFormat, TileGrid};
-use photolith_render::{Checker, Pyramid, Spot, View, ViewportSize, Zoom, produce};
+use photolith_render::{
+    Checker, Placement, Pyramid, ScreenGrid, Spot, View, ViewportSize, Zoom, produce,
+};
 
 const WIDTH: u32 = 600;
 const HEIGHT: u32 = 400;
@@ -164,4 +167,70 @@ fn two_thirds_size_panned_off_the_bottom_right() {
         .zoomed(zoom(2.0 / 3.0), fit().center())
         .panned(-9000.0, -9000.0);
     assert_golden!("two-thirds-bottom-right", &shown(&image(), &view));
+}
+
+/// The largest whole number at most `value`, which lies far inside `i32`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "positions in a test viewport are far inside i32"
+)]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+/// What a presenter shows of `grid`'s tiles placed by `placement`: each device pixel of the
+/// viewport in a tile's clip shows the tile pixel nearest its center, premultiplied, by position.
+fn sampled(
+    image: &Pyramid,
+    placement: &Placement,
+    grid: &ScreenGrid,
+) -> BTreeMap<(i32, i32), [u8; 4]> {
+    let mut shown = BTreeMap::new();
+    for coord in placement.visible(grid, Spot { x: 0.0, y: 0.0 }) {
+        let tile = produce(image, grid, coord).unwrap();
+        let placed = placement.tile(grid, coord).unwrap();
+        let (width, height) = (f64::from(tile.width), f64::from(tile.height));
+        let dest = placed.dest;
+        let clip = placed.clip;
+        // what the viewport shows: tiles reach past it differently in different grids
+        let (right, bottom) = (VIEWPORT.width.cast_signed(), VIEWPORT.height.cast_signed());
+        for y in clip.top().max(0)..clip.bottom().min(bottom) {
+            let row = floor((f64::from(y) + 0.5 - dest.y) / (dest.height / height));
+            for x in clip.left().max(0)..clip.right().min(right) {
+                let column = floor((f64::from(x) + 0.5 - dest.x) / (dest.width / width));
+                let at = usize::try_from(row).unwrap() * usize::try_from(tile.width).unwrap()
+                    + usize::try_from(column).unwrap();
+                let pixel = tile.pixels.as_chunks::<4>().0[at];
+                shown.insert((x, y), pixel);
+            }
+        }
+    }
+    shown
+}
+
+#[test]
+fn above_100_percent_the_documents_own_pixels_sampled_nearest_are_the_exact_grid() {
+    let image = image();
+    let canvas = CanvasSize::new(WIDTH, HEIGHT).unwrap();
+    // the document's own pixels as a level in tiles, and as the base in one tile without a gutter
+    let own = [ScreenGrid::level(canvas, 0), ScreenGrid::base(canvas)];
+    for factor in [1.5, 2.37, 6.0, 64.0] {
+        for step in 0..5 {
+            let shift = f64::from(step) * 0.21;
+            let view = fit()
+                .zoomed(zoom(factor), Spot { x: 40.0, y: 70.0 })
+                .panned(shift, -shift * 0.7);
+            let exact = view.grid();
+            let still = sampled(&image, &view.placement(Some(&exact)), &exact);
+            assert!(!still.is_empty());
+            for grid in &own {
+                let moving = sampled(&image, &view.placement(None), grid);
+                let differing = still
+                    .iter()
+                    .filter(|(at, pixel)| moving.get(at) != Some(pixel));
+                assert_eq!(differing.count(), 0, "{factor} {shift} {grid:?}");
+                assert_eq!(still.len(), moving.len(), "{factor} {shift} {grid:?}");
+            }
+        }
+    }
 }

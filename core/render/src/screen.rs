@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Screen tiles: a grid's pixels from the compositor's reduced levels, in display RGBA with
-//! premultiplied alpha. Transparency stays in the tile; the presenter lays the checkerboard
-//! under it.
+//! Screen tiles: a grid's pixels from the reduced levels, premultiplied RGBA. The presenter lays
+//! the checkerboard under them.
 
 use std::num::NonZeroU32;
 use std::ops::{Deref, Range};
@@ -14,7 +13,7 @@ use photolith_pixels::{ColorModel, Depth, PixelBuffer, Rect};
 use crate::RenderError;
 use crate::composite::Compositor;
 use crate::mip::{Mip, level_size};
-use crate::view::{Kind, ScreenGrid, ScreenTileCoord, Zoomed};
+use crate::view::{Kind, ScreenGrid, ScreenTileCoord, whole};
 
 /// Transparency checkerboard parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +26,7 @@ pub struct Checker {
     pub square: NonZeroU32,
 }
 
-/// A tile's display pixels, shared by frames and the presenter without copying.
+/// A tile's pixels, shared without copying; `Arc<[u8]>` would copy them in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pixels(Arc<Vec<u8>>);
 
@@ -54,11 +53,11 @@ impl AsRef<[u8]> for Pixels {
 /// Display-ready screen tile in row-major RGBA8 with premultiplied alpha.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenTile {
-    /// Width in device pixels.
+    /// Width in grid pixels, gutter included.
     pub width: u32,
-    /// Height in device pixels.
+    /// Height in grid pixels, gutter included.
     pub height: u32,
-    /// Every pixel is fully opaque, so the tile hides whatever lies under it.
+    /// Every pixel opaque: the tile hides what lies under it.
     pub opaque: bool,
     /// `width * height * 4` bytes.
     pub pixels: Pixels,
@@ -66,8 +65,8 @@ pub struct ScreenTile {
 
 const SCREEN_BYTES: usize = 4;
 
-/// Source pixels per device pixel the average reads at least: it reads the coarsest reduced
-/// level with this many or more. Chosen by measurement (`cargo xtask bench`).
+/// Source pixels per device pixel the average reads at least, from the coarsest level with as
+/// many. Chosen: one to two, the levels being averages already.
 const AVERAGE_FROM: f64 = 1.0;
 
 /// `color` times `alpha`, both 0 to 255, rounded to the nearest.
@@ -86,19 +85,19 @@ fn premultiplied([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-/// `value`, 0 to 255, to the nearest byte.
+/// `value`, 0 to 255, to the nearest byte, halves up; no `round`, which baseline x86-64 lacks an
+/// instruction for.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "clamped to 0..=255 before the cast"
 )]
 fn byte(value: f32) -> u8 {
-    value.round().clamp(0.0, 255.0) as u8
+    (value.clamp(0.0, 255.0) + 0.5) as u8
 }
 
-/// A kernel, run once per tile with a reader of its source's pixels as straight RGBA, so no
-/// kernel branches on the format per pixel. It returns the tile's bytes and whether every
-/// pixel is opaque.
+/// A kernel, run once per tile with a straight-RGBA reader, so none branches on the format per
+/// pixel; returns the tile's bytes and whether all are opaque.
 trait Kernel {
     fn run(
         &self,
@@ -107,8 +106,7 @@ trait Kernel {
     ) -> (Vec<u8>, bool);
 }
 
-/// Source pixels picked by index tables, premultiplied: a reduced level's own pixels with its
-/// edge repeated into the gutter, or the source pixel under each device pixel's center.
+/// Source pixels picked by index tables, premultiplied.
 struct Gather<'a> {
     columns: &'a [usize],
     rows: &'a [usize],
@@ -138,7 +136,7 @@ impl Kernel for Gather<'_> {
     }
 }
 
-/// The source pixels each output pixel along one axis covers, and the share of each.
+/// The source pixels each output pixel covers along one axis, and the share of each.
 struct Footprints {
     /// Per output pixel: its first source pixel, counted from `read.start`, and how many.
     spans: Vec<(usize, usize)>,
@@ -150,11 +148,9 @@ struct Footprints {
 }
 
 impl Footprints {
-    /// Output pixels `first..first + count` of a grid with `scale` output pixels per source
-    /// pixel (at most 1), every output pixel offset by `phase`, over a source `length` pixels
-    /// long: output pixel `u` covers source pixels `(u - phase) / scale` to
-    /// `(u + 1 - phase) / scale`. The part past the source's ends is left out, and the rest
-    /// counts in full.
+    /// Output pixels `first..first + count` at `scale` (at most 1) and `phase` over a source
+    /// `length` long: pixel `u` covers `(u - phase) / scale` to `(u + 1 - phase) / scale`; what
+    /// lies past the source's ends is left out, the rest counts in full.
     fn new(first: i32, count: u32, scale: f64, phase: f64, length: u32) -> Self {
         let last = f64::from(length);
         let covers: Vec<(f64, f64)> = (0..count)
@@ -203,11 +199,16 @@ impl Footprints {
         }
     }
 
-    fn each(&self) -> impl Iterator<Item = (&(usize, usize), &[f32])> {
-        self.spans.iter().zip(self.shares.chunks_exact(self.stride))
+    /// Each output pixel's first source pixel and count, with their shares.
+    fn each(&self) -> impl Iterator<Item = ((usize, usize), &[f32])> {
+        self.spans
+            .iter()
+            .copied()
+            .zip(self.shares.chunks_exact(self.stride))
     }
 }
 
+/// `value`, a non-negative whole number of pixels, as an index.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -217,14 +218,7 @@ fn index(value: f64) -> usize {
     value as usize
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "whole numbers of pixels inside a canvas, far inside i32"
-)]
-fn whole(value: f64) -> i32 {
-    value as i32
-}
-
+/// A pixel index as an `f64`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a pixel index is far inside f64's exact integers"
@@ -233,6 +227,7 @@ fn float(value: usize) -> f64 {
     value as f64
 }
 
+/// A share between 0 and 1 as an `f32`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a share between 0 and 1 needs no more than f32 holds"
@@ -241,9 +236,8 @@ fn narrow(value: f64) -> f32 {
     value as f32
 }
 
-/// The average of the source pixels each output pixel covers, weighted by how much of each it
-/// covers and by alpha, so a transparent pixel's color lends nothing; premultiplied. Across
-/// first, then down.
+/// The average of what each output pixel covers, weighted by coverage and alpha, premultiplied.
+/// Across first, then down.
 struct Average<'a> {
     columns: &'a Footprints,
     rows: &'a Footprints,
@@ -257,54 +251,70 @@ impl Kernel for Average<'_> {
     ) -> (Vec<u8>, bool) {
         let pixel_bytes = source.format().bytes_per_pixel();
         let row_bytes = source.row_bytes();
+        let bytes = source.bytes();
         let width = self.columns.spans.len();
-        let height = usize::try_from(source.rect().height()).unwrap_or(0);
-        // premultiplied sums for each output column, along every source row read
-        let mut across = vec![[0.0_f32; 4]; width * height];
-        for (line, sums) in source
-            .bytes()
-            .chunks_exact(row_bytes)
-            .zip(across.chunks_exact_mut(width))
-        {
-            for (sum, (&(from, taken), shares)) in sums.iter_mut().zip(self.columns.each()) {
-                for (offset, &share) in shares.iter().take(taken).enumerate() {
-                    let start = (from + offset) * pixel_bytes;
-                    let [red, green, blue, alpha] = straight(&line[start..start + pixel_bytes]);
-                    let covered = f32::from(alpha) / 255.0 * share;
-                    sum[0] += f32::from(red) * covered;
-                    sum[1] += f32::from(green) * covered;
-                    sum[2] += f32::from(blue) * covered;
-                    sum[3] += f32::from(alpha) * share;
-                }
-            }
-        }
-        let mut out = Vec::with_capacity(width * self.rows.spans.len() * SCREEN_BYTES);
+        let line_length = width * 4;
+        // a source row as color times alpha, and alpha
+        let mut weighted = vec![[0.0_f32; 4]; row_bytes / pixel_bytes.max(1)];
+        // their sums per output column for the last rows read; an output row reads at most
+        // `stride` rows, none before the row above's last, so a ring of `stride` holds them
+        let stride = self.rows.stride.max(1);
+        let mut across = vec![[0.0_f32; 4]; width * stride];
+        let mut summed = 0;
+        let mut out = vec![0_u8; width * self.rows.spans.len() * SCREEN_BYTES];
         let mut opaque = true;
-        let mut down = vec![[0.0_f32; 4]; width];
-        for (&(from, taken), shares) in self.rows.each() {
-            down.fill([0.0; 4]);
-            for (offset, &share) in shares.iter().take(taken).enumerate() {
-                let line = &across[(from + offset) * width..(from + offset + 1) * width];
-                for (sum, part) in down.iter_mut().zip(line) {
-                    for (total, value) in sum.iter_mut().zip(part) {
-                        *total += value * share;
+        let mut down = vec![0.0_f32; line_length];
+        for (((from, taken), shares), pixels) in self
+            .rows
+            .each()
+            .zip(out.chunks_exact_mut(width * SCREEN_BYTES))
+        {
+            while summed < from + taken {
+                let line = &bytes[summed * row_bytes..][..row_bytes];
+                for (pixel, bytes) in weighted.iter_mut().zip(line.chunks_exact(pixel_bytes)) {
+                    let [red, green, blue, alpha] = straight(bytes).map(f32::from);
+                    *pixel = [red * alpha, green * alpha, blue * alpha, alpha];
+                }
+                let sums = &mut across[summed % stride * width..][..width];
+                for (sum, ((start, count), shares)) in sums.iter_mut().zip(self.columns.each()) {
+                    *sum = [0.0; 4];
+                    for (pixel, &share) in weighted[start..start + count].iter().zip(shares) {
+                        *sum = [
+                            sum[0] + pixel[0] * share,
+                            sum[1] + pixel[1] * share,
+                            sum[2] + pixel[2] * share,
+                            sum[3] + pixel[3] * share,
+                        ];
                     }
                 }
+                summed += 1;
             }
-            for sum in &down {
+            down.fill(0.0);
+            for (offset, &share) in shares.iter().take(taken).enumerate() {
+                let line = across[(from + offset) % stride * width..][..width].as_flattened();
+                for (total, value) in down.iter_mut().zip(line) {
+                    *total += value * share;
+                }
+            }
+            let sums = down.as_chunks::<4>().0;
+            for (pixel, sum) in pixels
+                .as_chunks_mut::<SCREEN_BYTES>()
+                .0
+                .iter_mut()
+                .zip(sums)
+            {
                 let alpha = byte(sum[3]);
-                let color = |value: f32| byte(value).min(alpha);
+                let color = |value: f32| byte(value * (1.0 / 255.0)).min(alpha);
                 opaque &= alpha == u8::MAX;
-                out.extend_from_slice(&[color(sum[0]), color(sum[1]), color(sum[2]), alpha]);
+                *pixel = [color(sum[0]), color(sum[1]), color(sum[2]), alpha];
             }
         }
         (out, opaque)
     }
 }
 
-/// Each output pixel's source pixel along an axis: the pixel under its center at `scale`
-/// output pixels per source pixel, each offset by `phase`, within a source `length` long; for
-/// a reduced level as it is (scale 1, no phase), the pixel itself, its edge repeated beyond it.
+/// Each output pixel's source pixel along an axis: the one under its center at `scale` and
+/// `phase`, clamped to the source, so a level's edge repeats into the gutter.
 fn picked(pixels: Range<i32>, scale: f64, phase: f64, length: u32) -> Vec<i32> {
     let last = f64::from(length) - 1.0;
     pixels
@@ -318,17 +328,12 @@ fn picked(pixels: Range<i32>, scale: f64, phase: f64, length: u32) -> Vec<i32> {
         .collect()
 }
 
-/// The reduced level an exact grid at `factor` device pixels per document pixel reads, and its
-/// device pixels per source pixel: level 0 from 100% up, a reduced level's own at its zoom, and
-/// otherwise the coarsest with at least [`AVERAGE_FROM`] of its pixels per device pixel.
-#[expect(
-    clippy::float_cmp,
-    reason = "doubling is exact, so only a reduced level's own zoom reaches exactly 1"
-)]
+/// The level an exact grid at `factor` reads, and device pixels per source pixel: level 0 from
+/// 100% up, else the coarsest with [`AVERAGE_FROM`] source pixels per device pixel.
 fn source_level(factor: f64, top: u32) -> (u32, f64) {
     let mut level = 0;
     let mut scale = factor;
-    while level < top && (scale * 2.0 <= 1.0 / AVERAGE_FROM || scale * 2.0 == 1.0) {
+    while level < top && scale * 2.0 <= 1.0 / AVERAGE_FROM {
         level += 1;
         scale *= 2.0;
     }
@@ -391,12 +396,9 @@ fn by_format(source: &PixelBuffer<Mip>, kernel: &impl Kernel) -> (Vec<u8>, bool)
     }
 }
 
-/// Renders the tile at `coord` of `grid` in display RGBA with premultiplied alpha.
-///
-/// A reduced level's tile is its pixels as they are, its edge repeated into the gutter. An exact
-/// grid's tile shows, from 100% up, the document pixel under each device pixel's center; at a
-/// reduced level's own zoom, that level's pixels; and below 100% otherwise the average of the
-/// source pixels each device pixel covers. Every pixel is offset by the grid's phase.
+/// Renders the tile at `coord` of `grid`, premultiplied RGBA: a level's own pixels, its edge
+/// repeated into the gutter; an exact grid's, from 100% up the pixel under each device pixel's
+/// center, below 100% the average of what each covers, offset by the grid's phase.
 ///
 /// # Errors
 ///
@@ -406,14 +408,13 @@ pub fn produce(
     grid: &ScreenGrid,
     coord: ScreenTileCoord,
 ) -> Result<ScreenTile, RenderError> {
-    let area = grid.tile_area(coord);
-    if area.is_empty() {
+    let texture = grid.texture_area(coord);
+    if texture.is_empty() {
         return Err(RenderError::OutsideGrid);
     }
-    let texture: Rect<Zoomed> = grid.texture_area(coord);
     let canvas = compositor.canvas();
     let (pixels, opaque) = match grid.kind() {
-        Kind::Level(level) => {
+        Kind::Level(level) | Kind::Base(level) => {
             let level = level.min(compositor.top_level());
             let (width, height) = level_size(canvas, level);
             let columns = picked(texture.left()..texture.right(), 1.0, 0.0, width);
@@ -445,6 +446,8 @@ pub fn produce(
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use photolith_document::CanvasSize;
     use photolith_pixels::PixelFormat;
 
@@ -535,9 +538,8 @@ mod tests {
 
     #[test]
     fn a_phase_moves_the_blocks_by_its_fraction() {
-        // With the canvas half a pixel before the whole pixel the tile starts at, the centers
-        // at 0.5, 1.5 and 2.5 are over the document at 0.5, 1.0 and 1.5: the first block is one
-        // pixel shorter, and the canvas covers one pixel fewer.
+        // canvas half a pixel before the tile: centers 0.5, 1.5, 2.5 fall on 0.5, 1.0, 1.5, so
+        // the first block is a pixel shorter
         let image = pyramid(GRAY, 2, 1, &[10, 20]);
         let row = |phase: f64| -> Vec<u8> {
             let grid = grid_at(&image, 2.0, Phase { x: phase, y: 0.0 });
@@ -572,9 +574,8 @@ mod tests {
 
     #[test]
     fn below_actual_size_each_device_pixel_averages_what_it_covers() {
-        // At 75% each device pixel covers 4/3 of a document pixel: the first all of 0 and a
-        // third of 100, the second two thirds each of 100 and 200, the third a third of 200
-        // and all of 40, each sum divided by 4/3.
+        // at 75% a device pixel covers 4/3 document pixels: 0 and a third of 100; two thirds of
+        // 100 and 200; a third of 200 and 40
         assert_eq!(
             shades(GRAY, 4, 1, &[0, 100, 200, 40], 0.75),
             (3, 1, vec![25, 150, 80])
@@ -583,9 +584,8 @@ mod tests {
 
     #[test]
     fn a_transparent_neighbor_lends_no_color_to_an_average() {
-        // The second pixel is transparent, so its color, 200, lends nothing. The first device
-        // pixel is three quarters of gray 100 and a quarter of nothing: alpha 191, color 75
-        // premultiplied. The second is half nothing and half gray 50: alpha 128, color 25.
+        // the transparent pixel's 200 lends nothing: 3/4 of gray 100 gives alpha 191, color 75;
+        // half of gray 50 gives alpha 128, color 25
         let bytes = [100, 255, 200, 0, 50, 255, 50, 255];
         let tile = tile_at(&pyramid(GRAY_ALPHA, 4, 1, &bytes), 0.75, 0, 0);
         assert_eq!(shades_of(&tile), [(75, 191), (25, 128), (50, 255)]);
@@ -626,35 +626,13 @@ mod tests {
         assert_eq!(rows[6], [20, 20, 20, 21, 22, 22, 22]);
     }
 
-    /// The average of the level's pixels over each device pixel's footprint, worked out pixel
-    /// by pixel in `f64`: the reference the separable average is checked against.
-    fn slow_average(
-        level: &[(u8, u8)],
-        length: u32,
-        out: u32,
-        scale: f64,
-        phase: f64,
-    ) -> Vec<(u8, u8)> {
-        let last = f64::from(length);
-        (0..out)
-            .map(|u| {
-                let start = ((f64::from(u) - phase) / scale).clamp(0.0, last - 1.0);
-                let end = ((f64::from(u) + 1.0 - phase) / scale).clamp(start, last);
-                let (mut color, mut alpha) = (0.0, 0.0);
-                for (index, &(shade, coverage)) in level.iter().enumerate() {
-                    let pixel = f64::from(u32::try_from(index).unwrap());
-                    let share = (end.min(pixel + 1.0) - start.max(pixel)).max(0.0) / (end - start);
-                    color += f64::from(shade) * f64::from(coverage) / 255.0 * share;
-                    alpha += f64::from(coverage) * share;
-                }
-                let alpha = alpha.round();
-                (to_byte(color.round().min(alpha)), to_byte(alpha))
-            })
-            .collect()
+    fn to_byte(value: f64) -> u8 {
+        u8::try_from(pixel_index(value)).unwrap()
     }
 
-    fn to_byte(value: f64) -> u8 {
-        u8::try_from(format!("{value:.0}").parse::<u32>().unwrap()).unwrap()
+    /// A whole, non-negative `value` as an index.
+    fn pixel_index(value: f64) -> u32 {
+        u32::try_from(super::whole(value)).unwrap()
     }
 
     #[test]
@@ -683,13 +661,113 @@ mod tests {
             let phase = f64::from(byte()) / 255.0 - 0.5;
             let grid = grid_at(&image, zoom, Phase { x: phase, y: 0.0 });
             let tile = produce(&image, &grid, ScreenTileCoord { x: 0, y: 0 }).unwrap();
-            let expected = slow_average(&pixels, length, tile.width, zoom, grid.phase().x);
+            let columns = 0..i32::try_from(tile.width).unwrap();
+            let expected = slow_average(&pixels, (length, 1), (columns, 0..1), zoom, grid.phase());
             let found = shades_of(&tile);
             for (got, want) in found.iter().zip(&expected) {
                 assert!(
                     got.0.abs_diff(want.0) <= 1 && got.1.abs_diff(want.1) <= 1,
                     "{length} pixels at {zoom}, phase {phase}: {found:?} against {expected:?}"
                 );
+            }
+        }
+    }
+
+    /// Reference average: each pixel of `columns` by `rows` worked out pixel by pixel in `f64`.
+    fn slow_average(
+        level: &[(u8, u8)],
+        (width, height): (u32, u32),
+        (columns, rows): (Range<i32>, Range<i32>),
+        scale: f64,
+        phase: Phase,
+    ) -> Vec<(u8, u8)> {
+        // the source pixels an output pixel covers along an axis, with shares
+        let shares = |u: i32, phase: f64, length: u32| -> Vec<(u32, f64)> {
+            let last = f64::from(length);
+            let start = ((f64::from(u) - phase) / scale).clamp(0.0, last - 1.0);
+            let end = ((f64::from(u) + 1.0 - phase) / scale).clamp(start, last);
+            let (first, past) = (start.floor(), end.ceil().max(start.floor() + 1.0));
+            (pixel_index(first)..pixel_index(past))
+                .map(|pixel| {
+                    let at = f64::from(pixel);
+                    let overlap = (end.min(at + 1.0) - start.max(at)).max(0.0);
+                    (
+                        pixel,
+                        if end > start {
+                            overlap / (end - start)
+                        } else {
+                            1.0
+                        },
+                    )
+                })
+                .collect()
+        };
+        let mut found = Vec::new();
+        for v in rows {
+            for u in columns.clone() {
+                let (mut color, mut alpha) = (0.0, 0.0);
+                for (y, down) in shares(v, phase.y, height) {
+                    for (x, across) in shares(u, phase.x, width) {
+                        let (shade, coverage) = level[usize::try_from(y * width + x).unwrap()];
+                        let part = down * across;
+                        color += f64::from(shade) * f64::from(coverage) / 255.0 * part;
+                        alpha += f64::from(coverage) * part;
+                    }
+                }
+                let alpha = alpha.round();
+                found.push((to_byte(color.round().min(alpha)), to_byte(alpha)));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_average_agrees_with_one_worked_out_in_both_directions_in_every_tile() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut byte = || u8::try_from(next() % 256).unwrap();
+        for case in 0..12 {
+            // long enough for two tiles across, or down, at any zoom above 50%
+            let long = 520 + u32::from(byte()) % 180;
+            let short = 3 + u32::from(byte()) % 20;
+            let (width, height) = if case % 2 == 0 {
+                (long, short)
+            } else {
+                (short, long)
+            };
+            let pixels: Vec<(u8, u8)> = (0..width * height)
+                .map(|_| {
+                    let alpha = [0, 255, byte()][usize::from(byte() % 3)];
+                    (byte(), alpha)
+                })
+                .collect();
+            let bytes: Vec<u8> = pixels.iter().flat_map(|&(s, a)| [s, a]).collect();
+            let image = pyramid(GRAY_ALPHA, width, height, &bytes);
+            let zoom = 0.501 + f64::from(byte()) / 512.0;
+            let phase = Phase {
+                x: f64::from(byte()) / 256.0 - 0.5,
+                y: f64::from(byte()) / 256.0 - 0.5,
+            };
+            let grid = grid_at(&image, zoom, phase);
+            assert!(grid.every().len() > 1);
+            for coord in grid.every() {
+                let tile = produce(&image, &grid, coord).unwrap();
+                let area = grid.texture_area(coord);
+                let spans = (area.left()..area.right(), area.top()..area.bottom());
+                let expected = slow_average(&pixels, (width, height), spans, zoom, grid.phase());
+                let found = shades_of(&tile);
+                assert_eq!(found.len(), expected.len());
+                for (got, want) in found.iter().zip(&expected) {
+                    assert!(
+                        got.0.abs_diff(want.0) <= 1 && got.1.abs_diff(want.1) <= 1,
+                        "{width}x{height} at {zoom}, {phase:?}, {coord:?}: {got:?} against {want:?}"
+                    );
+                }
             }
         }
     }

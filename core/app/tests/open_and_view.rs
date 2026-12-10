@@ -14,7 +14,7 @@ use photolith_app::{
     Position, Setup, Step, Stepper, SystemClock, Topic, ZoomChange,
 };
 
-/// A burst's time and more: a zoom step after this long comes on its own.
+/// Longer than a burst: a zoom step after this comes on its own.
 const APART: Duration = Duration::from_millis(500);
 
 /// The tiles of the frame's last layer: the grid the view wants.
@@ -22,13 +22,13 @@ fn shown(frame: &Frame) -> &[LayerTile] {
     frame.layers.last().map_or(&[], |layer| &layer.tiles)
 }
 
-/// Whether the view is still and shows its exact grid, every tile made.
+/// Still, and the wanted grid whole: 1:1, or the document's pixels enlarged unfiltered.
 fn sharp(frame: &Frame) -> bool {
     frame.complete
         && frame
             .layers
             .last()
-            .is_some_and(|layer| layer.filter == Filter::Exact)
+            .is_some_and(|layer| matches!(layer.filter, Filter::Exact | Filter::Nearest))
 }
 
 fn png(width: u32, height: u32) -> Vec<u8> {
@@ -50,11 +50,17 @@ struct Scenario {
     stepper: Stepper,
     changes: Arc<Mutex<Vec<Change>>>,
     clock: Arc<ManualClock>,
+    files: Arc<MemoryFiles>,
 }
 
 impl Scenario {
     fn new() -> Self {
-        let files = MemoryFiles::default();
+        Self::with_memory(8 << 30)
+    }
+
+    /// A scenario on a machine with `memory` bytes.
+    fn with_memory(memory: u64) -> Self {
+        let files = Arc::new(MemoryFiles::default());
         files.insert("/pictures/wide.png", png(700, 300));
         files.insert("/pictures/small.png", png(20, 10));
         let mut damaged = png(20, 10);
@@ -66,10 +72,10 @@ impl Scenario {
         let seen = Arc::clone(&changes);
         let clock = Arc::new(ManualClock::default());
         let (app, stepper) = App::stepped(Setup {
-            files: Arc::new(files),
+            files: Arc::clone(&files) as _,
             store: Arc::new(MemoryStore::default()),
             clock: Arc::clone(&clock) as _,
-            memory: 8 << 30,
+            memory,
             environment: Environment::default(),
             log: "/logs/photolith.log".to_owned(),
             signal: Arc::new(move |change| seen.lock().unwrap().push(change)),
@@ -79,6 +85,7 @@ impl Scenario {
             stepper,
             changes,
             clock,
+            files,
         }
     }
 
@@ -88,6 +95,7 @@ impl Scenario {
         self.settle();
     }
 
+    /// The active document's frame.
     fn frame(&self) -> Arc<Frame> {
         self.app.board().frame(self.active()).unwrap()
     }
@@ -349,8 +357,7 @@ fn the_glass_lies_over_the_canvas_and_its_margin_and_moves_with_the_view() {
     assert!((moved.area.y - glass.area.y - (panned_top - canvas_top)).abs() < 1e-9);
 }
 
-/// Whether every device pixel of the canvas in a `width` by `height` viewport lies in some tile's
-/// clip: nothing on the canvas waits empty.
+/// Whether every canvas pixel in a `width` by `height` view lies in some tile's clip.
 fn covered(frame: &Frame, width: u32, height: u32) -> bool {
     let edges = |rect: &photolith_app::LayerTile| {
         let clip = rect.clip;
@@ -1555,8 +1562,7 @@ fn waiting_scrolls_and_covers_keep_only_the_latest() {
     assert!((views.state.views[0].zoom - 200.0 / 700.0).abs() < 1e-9);
 }
 
-/// While a zoom moves, reduced levels stand in; once it is still, the view's exact grid replaces
-/// them.
+/// Moving and still views.
 mod motion {
     use std::time::Duration;
 
@@ -1566,9 +1572,11 @@ mod motion {
 
     use super::{APART, Command, Scenario, ZoomChange, sharp};
 
-    /// The time a moving zoom waits for more before it settles, and a burst's.
+    /// The pause that settles a gesture, and a burst's.
     const SETTLE: Duration = Duration::from_millis(120);
     const BURST: Duration = Duration::from_millis(160);
+    /// How long stand-ins stay once the view is whole.
+    const RELEASE: Duration = Duration::from_secs(1);
 
     const ALT: Modifiers = Modifiers {
         primary: false,
@@ -1576,11 +1584,12 @@ mod motion {
         alt: true,
     };
 
+    /// The view's center, where gestures happen.
     fn center() -> Position {
         Position { x: 250.0, y: 200.0 }
     }
 
-    /// The wide picture fitted in a 500 by 400 view, still, its exact grid made.
+    /// The wide picture fitted in a 500 by 400 view, still and sharp.
     fn fitted() -> (Scenario, DocumentId) {
         let mut scenario = Scenario::new();
         scenario.open("/pictures/wide.png");
@@ -1595,11 +1604,13 @@ mod motion {
         (scenario, document)
     }
 
+    /// Sends `event` and settles.
     fn input(scenario: &mut Scenario, event: InputEvent) {
         scenario.app.input(scenario.active(), vec![event]).unwrap();
         scenario.settle();
     }
 
+    /// Begins a pinch and moves it through `scales`, without ending it.
     fn pinch(scenario: &mut Scenario, scales: &[f64]) {
         input(scenario, InputEvent::Pinch(Pinch::Begin));
         for &scale in scales {
@@ -1608,6 +1619,7 @@ mod motion {
         }
     }
 
+    /// `dy` wheel notches with Alt, which zoom.
     fn notch(dy: f64) -> InputEvent {
         InputEvent::Scroll(Scroll {
             unit: ScrollUnit::Wheel,
@@ -1630,7 +1642,7 @@ mod motion {
         let exact = scenario.frame().layers.last().unwrap().grid;
         pinch(&mut scenario, &[1.05, 1.1, 1.2, 1.3]);
         let moving = scenario.frame();
-        // a reduced level stretched, the earlier exact grid among the stand-ins, nothing exact
+        // a level stretched over the earlier exact grid; nothing exact
         assert!(!sharp(&moving), "{:?}", wanted(&moving));
         assert_ne!(moving.layers.last().unwrap().grid, exact);
         assert!(moving.layers.iter().any(|layer| layer.grid == exact));
@@ -1678,7 +1690,7 @@ mod motion {
         let (mut scenario, _) = fitted();
         input(&mut scenario, notch(-1.0));
         assert!(sharp(&scenario.frame()));
-        // the notches of a spin come closer together than a burst's time
+        // a spin's notches, closer than a burst
         for _ in 0..3 {
             scenario.advance(Duration::from_millis(40));
             input(&mut scenario, notch(-1.0));
@@ -1720,24 +1732,17 @@ mod motion {
 
     #[test]
     fn fit_and_actual_size_are_exact_at_once_even_while_moving() {
-        let (mut scenario, document) = fitted();
-        pinch(&mut scenario, &[1.3]);
-        scenario.send(Command::ViewFit { document });
-        scenario.settle();
-        assert!(sharp(&scenario.frame()));
-    }
-
-    #[test]
-    fn stand_ins_lie_worst_first_and_the_wanted_grid_last() {
-        let (mut scenario, _) = fitted();
-        pinch(&mut scenario, &[1.2, 1.5, 2.0]);
-        let frame = scenario.frame();
-        let filters: Vec<Filter> = frame.layers.iter().map(|layer| layer.filter).collect();
-        // the base first; no layer drawn 1:1 while moving
-        assert!(
-            filters.len() >= 2 && !filters.contains(&Filter::Exact),
-            "{filters:?}"
-        );
+        let jumps = [
+            |document| Command::ViewFit { document },
+            |document| Command::ViewActualSize { document },
+        ];
+        for jump in jumps {
+            let (mut scenario, document) = fitted();
+            pinch(&mut scenario, &[1.3]);
+            scenario.send(jump(document));
+            scenario.settle();
+            assert!(sharp(&scenario.frame()));
+        }
     }
 
     #[test]
@@ -1789,7 +1794,315 @@ mod motion {
         scenario.open("/pictures/small.png");
         scenario.send(Command::DocumentActivate { document: first });
         scenario.settle();
-        // back on it, still and exact, with no time passed
+        // back on it: still and sharp at once
         assert!(sharp(&scenario.frame()));
+    }
+
+    /// A picture larger than the base, so level 0 is a grid of its own; fitted in 500 by 400.
+    fn large(scenario: Scenario) -> (Scenario, DocumentId) {
+        picture(scenario, "/pictures/large.png", 2100, 1200)
+    }
+
+    /// A picture whose level 1 is finer than the base too.
+    fn huge(scenario: Scenario) -> (Scenario, DocumentId) {
+        picture(scenario, "/pictures/huge.png", 4200, 2400)
+    }
+
+    /// `path`, a `width` by `height` picture, opened and fitted in a 500 by 400 view.
+    fn picture(
+        mut scenario: Scenario,
+        path: &str,
+        width: u32,
+        height: u32,
+    ) -> (Scenario, DocumentId) {
+        scenario.files.insert(path, super::png(width, height));
+        scenario.open(path);
+        let document = scenario.active();
+        scenario.send(Command::ViewResize {
+            document,
+            width: 500,
+            height: 400,
+        });
+        scenario.settle();
+        scenario.advance(APART);
+        (scenario, document)
+    }
+
+    /// Sends `command` and handles it, making no tile.
+    fn take(scenario: &mut Scenario, command: Command) {
+        scenario.send(command);
+        scenario.stepper.step();
+    }
+
+    /// The wanted grid: the frame's last layer.
+    fn top(frame: &Frame) -> photolith_app::GridId {
+        frame.layers.last().unwrap().grid
+    }
+
+    #[test]
+    fn a_zoom_that_stops_above_100_percent_keeps_showing_the_documents_own_pixels() {
+        let (mut scenario, _) = large(Scenario::new());
+        pinch(&mut scenario, &[2.0, 4.0, 8.0]);
+        let moving = scenario.frame();
+        assert_eq!(wanted(&moving), (Filter::Nearest, false));
+        input(&mut scenario, InputEvent::Pinch(Pinch::End));
+        let still = scenario.frame();
+        // same grid, same sampling: nothing changes when the zoom stops
+        assert_eq!(top(&still), top(&moving));
+        assert_eq!(wanted(&still), (Filter::Nearest, true));
+    }
+
+    #[test]
+    fn at_100_percent_a_still_view_draws_the_documents_own_pixels_one_to_one() {
+        let (mut scenario, document) = large(Scenario::new());
+        scenario.send(Command::ViewActualSize { document });
+        scenario.settle();
+        let frame = scenario.frame();
+        assert_eq!(wanted(&frame), (Filter::Exact, true));
+        let tile = &frame.layers.last().unwrap().tiles[0];
+        assert!((tile.dest.width - f64::from(tile.tile.width)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_jump_keeps_the_grid_before_it_under_the_new_one_until_that_has_been_whole_a_while() {
+        let (mut scenario, document) = large(Scenario::new());
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::To { percent: 67.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        // stand-ins released: the base and the exact grid only
+        scenario.advance(RELEASE);
+        let settled = scenario.frame();
+        assert_eq!(settled.layers.len(), 2);
+        let before = top(&settled);
+
+        take(&mut scenario, Command::ViewActualSize { document });
+        let jumped = scenario.frame();
+        assert!(jumped.layers.iter().any(|layer| layer.grid == before));
+        scenario.settle();
+        assert!(sharp(&scenario.frame()));
+        assert!(
+            scenario
+                .frame()
+                .layers
+                .iter()
+                .any(|layer| layer.grid == before)
+        );
+        scenario.advance(RELEASE);
+        assert!(
+            scenario
+                .frame()
+                .layers
+                .iter()
+                .all(|layer| layer.grid != before)
+        );
+    }
+
+    #[test]
+    fn a_move_past_the_tiles_made_brings_the_stand_ins_back() {
+        let (mut scenario, document) = huge(Scenario::new());
+        // through level 1 to level 0
+        pinch(&mut scenario, &[5.0, 13.0]);
+        input(&mut scenario, InputEvent::Pinch(Pinch::End));
+        scenario.advance(RELEASE);
+        assert_eq!(scenario.frame().layers.len(), 2);
+
+        // same grid, not whole: level 1 stands in again
+        take(
+            &mut scenario,
+            Command::ViewPan {
+                document,
+                right: -2000.0,
+                down: 0.0,
+            },
+        );
+        assert_eq!(scenario.frame().layers.len(), 3);
+    }
+
+    #[test]
+    fn stand_ins_lie_worst_first_and_the_wanted_grid_last() {
+        let (mut scenario, _) = huge(Scenario::new());
+        let fitted = top(&scenario.frame());
+        input(&mut scenario, InputEvent::Pinch(Pinch::Begin));
+        let mut grid_at = |scale: f64| {
+            let center = center();
+            input(
+                &mut scenario,
+                InputEvent::Pinch(Pinch::Update { scale, center }),
+            );
+            top(&scenario.frame())
+        };
+        let first_level = grid_at(5.0);
+        let own_pixels = grid_at(7.5);
+        let grids: Vec<_> = scenario
+            .frame()
+            .layers
+            .iter()
+            .map(|layer| layer.grid)
+            .collect();
+        // the base, the fitted grid (worse fit), level 1, the wanted grid
+        assert_eq!(grids[1..], [fitted, first_level, own_pixels]);
+    }
+
+    #[test]
+    fn coming_back_to_a_document_above_100_percent_shows_it_whole_at_once() {
+        let (mut scenario, first) = large(Scenario::new());
+        scenario.send(Command::ViewZoom {
+            document: first,
+            change: ZoomChange::To { percent: 400.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        scenario.open("/pictures/small.png");
+        take(&mut scenario, Command::DocumentActivate { document: first });
+        assert!(sharp(&scenario.frame()));
+    }
+
+    #[test]
+    fn the_tiles_around_the_view_are_made_ahead_and_listed_apart() {
+        let (mut scenario, document) = large(Scenario::new());
+        scenario.send(Command::ViewActualSize { document });
+        scenario.settle();
+        let frame = scenario.frame();
+        assert!(!frame.ahead.is_empty());
+        let wanted = top(&frame);
+        assert!(frame.ahead.iter().all(|ahead| ahead.key.grid == wanted));
+        let listed = |key| {
+            frame
+                .layers
+                .iter()
+                .any(|layer| layer.tiles.iter().any(|tile| tile.key == key))
+        };
+        assert!(frame.ahead.iter().all(|ahead| !listed(ahead.key)));
+    }
+
+    #[test]
+    fn a_whole_view_below_100_percent_has_the_level_a_zoom_shows_first_made_ahead() {
+        let (mut scenario, document) = huge(Scenario::new());
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::To { percent: 67.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        let frame = scenario.frame();
+        assert!(sharp(&frame));
+        let wanted = top(&frame);
+        assert!(!frame.ahead.is_empty());
+        assert!(frame.ahead.iter().all(|ahead| ahead.key.grid != wanted));
+
+        // a notch out finds that level under the new exact grid
+        scenario.advance(APART);
+        let anchor = center();
+        take(
+            &mut scenario,
+            Command::ViewZoom {
+                document,
+                change: ZoomChange::StepOut,
+                anchor: Some(anchor),
+            },
+        );
+        let ahead = frame.ahead[0].key.grid;
+        assert!(
+            scenario
+                .frame()
+                .layers
+                .iter()
+                .any(|layer| layer.grid == ahead && !layer.tiles.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_lower_memory_limit_trims_the_reduced_levels_but_never_what_the_view_shows() {
+        let (mut scenario, document) = large(Scenario::with_memory(400_000_000));
+        scenario.send(Command::ViewActualSize { document });
+        scenario.settle();
+        for _ in 0..6 {
+            scenario.send(Command::ViewPan {
+                document,
+                right: -300.0,
+                down: 0.0,
+            });
+            scenario.settle();
+        }
+        let cached = |frame: &Frame| {
+            let listed: usize = frame.layers[1..]
+                .iter()
+                .map(|layer| layer.tiles.len())
+                .sum();
+            frame.keep.len() + frame.ahead.len() + listed
+        };
+        let before = cached(&scenario.frame());
+        scenario.send(Command::PreferenceSet {
+            key: "memory.limit".to_owned(),
+            value: photolith_app::PreferenceValue::Number(10),
+        });
+        scenario.settle();
+        let frame = scenario.frame();
+        assert!(cached(&frame) < before, "{} {before}", cached(&frame));
+        assert!(sharp(&frame));
+    }
+
+    #[test]
+    fn fit_or_100_percent_makes_a_moving_view_still_where_the_zoom_stays() {
+        let jumps = [
+            |document| Command::ViewFit { document },
+            |document| Command::ViewActualSize { document },
+        ];
+        for jump in jumps {
+            let (mut scenario, document) = fitted();
+            // start at the jump's zoom, so the pinch returns to it
+            scenario.send(jump(document));
+            scenario.settle();
+            scenario.advance(APART);
+            pinch(&mut scenario, &[1.2, 1.0]);
+            assert!(!sharp(&scenario.frame()));
+            scenario.send(jump(document));
+            scenario.settle();
+            assert!(sharp(&scenario.frame()));
+        }
+    }
+
+    #[test]
+    fn the_level_ahead_is_made_even_once_the_cache_is_full() {
+        let (mut scenario, document) = huge(Scenario::with_memory(300_000_000));
+        scenario.send(Command::ViewActualSize { document });
+        scenario.settle();
+        // fill the cache with level 0 tiles
+        for _ in 0..12 {
+            scenario.send(Command::ViewPan {
+                document,
+                right: -400.0,
+                down: -150.0,
+            });
+            scenario.settle();
+        }
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::To { percent: 67.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        let frame = scenario.frame();
+        assert!(sharp(&frame));
+        let wanted = top(&frame);
+        assert!(frame.ahead.iter().any(|ahead| ahead.key.grid != wanted));
+    }
+
+    #[test]
+    fn at_a_reduced_levels_own_zoom_nothing_is_made_ahead_past_the_cap() {
+        // a cache too small for level 1's ring
+        let (mut scenario, document) = huge(Scenario::with_memory(173_000_000));
+        scenario.send(Command::ViewZoom {
+            document,
+            change: ZoomChange::To { percent: 50.0 },
+            anchor: None,
+        });
+        scenario.settle();
+        let frame = scenario.frame();
+        assert_eq!(wanted(&frame), (Filter::Exact, true));
+        assert!(frame.ahead.is_empty(), "{}", frame.ahead.len());
     }
 }

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use photolith_render::{GridId, Pyramid, ScreenGrid, ScreenTileCoord, View, Zoom, produce};
 
-use super::{Application, Hold, Input, Job, Levels, Motion, Open, Screen};
+use super::{Application, Hold, Input, Job, Levels, Motion, Open, Screen, StandIns};
 use crate::command::{DocumentId, FileToken, JobId};
 use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage};
@@ -164,8 +164,8 @@ impl Application {
         let glass = Screen::new(GridId(self.new_id()), ScreenGrid::glass(canvas));
         self.make_glass(id, &glass, &loaded.pyramid);
         self.documents.push(Open {
-            wanted: Arc::new(AtomicU64::new(0)),
-            aim: None,
+            generation: Arc::new(AtomicU64::new(0)),
+            targeted: None,
             id,
             name: self.files.name(&file),
             file,
@@ -177,8 +177,7 @@ impl Application {
             levels: Levels::default(),
             exact: None,
             earlier: None,
-            release: None,
-            settled: false,
+            stand_ins: StandIns::Listed,
             glass,
             motion: Motion::Still,
             hold: Hold::Fit,
@@ -193,12 +192,12 @@ impl Application {
         id
     }
 
-    /// Background urgency so visible interactive tiles render first; valid across all zooms.
+    /// Interactive: the base lies under every zoom, and is a small image's grid from 100% up.
     fn make_base(&self, document: DocumentId, base: &Screen, pyramid: &Arc<Pyramid>) {
         for coord in base.shape.every() {
             let (pyramid, mailbox) = (Arc::clone(pyramid), self.mailbox.clone());
             let (grid, shape) = (base.id, base.shape);
-            self.pool.submit(Urgency::Background, move || {
+            self.pool.submit(Urgency::Interactive, move || {
                 let tile = produce(&*pyramid, &shape, coord);
                 mailbox.deliver(Input::TileMade {
                     document,
@@ -228,18 +227,8 @@ impl Application {
     pub(super) fn activate(&mut self, document: DocumentId) {
         let left = self.active.filter(|&active| active != document);
         if let Some(open) = left.and_then(|left| self.find_mut(left)) {
-            // a document out of view moves no more, makes no tiles and keeps no stand-ins
-            open.motion = Motion::Still;
-            open.pinch = None;
-            open.release = None;
-            open.wanted.fetch_add(1, Ordering::Relaxed);
-            open.aim = None;
-            let levels = std::mem::take(&mut open.levels);
-            let earlier = open.earlier.take();
-            if let Some(exact) = &mut open.exact {
-                exact.asked.clear();
-            }
-            self.free((levels, earlier));
+            let dropped = open.leave();
+            self.free(dropped);
         }
         self.active = Some(document);
         self.publish_documents();
@@ -254,7 +243,7 @@ impl Application {
             .position(|open| open.id == document)
             .ok_or(Rejection::UnknownDocument { document })?;
         let closed = self.documents.remove(index);
-        closed.wanted.fetch_add(1, Ordering::Relaxed);
+        closed.generation.fetch_add(1, Ordering::Relaxed);
         // Clear the board's frame Arcs first so the worker drops the last reference to tiles.
         self.board.publish_frame(document, None);
         self.free(closed);

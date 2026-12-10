@@ -3,7 +3,7 @@
 
 //! Viewport projection: zoom, pan, margins, and screen-tile grids.
 
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use photolith_document::CanvasSize;
 use photolith_pixels::{Point, Rect, Space};
@@ -41,12 +41,19 @@ pub const GLASS_EXTENT: u32 = 128;
 /// Minimum canvas overlap kept inside the clear viewport when panning, in device pixels.
 const KEPT_IN_VIEW: u32 = 32;
 
+/// `value`, a whole number of pixels, as an `i32`.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "callers pass rounded values"
+    reason = "callers pass whole numbers of pixels, far inside i32"
 )]
-fn whole(value: f64) -> i32 {
+pub(crate) fn whole(value: f64) -> i32 {
     value as i32
+}
+
+/// The pixel edge nearest `value`, halves down: the first pixel whose center is at or past it, as
+/// nearest sampling has it. `round` sends positive halves up.
+fn nearest(value: f64) -> f64 {
+    (value - 0.5).ceil()
 }
 
 /// Viewport zoom factor in device pixels per document pixel.
@@ -193,6 +200,28 @@ pub struct Area {
     pub height: f64,
 }
 
+impl Area {
+    /// This area, grown to `clip`'s one pixel along an axis where it is under a pixel: else a tiny
+    /// canvas shows nothing. Otherwise it already holds every pixel center of its clip.
+    fn covering(self, clip: &Rect<Viewport>) -> Self {
+        let axis = |start: f64, length: f64, from: i32, past: i32| {
+            if length < 1.0 && past - from == 1 {
+                (f64::from(from), 1.0)
+            } else {
+                (start, length)
+            }
+        };
+        let (x, width) = axis(self.x, self.width, clip.left(), clip.right());
+        let (y, height) = axis(self.y, self.height, clip.top(), clip.bottom());
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
 /// Tile index in a [`ScreenGrid`], counted from the canvas top-left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ScreenTileCoord {
@@ -202,22 +231,19 @@ pub struct ScreenTileCoord {
     pub y: u32,
 }
 
-/// Neighbor pixels around each tile of a reduced level, with the level's edge repeated beyond it,
-/// so a stretched tile samples its neighbors' pixels at its edges instead of its own and shows no
-/// seam. Two cover the linear filter, and the first mipmap level down to the stretch of 0.72 a
-/// moving view allows ([`moving_level`]).
+/// Neighbor pixels around each level tile, the level's edge repeated past it, so stretched tiles
+/// meet without seams. Two cover linear sampling and the first mipmap, down to half size.
 pub const GUTTER: u32 = 2;
 
-/// Stretches, from a reduced level's own zoom to the view's, that a moving view keeps a level
-/// within. Past either end it takes the next level, which starts inside the range (0.80 after
-/// 1.60, 1.44 after 0.72), so a pinch near a switch does not flip between two. Chosen: at 4K a
-/// level then needs at most about 290 tiles, which upload within a quarter of a second at 60 Hz.
+/// Stretches a moving view keeps a level within. The next level starts inside the range (0.80
+/// after 1.60, 1.44 after 0.72), so a pinch near a switch does not flip. Chosen: at most about
+/// 290 tiles a level at 4K.
 const MOVING_STRETCH: RangeInclusive<f64> = 0.72..=1.60;
 
-/// Subpixel offset of an exact grid's pixels: the view's canvas origin less the whole device
-/// pixel the grid is drawn from, within half a pixel either way.
+/// Subpixel offset of an exact grid: the canvas origin less the pixel the grid starts at, in
+/// (-0.5, 0.5].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Phase {
+pub(crate) struct Phase {
     /// Across, in device pixels.
     pub x: f64,
     /// Down, in device pixels.
@@ -227,11 +253,12 @@ pub struct Phase {
 /// What a grid's pixels are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Kind {
-    /// The canvas at a view's zoom, resampled from the reduced levels with every pixel offset by
-    /// the phase; drawn 1:1 while the view is still.
+    /// The canvas at a view's zoom, offset by the phase; drawn 1:1 while still.
     Exact { zoom: Zoom, phase: Phase },
-    /// A reduced level's pixels as they are, in tiles with gutters; stretched while a view moves.
+    /// A reduced level's pixels, in tiles with gutters.
     Level(u32),
+    /// The base: a reduced level in one tile, no gutter, so its mipmaps span the canvas.
+    Base(u32),
 }
 
 /// A grid of screen tiles over one canvas.
@@ -242,11 +269,10 @@ pub struct ScreenGrid {
 }
 
 impl ScreenGrid {
-    /// The canvas at `zoom`, capped so the extent stays within coordinate bounds, every pixel
-    /// offset by `phase`. At a reduced level's own zoom the phase is dropped: offset by a fraction,
-    /// the level's pixels would blur.
+    /// The canvas at `zoom`, capped to coordinate bounds, offset by `phase`; no phase at a level's
+    /// own zoom, whose pixels a fraction would blur.
     #[must_use]
-    pub fn exact(canvas: CanvasSize, zoom: Zoom, phase: Phase) -> Self {
+    pub(crate) fn exact(canvas: CanvasSize, zoom: Zoom, phase: Phase) -> Self {
         let zoom = zoom.limited_to(canvas);
         let phase = if level_at(zoom).is_some() {
             Phase::default()
@@ -268,11 +294,13 @@ impl ScreenGrid {
         }
     }
 
-    /// The reduced level whose longer side is the largest at most [`BASE_EXTENT`]: the base, made
-    /// once and drawn under every other layer.
+    /// The base: the largest reduced level within [`BASE_EXTENT`], in one tile.
     #[must_use]
     pub fn base(canvas: CanvasSize) -> Self {
-        Self::level(canvas, base_level(canvas))
+        Self {
+            canvas,
+            kind: Kind::Base(base_level(canvas)),
+        }
     }
 
     /// Single-tile glass grid fitting `canvas` inside [`GLASS_EXTENT`] without enlarging it.
@@ -287,12 +315,31 @@ impl ScreenGrid {
     /// All tile coordinates in row-major order.
     #[must_use]
     pub fn every(&self) -> Vec<ScreenTileCoord> {
-        let extent = self.extent();
-        let count = |pixels: u32| pixels.div_ceil(SCREEN_TILE);
-        let (across, down) = (count(extent.width()), count(extent.height()));
+        let (across, down) = self.tiles();
         (0..down)
             .flat_map(|y| (0..across).map(move |x| ScreenTileCoord { x, y }))
             .collect()
+    }
+
+    /// Tile size: [`SCREEN_TILE`], or the whole extent for the base.
+    fn tile_size(&self) -> (u32, u32) {
+        match self.kind {
+            Kind::Base(_) => {
+                let extent = self.extent();
+                (extent.width(), extent.height())
+            }
+            Kind::Exact { .. } | Kind::Level(_) => (SCREEN_TILE, SCREEN_TILE),
+        }
+    }
+
+    /// Tiles across and down.
+    fn tiles(&self) -> (u32, u32) {
+        let extent = self.extent();
+        let (width, height) = self.tile_size();
+        (
+            extent.width().div_ceil(width.max(1)),
+            extent.height().div_ceil(height.max(1)),
+        )
     }
 
     /// Underlying canvas size.
@@ -301,38 +348,38 @@ impl ScreenGrid {
         self.canvas
     }
 
-    /// Device pixels per document pixel.
+    /// Grid pixels per document pixel.
     #[must_use]
     pub fn factor(&self) -> f64 {
         match self.kind {
             Kind::Exact { zoom, .. } => zoom.0,
-            Kind::Level(level) => level_factor(level),
+            Kind::Level(level) | Kind::Base(level) => level_factor(level),
         }
     }
 
-    /// The reduced level the grid shows as it is; `None` for an exact grid.
+    /// The reduced level shown; `None` for an exact grid.
     #[must_use]
     pub const fn level_shown(&self) -> Option<u32> {
         match self.kind {
             Kind::Exact { .. } => None,
-            Kind::Level(level) => Some(level),
+            Kind::Level(level) | Kind::Base(level) => Some(level),
         }
     }
 
     /// The exact grid's phase; zero for a reduced level.
     #[must_use]
-    pub const fn phase(&self) -> Phase {
+    pub(crate) const fn phase(&self) -> Phase {
         match self.kind {
             Kind::Exact { phase, .. } => phase,
-            Kind::Level(_) => Phase { x: 0.0, y: 0.0 },
+            Kind::Level(_) | Kind::Base(_) => Phase { x: 0.0, y: 0.0 },
         }
     }
 
     /// Neighbor pixels around each tile's own.
     #[must_use]
-    pub const fn gutter(&self) -> u32 {
+    const fn gutter(&self) -> u32 {
         match self.kind {
-            Kind::Exact { .. } => 0,
+            Kind::Exact { .. } | Kind::Base(_) => 0,
             Kind::Level(_) => GUTTER,
         }
     }
@@ -341,8 +388,8 @@ impl ScreenGrid {
         self.kind
     }
 
-    /// The grid's pixels, at least `1x1`: for an exact grid those whose centers fall on the
-    /// canvas, for a reduced level all of it, which covers the canvas once enlarged back.
+    /// The grid's pixels, at least `1x1`: an exact grid's whose centers fall on the canvas, or a
+    /// whole level.
     #[must_use]
     pub fn extent(&self) -> Rect<Zoomed> {
         let (width, height) = match self.kind {
@@ -350,7 +397,7 @@ impl ScreenGrid {
                 covered(self.canvas.width(), zoom.0, phase.x),
                 covered(self.canvas.height(), zoom.0, phase.y),
             ),
-            Kind::Level(level) => {
+            Kind::Level(level) | Kind::Base(level) => {
                 let (width, height) = level_size(self.canvas, level);
                 (width.cast_signed(), height.cast_signed())
             }
@@ -361,22 +408,22 @@ impl ScreenGrid {
     /// Tile bounds in [`Zoomed`] space, clipped to [`Self::extent`] (empty if out of grid).
     #[must_use]
     pub fn tile_area(&self, coord: ScreenTileCoord) -> Rect<Zoomed> {
-        let edge = |index: u32| {
-            i32::try_from(u64::from(index) * u64::from(SCREEN_TILE)).unwrap_or(i32::MAX)
+        let (width, height) = self.tile_size();
+        let edge = |index: u32, size: u32| {
+            i32::try_from(u64::from(index) * u64::from(size)).unwrap_or(i32::MAX)
         };
         let tile = Rect::from_edges(
-            edge(coord.x),
-            edge(coord.y),
-            edge(coord.x.saturating_add(1)),
-            edge(coord.y.saturating_add(1)),
+            edge(coord.x, width),
+            edge(coord.y, height),
+            edge(coord.x.saturating_add(1), width),
+            edge(coord.y.saturating_add(1), height),
         );
         tile.intersection(&self.extent())
     }
 
-    /// The tile's texture: its area and the gutter around it, which reaches past the extent at
-    /// the grid's edges; empty if the tile is out of the grid.
+    /// The tile's area with its gutter, which may reach past the extent; empty outside the grid.
     #[must_use]
-    pub fn texture_area(&self, coord: ScreenTileCoord) -> Rect<Zoomed> {
+    pub(crate) fn texture_area(&self, coord: ScreenTileCoord) -> Rect<Zoomed> {
         let area = self.tile_area(coord);
         let gutter = self.gutter().cast_signed();
         if area.is_empty() || gutter == 0 {
@@ -391,19 +438,19 @@ impl ScreenGrid {
     }
 }
 
-/// Device pixels of a canvas side `pixels` long at `factor` whose centers fall on it, with every
-/// pixel offset by `phase`: at least one, at most [`MAX_EXTENT`].
+/// Pixels of a side `pixels` long at `factor` and `phase` whose centers fall on the canvas: 1 to
+/// [`MAX_EXTENT`].
 fn covered(pixels: u32, factor: f64, phase: f64) -> i32 {
     let covered = (f64::from(pixels) * factor + phase - 0.5).ceil();
     whole(covered.clamp(1.0, f64::from(MAX_EXTENT)))
 }
 
-/// Device pixels per document pixel of reduced level `level`.
+/// Pixels of reduced level `level` per document pixel.
 fn level_factor(level: u32) -> f64 {
     (-f64::from(level)).exp2()
 }
 
-/// The reduced level whose own zoom `zoom` is, if any: a view still at it shows that level 1:1.
+/// The reduced level whose own zoom `zoom` is, if any.
 #[must_use]
 #[expect(
     clippy::float_cmp,
@@ -422,10 +469,8 @@ fn base_level(canvas: CanvasSize) -> u32 {
     (0..u32::BITS).find(fits).unwrap_or(u32::BITS)
 }
 
-/// The reduced level a view moving at `zoom` shows: `held`, while its stretch stays within
-/// [`MOVING_STRETCH`]; otherwise the nearest in log2, from a stretch of 0.75 to one of 1.5. Never
-/// coarser than the base's, which stands in for coarser ones; at and above 100% the document's
-/// own pixels.
+/// The level a view moving at `zoom` shows: `held` while its stretch stays in range, else the
+/// nearest (a stretch of 0.75 to 1.5); never past the base's; level 0 from 100% up.
 #[must_use]
 pub fn moving_level(canvas: CanvasSize, zoom: Zoom, held: Option<u32>) -> u32 {
     let base = base_level(canvas);
@@ -497,14 +542,14 @@ impl View {
         self.viewport
     }
 
-    /// The exact grid of the view as it is: its zoom, and its subpixel phase.
+    /// The exact grid of the view: its zoom and phase.
     #[must_use]
     pub fn grid(&self) -> ScreenGrid {
         ScreenGrid::exact(self.canvas, self.zoom, self.phase())
     }
 
-    /// The canvas's device pixels at this zoom, counted as if its origin were whole: what scroll
-    /// spans and panning limits measure, the same for every subpixel position.
+    /// The canvas's pixels at this zoom as if its origin were whole: what scroll spans and pan
+    /// limits measure.
     fn extent(&self) -> Rect<Zoomed> {
         ScreenGrid::exact(self.canvas, self.zoom, Phase::default()).extent()
     }
@@ -512,26 +557,25 @@ impl View {
     /// Rounded canvas top-left position in viewport device pixels.
     #[must_use]
     pub fn origin(&self) -> Point<Viewport> {
-        Point::new(whole(self.x.round()), whole(self.y.round()))
+        Point::new(whole(nearest(self.x)), whole(nearest(self.y)))
     }
 
-    /// The canvas origin less the nearest whole device pixel, within half a pixel either way.
+    /// The canvas origin less its nearest whole pixel, in (-0.5, 0.5].
     #[must_use]
-    pub fn phase(&self) -> Phase {
+    fn phase(&self) -> Phase {
         Phase {
-            x: self.x - self.x.round(),
-            y: self.y - self.y.round(),
+            x: self.x - nearest(self.x),
+            y: self.y - nearest(self.y),
         }
     }
 
-    /// Where a frame of the view lies. Without `still`, from the view's own origin. With it (the
-    /// grid drawn 1:1 while the view is still), from the origin nearest the view's that keeps
-    /// `still`'s pixels on whole device pixels, so a pan by a fraction moves it by whole ones.
+    /// Where a frame lies: from the view's origin, or with `still` (drawn 1:1) from the nearest
+    /// origin that keeps its pixels whole, so a fractional pan moves it by whole pixels.
     #[must_use]
     pub fn placement(&self, still: Option<&ScreenGrid>) -> Placement {
         let phase = still.map_or_else(|| self.phase(), ScreenGrid::phase);
-        let left = (self.x - phase.x).round();
-        let top = (self.y - phase.y).round();
+        let left = nearest(self.x - phase.x);
+        let top = nearest(self.y - phase.y);
         let width = covered(self.canvas.width(), self.zoom.0, phase.x);
         let height = covered(self.canvas.height(), self.zoom.0, phase.y);
         let (left_edge, top_edge) = (whole(left), whole(top));
@@ -702,8 +746,7 @@ impl View {
     }
 }
 
-/// Where a frame's layers lie: the canvas origin they are placed from, and the canvas's own
-/// device pixels, which clip every layer.
+/// Where a frame's layers lie: the canvas origin, and the canvas pixels that clip every layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     /// Canvas origin in viewport device pixels, fractional.
@@ -711,7 +754,7 @@ pub struct Placement {
     y: f64,
     /// The view's device pixels per document pixel.
     zoom: f64,
-    /// The phase of the grid drawn 1:1, which the origin keeps; the view's own while it moves.
+    /// The phase the origin keeps: the 1:1 grid's, or the view's otherwise.
     phase: Phase,
     canvas: Rect<Viewport>,
     viewport: ViewportSize,
@@ -720,15 +763,14 @@ pub struct Placement {
 /// A tile's place in a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
-    /// The device pixels the tile alone covers, within the canvas; neighbors share their edges.
+    /// The pixels the tile alone covers, within the canvas.
     pub clip: Rect<Viewport>,
-    /// Where the whole texture, gutter included, lies in device pixels; whole pixels when the
-    /// tile is drawn 1:1.
+    /// The whole texture, gutter included; whole pixels when drawn 1:1.
     pub dest: Area,
 }
 
 impl Placement {
-    /// The device pixels whose centers fall on the canvas; every layer is clipped to them.
+    /// The pixels whose centers fall on the canvas; every layer is clipped to them.
     #[must_use]
     pub const fn canvas(&self) -> Rect<Viewport> {
         self.canvas
@@ -748,8 +790,7 @@ impl Placement {
         self.stretch(grid) == 1.0 && grid.phase() == self.phase
     }
 
-    /// Where the left edge of `grid`'s column `u` and the top edge of its row `v` lie, in device
-    /// pixels.
+    /// The left edge of `grid`'s column `u` and the top edge of its row `v`, in device pixels.
     fn edge(&self, grid: &ScreenGrid, u: i32, v: i32) -> (f64, f64) {
         let stretch = self.stretch(grid);
         let phase = grid.phase();
@@ -759,62 +800,100 @@ impl Placement {
         )
     }
 
-    /// The tiles of `grid` with some part in the viewport and on the canvas, nearest `focus`
-    /// first.
+    /// `grid`'s tiles on the canvas in the viewport, nearest `focus` first.
     #[must_use]
     pub fn visible(&self, grid: &ScreenGrid, focus: Spot) -> Vec<ScreenTileCoord> {
-        let viewport = Rect::from_edges(
-            0,
-            0,
-            whole(f64::from(self.viewport.width)),
-            whole(f64::from(self.viewport.height)),
-        );
+        let Some((columns, rows)) = self.spans(grid) else {
+            return Vec::new();
+        };
+        let coords = rows.flat_map(|y| columns.clone().map(move |x| ScreenTileCoord { x, y }));
+        self.nearest_first(grid, coords, focus)
+    }
+
+    /// The ring of tiles next to [`Self::visible`]'s, what a zoom out or pan shows next, nearest
+    /// `focus` first.
+    #[must_use]
+    pub fn around(&self, grid: &ScreenGrid, focus: Spot) -> Vec<ScreenTileCoord> {
+        let Some((columns, rows)) = self.spans(grid) else {
+            return Vec::new();
+        };
+        let (across, down) = grid.tiles();
+        let wider = |span: &Range<u32>, count: u32| {
+            span.start.saturating_sub(1)..span.end.saturating_add(1).min(count)
+        };
+        let (outer_columns, outer_rows) = (wider(&columns, across), wider(&rows, down));
+        let coords = outer_rows
+            .flat_map(|y| outer_columns.clone().map(move |x| ScreenTileCoord { x, y }))
+            .filter(|coord| !(columns.contains(&coord.x) && rows.contains(&coord.y)));
+        self.nearest_first(grid, coords, focus)
+    }
+
+    /// Columns and rows of `grid`'s tiles over the canvas in the viewport; `None` if none is.
+    fn spans(&self, grid: &ScreenGrid) -> Option<(Range<u32>, Range<u32>)> {
+        let viewport =
+            Rect::from_size(Point::new(0, 0), self.viewport.width, self.viewport.height)?;
         let shown = self.canvas.intersection(&viewport);
         if shown.is_empty() {
-            return Vec::new();
+            return None;
         }
         let stretch = self.stretch(grid);
         let phase = grid.phase();
         let extent = grid.extent();
-        let tile = f64::from(SCREEN_TILE);
-        // the tiles over grid pixels from `first` to `past` device pixels along an axis
-        let tiles = |first: i32, past: i32, origin: f64, phase: f64, length: i32| {
+        let (tile_width, tile_height) = grid.tile_size();
+        // tiles over the device pixels `first..past` along an axis
+        let tiles = |first: i32, past: i32, origin: f64, phase: f64, length: i32, tile: u32| {
+            let tile = f64::from(tile.max(1));
             let pixel = |at: i32| (f64::from(at) - origin) / stretch + phase;
             let start = pixel(first).floor().max(0.0);
             let end = pixel(past).ceil().min(f64::from(length));
-            let from = whole((start / tile).floor());
-            let to = whole((end / tile).ceil());
-            (from.max(0)..to.max(0)).filter_map(|index| u32::try_from(index).ok())
+            let from = u32::try_from(whole((start / tile).floor())).unwrap_or(0);
+            let to = u32::try_from(whole((end / tile).ceil())).unwrap_or(0);
+            from..to.max(from)
         };
-        let columns = tiles(shown.left(), shown.right(), self.x, phase.x, extent.right());
-        let rows: Vec<u32> = tiles(
+        let columns = tiles(
+            shown.left(),
+            shown.right(),
+            self.x,
+            phase.x,
+            extent.right(),
+            tile_width,
+        );
+        let rows = tiles(
             shown.top(),
             shown.bottom(),
             self.y,
             phase.y,
             extent.bottom(),
-        )
-        .collect();
-        let mut near: Vec<(f64, ScreenTileCoord)> = Vec::new();
-        for x in columns {
-            for &y in &rows {
-                let coord = ScreenTileCoord { x, y };
+            tile_height,
+        );
+        Some((columns, rows))
+    }
+
+    /// `coords` on `grid`, by distance from `focus`.
+    fn nearest_first(
+        &self,
+        grid: &ScreenGrid,
+        coords: impl Iterator<Item = ScreenTileCoord>,
+        focus: Spot,
+    ) -> Vec<ScreenTileCoord> {
+        let mut near: Vec<(f64, ScreenTileCoord)> = coords
+            .filter_map(|coord| {
                 let area = grid.tile_area(coord);
                 if area.is_empty() {
-                    continue;
+                    return None;
                 }
                 let (left, top) = self.edge(grid, area.left(), area.top());
                 let (right, bottom) = self.edge(grid, area.right(), area.bottom());
                 let across = f64::midpoint(left, right) - focus.x;
                 let down = f64::midpoint(top, bottom) - focus.y;
-                near.push((across * across + down * down, coord));
-            }
-        }
+                Some((across * across + down * down, coord))
+            })
+            .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         near.into_iter().map(|(_, coord)| coord).collect()
     }
 
-    /// Where tile `coord` of `grid` lies in the frame; `None` when no part of it is on the canvas.
+    /// Where tile `coord` of `grid` lies; `None` when off the canvas.
     #[must_use]
     pub fn tile(&self, grid: &ScreenGrid, coord: ScreenTileCoord) -> Option<Placed> {
         let area = grid.tile_area(coord);
@@ -823,8 +902,8 @@ impl Placement {
             return None;
         }
         let placed = if self.one_to_one(grid) {
-            let left = whole((self.x - self.phase.x).round());
-            let top = whole((self.y - self.phase.y).round());
+            let left = whole(nearest(self.x - self.phase.x));
+            let top = whole(nearest(self.y - self.phase.y));
             let shift = |rect: Rect<Zoomed>| {
                 Rect::<Viewport>::from_edges(
                     left.saturating_add(rect.left()),
@@ -846,22 +925,30 @@ impl Placement {
         } else {
             let (left, top) = self.edge(grid, area.left(), area.top());
             let (right, bottom) = self.edge(grid, area.right(), area.bottom());
+            // neighbors round inner edges alike; outer edges are the canvas's, for every layer
+            let extent = grid.extent();
+            let canvas = self.canvas;
+            let edge = |own: bool, canvas_edge: i32, at: f64| {
+                if own { canvas_edge } else { whole(nearest(at)) }
+            };
             let clip = Rect::from_edges(
-                whole(left.round()),
-                whole(top.round()),
-                whole(right.round()),
-                whole(bottom.round()),
-            );
+                edge(area.left() == 0, canvas.left(), left),
+                edge(area.top() == 0, canvas.top(), top),
+                edge(area.right() == extent.right(), canvas.right(), right),
+                edge(area.bottom() == extent.bottom(), canvas.bottom(), bottom),
+            )
+            .intersection(&canvas);
             let (x, y) = self.edge(grid, texture.left(), texture.top());
             let stretch = self.stretch(grid);
+            let dest = Area {
+                x,
+                y,
+                width: f64::from(texture.width()) * stretch,
+                height: f64::from(texture.height()) * stretch,
+            };
             Placed {
-                clip: clip.intersection(&self.canvas),
-                dest: Area {
-                    x,
-                    y,
-                    width: f64::from(texture.width()) * stretch,
-                    height: f64::from(texture.height()) * stretch,
-                },
+                clip,
+                dest: dest.covering(&clip),
             }
         };
         (!placed.clip.is_empty()).then_some(placed)
@@ -954,10 +1041,10 @@ mod tests {
         ScreenTileCoord { x, y }
     }
 
+    /// The canvas at 100% with its origin at `x`, `y`.
     fn actual_size_at(canvas: CanvasSize, viewport: ViewportSize, x: f64, y: f64) -> View {
         let view = View::fit(canvas, viewport).zoomed(Zoom::ACTUAL, Spot { x: 0.0, y: 0.0 });
-        let origin = view.origin();
-        view.panned(x - f64::from(origin.x), y - f64::from(origin.y))
+        view.panned(x - view.x, y - view.y)
     }
 
     #[test]
@@ -1294,7 +1381,7 @@ mod tests {
         let size = canvas(1000, 700);
         let level = ScreenGrid::level(size, 1);
         let view = View::fit(size, viewport(640, 480))
-            .zoomed(zoom(0.61), Spot { x: 233.3, y: 101.7 })
+            .zoomed(zoom(0.61), view_spot())
             .panned(0.37, -0.81);
         let placement = view.placement(None);
         let clips: Vec<_> = level
@@ -1346,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn at_a_reduced_level_s_own_zoom_an_exact_grid_has_no_phase() {
+    fn at_a_reduced_levels_own_zoom_an_exact_grid_has_no_phase() {
         let size = canvas(1000, 700);
         let phase = Phase { x: 0.3, y: -0.2 };
         assert_eq!(
@@ -1423,5 +1510,119 @@ mod tests {
         assert_eq!(view.grid().extent(), Rect::from_edges(0, 0, 1 << 30, 1));
         let grid = ScreenGrid::exact(long, Zoom::MAX, Phase::default());
         assert!((grid.factor() - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn the_base_is_one_tile_without_a_gutter() {
+        let base = ScreenGrid::base(canvas(10_000, 8_000));
+        assert_eq!(base.every(), [tile(0, 0)]);
+        assert_eq!(base.gutter(), 0);
+        assert_eq!(base.texture_area(tile(0, 0)), base.extent());
+    }
+
+    /// How many visible tile clips of `grid` cover each viewport pixel.
+    fn coverage(placement: &super::Placement, grid: &ScreenGrid, size: ViewportSize) -> Vec<u32> {
+        let (width, height) = (size.width.cast_signed(), size.height.cast_signed());
+        let mut counts = vec![0; usize::try_from(size.width * size.height).unwrap()];
+        let focus = Spot { x: 0.0, y: 0.0 };
+        for coord in placement.visible(grid, focus) {
+            let clip = placement.tile(grid, coord).unwrap().clip;
+            for y in clip.top().max(0)..clip.bottom().min(height) {
+                for x in clip.left().max(0)..clip.right().min(width) {
+                    counts[usize::try_from(y * width + x).unwrap()] += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    #[test]
+    fn every_layer_covers_the_canvas_in_view_once_whatever_its_position() {
+        let size = canvas(1000, 700);
+        let port = viewport(300, 200);
+        let mut starts: Vec<View> = [0.3, 0.77, 1.0, 2.6]
+            .iter()
+            .map(|&factor| View::fit(size, port).zoomed(zoom(factor), Spot { x: 150.0, y: 100.0 }))
+            .collect();
+        // exact grids made at origins on half pixels, below zero and above
+        for factor in [0.77, 2.6] {
+            let zoomed = View::fit(size, port).zoomed(zoom(factor), Spot { x: 0.0, y: 0.0 });
+            for (x, y) in [(-10.5, -7.5), (10.5, 7.5)] {
+                starts.push(zoomed.panned(x - zoomed.x, y - zoomed.y));
+            }
+        }
+        for start in starts {
+            let factor = start.zoom().factor();
+            let exact = start.grid();
+            // quarters to half a pixel either way, ties, and 21 pixels across zero
+            for step in (-6..=6).chain([-84, 84]) {
+                let shift = f64::from(step) * 0.25 + 0.03 * f64::from(step % 3);
+                let view = start.panned(shift, -shift);
+                let layers = [
+                    ScreenGrid::base(size),
+                    ScreenGrid::level(size, 0),
+                    ScreenGrid::level(size, 1),
+                ];
+                for still in [None, Some(&exact)] {
+                    let placement = view.placement(still);
+                    let canvas = placement.canvas();
+                    let mut grids = layers.to_vec();
+                    grids.extend(still.copied());
+                    for grid in &grids {
+                        let counts = coverage(&placement, grid, port);
+                        for (index, &count) in counts.iter().enumerate() {
+                            let index = i32::try_from(index).unwrap();
+                            let (x, y) = (index % 300, index / 300);
+                            let wanted = u32::from(canvas.contains(Point::new(x, y)));
+                            assert_eq!(count, wanted, "{factor} {shift} {grid:?} at {x}, {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_canvas_under_a_device_pixel_still_shows_its_pixel() {
+        let view = View::fit(canvas(10, 10), viewport(300, 200))
+            .zoomed(zoom(0.01), Spot { x: 150.0, y: 100.0 });
+        let placement = view.placement(None);
+        let base = ScreenGrid::base(canvas(10, 10));
+        let placed = placement.tile(&base, tile(0, 0)).unwrap();
+        assert_eq!((placed.clip.width(), placed.clip.height()), (1, 1));
+        let dest = placed.dest;
+        assert!(
+            dest.x <= f64::from(placed.clip.left())
+                && dest.x + dest.width >= f64::from(placed.clip.right())
+        );
+        assert!(
+            dest.y <= f64::from(placed.clip.top())
+                && dest.y + dest.height >= f64::from(placed.clip.bottom())
+        );
+    }
+
+    #[test]
+    fn the_ring_lies_next_to_the_tiles_in_view_and_apart_from_them() {
+        let view = actual_size_at(canvas(4000, 3000), viewport(600, 400), -1000.0, -800.0);
+        let level = ScreenGrid::level(canvas(4000, 3000), 0);
+        let placement = view.placement(None);
+        let focus = Spot { x: 0.0, y: 0.0 };
+        let visible = placement.visible(&level, focus);
+        let around = placement.around(&level, focus);
+        let span = |pick: fn(&ScreenTileCoord) -> u32| {
+            let values = visible.iter().map(pick);
+            (values.clone().min().unwrap(), values.max().unwrap())
+        };
+        let ((left, right), (top, bottom)) = (span(|c| c.x), span(|c| c.y));
+        let tiles_in_view = (right - left + 1) * (bottom - top + 1);
+        assert_eq!(u32::try_from(visible.len()).unwrap(), tiles_in_view);
+        assert_eq!(
+            u32::try_from(around.len()).unwrap(),
+            (right - left + 3) * (bottom - top + 3) - tiles_in_view
+        );
+        assert!(around.iter().all(|coord| !visible.contains(coord)));
+        assert!(around.iter().all(|coord| {
+            (left - 1..=right + 1).contains(&coord.x) && (top - 1..=bottom + 1).contains(&coord.y)
+        }));
     }
 }

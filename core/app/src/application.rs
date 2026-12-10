@@ -104,6 +104,7 @@ struct Screen {
 }
 
 impl Screen {
+    /// Grid `shape` named `id`, empty.
     fn new(id: GridId, shape: ScreenGrid) -> Self {
         Self {
             id,
@@ -114,11 +115,10 @@ impl Screen {
     }
 }
 
-/// The reduced levels a moving view shows, kept across gestures; the tiles least recently shown
-/// go first when there are too many.
+/// Reduced levels finer than the base, kept across gestures; least recently shown tiles go first.
 #[derive(Default)]
 struct Levels {
-    /// Per reduced level finer than the base's.
+    /// By level.
     grids: BTreeMap<u32, Screen>,
     /// The frame that last showed each tile, counted by `frames`.
     shown: BTreeMap<(u32, ScreenTileCoord), u64>,
@@ -128,10 +128,9 @@ struct Levels {
 /// How the view's zoom is moving.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Motion {
-    /// Still: the exact grid is wanted.
+    /// Still: the view wants its zoom's grid.
     Still,
-    /// Zooming: reduced level `level` stands in until `until` on the clock's time line, unless
-    /// the gesture ends first; its tiles are made nearest `focus` first.
+    /// Zooming: `level` shows until `until` or the gesture's end; tiles made nearest `focus` first.
     Moving {
         until: Duration,
         level: u32,
@@ -139,11 +138,22 @@ enum Motion {
     },
 }
 
+/// Stand-ins under the wanted grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StandIns {
+    /// Listed: moving, or the wanted grid misses tiles.
+    Listed,
+    /// Listed until this clock time, the wanted grid whole, while a presenter makes textures.
+    Releasing(Duration),
+    /// Gone: the wanted grid has been whole for `RELEASE`.
+    Released,
+}
+
 struct Open {
     /// Generation of the tiles wanted now; workers skip tasks of an earlier one.
-    wanted: Arc<AtomicU64>,
+    generation: Arc<AtomicU64>,
     /// The grid the generation is for.
-    aim: Option<GridId>,
+    targeted: Option<GridId>,
     /// Releases memory budget on drop.
     _memory: Reservation,
     id: DocumentId,
@@ -152,17 +162,14 @@ struct Open {
     document: Document,
     pyramid: Arc<Pyramid>,
     view: View,
-    /// The reduced level drawn under every other layer, made once.
+    /// Drawn under every other layer, made once.
     base: Screen,
     levels: Levels,
-    /// The exact grid of the view's zoom, made once the view is still.
+    /// The exact grid of the view's zoom, made once still below 100%.
     exact: Option<Screen>,
-    /// The exact grid of an earlier zoom, standing in while a newer one is made.
+    /// The previous exact grid, standing in while a new one is made.
     earlier: Option<Screen>,
-    /// When the stand-ins of a complete exact grid stop being listed, on the clock's time line.
-    release: Option<Duration>,
-    /// The exact grid is complete and its stand-ins are released.
-    settled: bool,
+    stand_ins: StandIns,
     /// Pre-blurred small texture for translucent chrome.
     glass: Screen,
     motion: Motion,
@@ -172,9 +179,9 @@ struct Open {
     pinch: Option<f64>,
     /// The part of a wheel notch Shift has not yet turned into a zoom stop.
     notches: f64,
-    /// When the last zoom step came, on the clock's time line.
+    /// When the last zoom step came.
     stepped: Option<Duration>,
-    /// The frame is to be built again at the next flush.
+    /// Rebuild the frame at the next flush.
     dirty: bool,
 }
 
@@ -223,7 +230,7 @@ pub(crate) struct Application {
     rejections: VecDeque<RejectionEntry>,
     viewport: ViewportSize,
     covered: Margins,
-    /// The clock's time when the input in hand was taken.
+    /// Clock time of the input or wake being handled.
     now: Duration,
 }
 

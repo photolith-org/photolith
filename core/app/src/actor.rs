@@ -17,19 +17,16 @@ use crate::services::Clock;
 pub(crate) trait Machine {
     type Input: Send + 'static;
 
-    /// Must return quickly; slow work is offloaded to the worker pool. `now` is the clock's time
-    /// when the input is taken.
+    /// Must return quickly; slow work goes to the pool. `now`: the clock when the input is taken.
     fn handle(&mut self, input: Self::Input, now: Duration) -> Flow;
 
-    /// When the machine next wants [`Machine::wake`], on the clock's time line; `None` while
-    /// only an input can change it.
+    /// When the machine next wants [`Machine::wake`]; `None` while only input can change it.
     fn due(&self) -> Option<Duration>;
 
-    /// Called once the clock has reached [`Machine::due`], with the clock's time.
+    /// Called once the clock reaches [`Machine::due`].
     fn wake(&mut self, now: Duration) -> Flow;
 
-    /// Called after each batch of inputs and after each wake, so what a batch changed is
-    /// published once.
+    /// Called after each batch of inputs and each wake, so a batch publishes once.
     fn flush(&mut self);
 
     fn label(input: &Self::Input) -> &'static str;
@@ -37,7 +34,7 @@ pub(crate) trait Machine {
     /// Coalesces `later` into `earlier` when superseding; returns `Some(later)` otherwise.
     fn merge(earlier: &mut Self::Input, later: Self::Input) -> Option<Self::Input>;
 
-    /// Invoked once after a panic in `handle` to notify the user before the actor stops.
+    /// Called once after a panic in `handle`, `wake` or `flush`, before the actor stops.
     fn crashed(&mut self, panic: &str);
 }
 
@@ -52,7 +49,7 @@ pub(crate) enum Flow {
 pub enum Step {
     /// No pending inputs or tasks.
     Idle,
-    /// Processed waiting inputs or ran one pool task.
+    /// Took waiting inputs, woke the machine, or ran one pool task.
     Worked,
     /// Actor has stopped permanently.
     Stopped,
@@ -157,8 +154,8 @@ impl<M: Machine> Actor<M> {
         self.guarded(label, now, |machine| machine.handle(input, now));
     }
 
-    /// Runs `work` on the machine, catching a panic, which stops the actor after the machine has
-    /// reported it; in development builds it also counts and logs work over the budget.
+    /// Runs `work`, catching a panic, which stops the actor once reported; development builds log
+    /// work over the budget.
     fn guarded(&mut self, label: &str, started: Duration, work: impl FnOnce(&mut M) -> Flow) {
         let machine = &mut self.machine;
         match caught(|| work(machine)) {
@@ -184,6 +181,7 @@ impl<M: Machine> Actor<M> {
         }
     }
 
+    /// Lets the machine publish what changed.
     fn flush(&mut self) {
         if !self.stopped {
             let started = self.clock.now();
@@ -194,7 +192,7 @@ impl<M: Machine> Actor<M> {
         }
     }
 
-    /// Wakes the machine if what it waits for is due; `true` if it did.
+    /// Wakes the machine if due; `true` if it did.
     fn wake_if_due(&mut self) -> bool {
         let now = self.clock.now();
         if self.stopped || self.machine.due().is_none_or(|due| due > now) {
@@ -240,8 +238,8 @@ impl<M: Machine> Actor<M> {
         self.stopped |= disconnected;
     }
 
-    /// Handles everything waiting first; then, if nothing was, wakes the machine if it is due;
-    /// then, if nothing was and the pool has no threads, runs one pool task.
+    /// Takes what waits, then a due wake; if neither did anything and the pool has no threads,
+    /// runs one pool task.
     pub(crate) fn step(&mut self) -> Step {
         if self.stopped {
             return Step::Stopped;
@@ -258,7 +256,7 @@ impl<M: Machine> Actor<M> {
         if self.stopped {
             return Step::Stopped;
         }
-        if !worked && self.wake_if_due() {
+        if self.wake_if_due() {
             worked = true;
         }
         if !worked && !self.pool.has_threads() && self.pool.run_next() {
@@ -273,8 +271,7 @@ impl<M: Machine> Actor<M> {
         }
     }
 
-    /// Takes inputs as they come, waiting no longer than until the machine is due, and wakes it
-    /// then.
+    /// Takes inputs as they come, waking the machine when due.
     pub(crate) fn run(mut self) {
         while !self.stopped {
             let received = if let Some(due) = self.machine.due() {
@@ -292,12 +289,11 @@ impl<M: Machine> Actor<M> {
                 self.stopped |= first.is_none();
                 first
             };
-            match received {
-                Some(first) => self.take_waiting(first),
-                None => {
-                    self.wake_if_due();
-                }
+            // a deadline passed during a stream of inputs is met after the batch
+            if let Some(first) = received {
+                self.take_waiting(first);
             }
+            self.wake_if_due();
         }
     }
 
@@ -321,8 +317,7 @@ mod tests {
     use crate::pool::{Pool, Urgency};
     use crate::services::Clock;
 
-    /// Records what it is given, and counts flushes; "wait" asks to be woken a millisecond after
-    /// it comes, "now" at once.
+    /// Records its inputs and counts flushes; "wait" asks a wake 1 ms later, "now" at once.
     struct Recorder {
         seen: Arc<Mutex<Vec<String>>>,
         flushes: Arc<AtomicUsize>,
@@ -545,7 +540,7 @@ mod tests {
         assert_eq!(seen(&record), ["decoded", "quit"]);
     }
 
-    /// A stepped recorder on a clock the test moves, with its flush count.
+    /// A stepped recorder on a manual clock, with its flush count.
     fn waiting() -> (
         Actor<Recorder>,
         Mailbox<&'static str>,
@@ -581,16 +576,16 @@ mod tests {
     }
 
     #[test]
-    fn what_waits_is_handled_before_a_due_wake() {
+    fn a_due_wake_follows_what_waited_in_the_same_step() {
         let (mut actor, mailbox, record, clock, _) = waiting();
         mailbox.offer("wait").unwrap();
         actor.step();
         clock.advance(Duration::from_millis(5));
         mailbox.offer("pinch").unwrap();
-        actor.step();
-        assert_eq!(seen(&record), ["wait", "pinch"]);
-        actor.step();
+        // a stream of inputs cannot hold a deadline back
+        assert_eq!(actor.step(), Step::Worked);
         assert_eq!(seen(&record), ["wait", "pinch", "woken at 5ms"]);
+        assert_eq!(actor.step(), Step::Idle);
     }
 
     #[test]
