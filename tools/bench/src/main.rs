@@ -58,6 +58,8 @@ const TURN: usize = 80;
 const PACE: Duration = Duration::from_millis(4);
 /// How far a pinch zooms in before it comes back: two octaves. Chosen.
 const REACH: f64 = 4.0;
+/// Where a pinch ends, as a share of its start: below 100% from `AWAY`, a new exact grid. Chosen.
+const PINCH_END: f64 = 0.85;
 /// Time between the notches of a quick spin of the wheel. Chosen.
 const SPIN_PACE: Duration = Duration::from_millis(30);
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -160,6 +162,12 @@ impl Bench {
         self.app.board().documents().state.active
     }
 
+    /// Whether `document`'s frame is no longer `before`.
+    fn replaced(&self, document: DocumentId, before: &Arc<Frame>) -> bool {
+        let frame = self.app.board().frame(document);
+        frame.is_some_and(|frame| !Arc::ptr_eq(&frame, before))
+    }
+
     fn sharp(&self, document: DocumentId) -> bool {
         let frame = self.app.board().frame(document);
         frame.is_some_and(|frame| frame.complete)
@@ -213,11 +221,7 @@ impl Bench {
             change: ZoomChange::To { percent },
             anchor: None,
         })?;
-        self.wait("a zoom", || {
-            board
-                .frame(document)
-                .is_some_and(|frame| !Arc::ptr_eq(&frame, &before))
-        })?;
+        self.wait("a zoom", || self.replaced(document, &before))?;
         let first = start.elapsed();
         self.wait("a zoom's tiles", || self.sharp(document))?;
         let sharp = start.elapsed();
@@ -287,8 +291,7 @@ impl Bench {
         Ok(())
     }
 
-    /// Each update of a pinch that zooms in by `REACH` and back out, until a frame shows it; and
-    /// the pinch's end, until the image is sharp.
+    /// A pinch in by `REACH` and out to `PINCH_END`: each update until shown, the end until sharp.
     fn pinch(
         &self,
         document: DocumentId,
@@ -299,16 +302,17 @@ impl Bench {
         self.input(document, InputEvent::Pinch(Pinch::Begin))?;
         let mut updates = Vec::new();
         for step in 1..=2 * sweep {
-            let along = step.min(2 * sweep - step);
-            let scale = REACH.powf(f64::from(along) / f64::from(sweep));
+            // even in octaves
+            let scale = if step <= sweep {
+                REACH.powf(f64::from(step) / f64::from(sweep))
+            } else {
+                let out = f64::from(step - sweep) / f64::from(sweep);
+                REACH.powf(1.0 - out) * PINCH_END.powf(out)
+            };
             let before = board.frame(document).ok_or("nothing is shown")?;
             let start = Instant::now();
             self.input(document, InputEvent::Pinch(Pinch::Update { scale, center }))?;
-            self.wait("a pinch's update", || {
-                board
-                    .frame(document)
-                    .is_some_and(|frame| !Arc::ptr_eq(&frame, &before))
-            })?;
+            self.wait("a pinch's update", || self.replaced(document, &before))?;
             updates.push(start.elapsed());
             thread::sleep(PACE);
         }
@@ -324,21 +328,15 @@ impl Bench {
         let before: Arc<Frame> = board.frame(document).ok_or("nothing is shown")?;
         let start = Instant::now();
         self.input(document, notch_in(center))?;
-        self.wait("a notch's zoom", || {
-            board
-                .frame(document)
-                .is_some_and(|frame| !Arc::ptr_eq(&frame, &before))
-        })?;
+        self.wait("a notch's zoom", || self.replaced(document, &before))?;
         let first = start.elapsed();
         self.wait("a notch's sharp image", || self.sharp(document))?;
         let sharp = start.elapsed();
         Ok(Shown { first, sharp })
     }
 
-    /// A quick spin of the wheel zooming in about `center`, from its last notch until the image
-    /// is sharp. The notches before the last are handled within the spin's pace, so the zoom and
-    /// the frame read before the last one sends are theirs; the core publishes a zoom before the
-    /// frame that shows it.
+    /// A quick wheel spin about `center`, from its last notch until sharp. The zoom and frame read
+    /// before the last notch are the earlier notches'; a zoom is published before its frame.
     fn spin(&self, document: DocumentId, center: Position, notches: u32) -> Result<Duration> {
         for _ in 1..notches {
             self.input(document, notch_in(center))?;
@@ -350,10 +348,7 @@ impl Bench {
         let start = Instant::now();
         self.input(document, notch_in(center))?;
         self.wait("a spin's last zoom", || {
-            self.zoom_of(document) != zoom
-                && board
-                    .frame(document)
-                    .is_some_and(|shown| !Arc::ptr_eq(&shown, &frame))
+            self.zoom_of(document) != zoom && self.replaced(document, &frame)
         })?;
         self.wait("a spin's sharp image", || self.sharp(document))?;
         Ok(start.elapsed())
@@ -532,7 +527,7 @@ mod tests {
         assert_eq!(times("Pinch end, until sharp"), 2);
         assert_eq!(times("Wheel notch, until sharp"), 2);
         assert_eq!(times("Wheel spin's last notch, until sharp"), 2);
-        // a line until shown and the next until sharp, of the same event
+        // "until shown" and "until sharp" lines of one event
         let paired = |(shown, sharp): &(&Line, &Line)| {
             let event = shown.what.strip_suffix("until shown");
             event.is_some() && event == sharp.what.strip_suffix("until sharp")

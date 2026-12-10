@@ -30,8 +30,9 @@ const TURN: usize = 240;
 const REACH: f64 = 4.0;
 /// Time a pinch takes to zoom in by `REACH` and back out: two octaves a second. Chosen.
 const SWEEP: Duration = Duration::from_secs(2);
-/// Pinches ended to time the sharp image after each, and the length of each. Chosen.
+/// Short pinches timed until sharp. Chosen.
 const ENDS: usize = 7;
+/// Length of each. Chosen.
 const SHORT: Duration = Duration::from_millis(500);
 /// Grace period for the compositor to report final presentation timings.
 const REPORT: Duration = Duration::from_millis(500);
@@ -87,17 +88,17 @@ async fn measure(
     }
 
     settle().await?;
-    let pinched = active().ok_or("no image is shown")?;
-    let canvas = canvas_of(window.upcast_ref(), pinched).ok_or("no canvas shows the image")?;
+    let second = active().ok_or("no image is shown")?;
+    let canvas = canvas_of(window.upcast_ref(), second).ok_or("no canvas shows the image")?;
     let surface = window.surface().ok_or("the window has no surface")?;
     let scale = surface.scale();
     let center = Position {
         x: f64::from(canvas.width()) * scale / 2.0,
         y: f64::from(canvas.height()) * scale / 2.0,
     };
-    let zooming = pinch(&window, pinched, center).await;
+    let zooming = pinch(&window, second, center).await;
     settle().await?;
-    let ends = ends(pinched, &canvas, center).await?;
+    let sharp = ends(second, &canvas, center).await?;
 
     let renderer = window.renderer().ok_or("the window has no renderer")?;
     println!(
@@ -119,7 +120,7 @@ async fn measure(
         println!("| {what} | {} |", frames.row()?);
     }
     println!("\n| Milliseconds | Times | Median | Worst |\n|---|---|---|---|");
-    println!("| Pinch end, until drawn sharp | {} |", spread(ends));
+    println!("| Pinch end, until drawn sharp | {} |", spread(sharp));
     Ok(())
 }
 
@@ -139,16 +140,18 @@ fn swept(elapsed: Duration) -> f64 {
     REACH.powf(1.0 - (2.0 * phase - 1.0).abs())
 }
 
+/// Sends one pinch step.
 fn pinched(document: DocumentId, step: Pinch) {
     bridge::input(document, vec![InputEvent::Pinch(step)]);
 }
 
+/// The frames of a pinch swept in and out for `LENGTH`.
 async fn pinch(window: &gtk::Window, document: DocumentId, center: Position) -> Frames {
     pinched(document, Pinch::Begin);
     let started = Instant::now();
     let frames = drive(
         window,
-        move || zoom(document),
+        move || view_reading(document, |view| view.zoom),
         || started.elapsed() < LENGTH,
         |_| {
             let scale = swept(started.elapsed());
@@ -160,11 +163,13 @@ async fn pinch(window: &gtk::Window, document: DocumentId, center: Position) -> 
     frames
 }
 
-/// Milliseconds from the end of each of `ENDS` short pinches until the canvas draws the image
-/// sharp, every tile in place.
+/// Milliseconds from the end of each of `ENDS` short pinches from fit until the canvas is sharp.
 async fn ends(document: DocumentId, canvas: &Canvas, center: Position) -> Result<Vec<f64>, String> {
     let mut times = Vec::new();
     for _ in 0..ENDS {
+        // from fit, so each ends below 100%, with an exact grid to make
+        bridge::send(Command::ViewFit { document });
+        settle().await?;
         pinched(document, Pinch::Begin);
         let started = Instant::now();
         while started.elapsed() < SHORT {
@@ -184,6 +189,7 @@ async fn ends(document: DocumentId, canvas: &Canvas, center: Position) -> Result
     Ok(times)
 }
 
+/// `times` as a table's count, median and worst.
 fn spread(mut times: Vec<f64>) -> String {
     times.sort_by(f64::total_cmp);
     let median = times.get(times.len() / 2).copied().unwrap_or_default();
@@ -230,7 +236,13 @@ async fn pan(window: &gtk::Window, document: DocumentId, going: impl Fn() -> boo
             down: 0.0,
         });
     };
-    drive(window, move || position(document), going, step).await
+    drive(
+        window,
+        move || view_reading(document, |view| view.across.position),
+        going,
+        step,
+    )
+    .await
 }
 
 /// The frames shown while `act` runs every `PACE` as long as `going` holds; `reading` changes
@@ -264,20 +276,13 @@ async fn drive(
     frames
 }
 
+/// `read` of `document`'s published view.
 fn view_reading(document: DocumentId, read: fn(&photolith::ViewEntry) -> f64) -> Option<f64> {
     bridge::read(|board| {
         let views = board.view().state;
         let view = views.views.iter().find(|view| view.document == document)?;
         Some(read(view))
     })?
-}
-
-fn position(document: DocumentId) -> Option<f64> {
-    view_reading(document, |view| view.across.position)
-}
-
-fn zoom(document: DocumentId) -> Option<f64> {
-    view_reading(document, |view| view.zoom)
 }
 
 /// Presentation timestamps (`shown`) and `refresh` interval are in microseconds.
@@ -291,6 +296,7 @@ struct Frames {
 }
 
 impl Frames {
+    /// Notes the frame `clock` shows, and whether `reading` moved.
     fn record(&mut self, clock: &gdk::FrameClock, reading: Option<f64>) {
         self.waiting.push_back(clock.frame_counter());
         let moved = self.last.is_some() && self.last != reading;
