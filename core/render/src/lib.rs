@@ -19,13 +19,16 @@ use std::fmt;
 use photolith_pixels::{AllocationError, DownsampleError, FormatMismatch, WriteError};
 
 pub use composite::Compositor;
-pub use frame::{Frame, FrameTile, GridId, StaleTile};
+pub use frame::{
+    AheadTile, CheckerPattern, Filter, Frame, GlassTile, GridId, Layer, LayerTile, TileKey,
+};
 pub use glass::{GLASS_MARGIN, glass};
 pub use mip::{Mip, Pyramid, level_size, pyramid_bytes};
-pub use screen::{Checker, ScreenTile, produce};
+pub use screen::{Checker, Pixels, ScreenTile, produce};
 pub use view::{
-    Area, BASE_EXTENT, GLASS_EXTENT, Margins, SCREEN_TILE, ScreenGrid, ScreenTileCoord, Span, Spot,
-    View, Viewport, ViewportSize, Zoom, Zoomed,
+    Area, BASE_EXTENT, GLASS_EXTENT, GUTTER, Margins, Placed, Placement, SCREEN_TILE, ScreenGrid,
+    ScreenTileCoord, Span, Spot, View, Viewport, ViewportSize, Zoom, Zoomed, level_at,
+    moving_level,
 };
 
 /// Error produced while compositing or generating tiles.

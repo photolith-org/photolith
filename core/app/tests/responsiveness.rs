@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use photolith_app::memory::MemoryStore;
 use photolith_app::{
-    App, Change, Command, DocumentId, Environment, FileToken, Files, Setup, SystemClock, Topic,
+    App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, LayerTile, Setup,
+    SystemClock, Topic,
 };
 
 /// Blocks `read("slow.png")` until released by the test.
@@ -51,6 +52,11 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// The tiles of the grid a still view shows: the frame's last layer.
+fn shown(frame: &Frame) -> &[LayerTile] {
+    frame.layers.last().map_or(&[], |layer| &layer.tiles)
+}
+
 fn wait_until(changes: &Receiver<Change>, mut done: impl FnMut() -> bool) {
     while !done() {
         changes.recv_timeout(WAIT).unwrap();
@@ -63,7 +69,8 @@ fn panning_goes_on_while_a_file_is_opening() {
     let (changes, received) = mpsc::channel();
     let app = App::start(Setup {
         files: Arc::new(Held {
-            image: png(900, 900),
+            // past the base's extent, so at 100% the view's tiles are made as it pans
+            image: png(2100, 2100),
             release: Mutex::new(released),
         }),
         store: Arc::new(MemoryStore::default()),
@@ -93,7 +100,7 @@ fn panning_goes_on_while_a_file_is_opening() {
     wait_until(&received, || {
         board
             .frame(document)
-            .is_some_and(|frame| frame.tiles.len() == 4)
+            .is_some_and(|frame| frame.complete && shown(&frame).len() == 4)
     });
 
     // Another open is stuck on a worker, as a large file would be.
@@ -105,12 +112,9 @@ fn panning_goes_on_while_a_file_is_opening() {
 
     // Pan far enough that new tiles are needed, and see them arrive while
     // the open is still running.
-    let before = board
-        .frame(document)
-        .unwrap()
-        .tiles
+    let before = shown(&board.frame(document).unwrap())
         .iter()
-        .map(|tile| tile.coord)
+        .map(|tile| tile.key.coord)
         .max()
         .unwrap();
     app.send(Command::ViewPan {
@@ -121,7 +125,10 @@ fn panning_goes_on_while_a_file_is_opening() {
     .unwrap();
     wait_until(&received, || {
         let frame = board.frame(document).unwrap();
-        frame.tiles.len() == 4 && frame.tiles.iter().map(|tile| tile.coord).max().unwrap() > before
+        let tiles = shown(&frame);
+        frame.complete
+            && tiles.len() == 4
+            && tiles.iter().map(|tile| tile.key.coord).max().unwrap() > before
     });
     let opening = &board.jobs().state.jobs[1];
     assert!(!opening.state.ended(), "{:?}", opening.state);

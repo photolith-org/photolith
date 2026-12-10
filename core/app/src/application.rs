@@ -11,10 +11,11 @@ mod views;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::Duration;
 
 use photolith_document::Document;
 use photolith_render::{
-    GridId, Margins, Pyramid, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, View,
+    GridId, Margins, Pyramid, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, Spot, View,
     ViewportSize, Zoom,
 };
 use toml::Table;
@@ -43,6 +44,7 @@ use crate::topics::{
     RejectionEntry, RejectionsState,
 };
 use crate::workspace::{self, Workspace};
+use views::Pace;
 
 /// Notices kept on the board. Chosen; nothing depends on it.
 const NOTICES_KEPT: usize = 8;
@@ -93,6 +95,7 @@ enum Hold {
     Free,
 }
 
+/// A grid's tiles made so far, and those asked of the pool.
 struct Screen {
     id: GridId,
     shape: ScreenGrid,
@@ -100,9 +103,57 @@ struct Screen {
     asked: BTreeSet<ScreenTileCoord>,
 }
 
+impl Screen {
+    /// Grid `shape` named `id`, empty.
+    fn new(id: GridId, shape: ScreenGrid) -> Self {
+        Self {
+            id,
+            shape,
+            made: BTreeMap::new(),
+            asked: BTreeSet::new(),
+        }
+    }
+}
+
+/// Reduced levels finer than the base, kept across gestures; least recently shown tiles go first.
+#[derive(Default)]
+struct Levels {
+    /// By level.
+    grids: BTreeMap<u32, Screen>,
+    /// The frame that last showed each tile, counted by `frames`.
+    shown: BTreeMap<(u32, ScreenTileCoord), u64>,
+    frames: u64,
+}
+
+/// How the view's zoom is moving.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Motion {
+    /// Still: the view wants its zoom's grid.
+    Still,
+    /// Zooming: `level` shows until `until` or the gesture's end; tiles made nearest `focus` first.
+    Moving {
+        until: Duration,
+        level: u32,
+        focus: Spot,
+    },
+}
+
+/// Stand-ins under the wanted grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StandIns {
+    /// Listed: moving, or the wanted grid misses tiles.
+    Listed,
+    /// Listed until this clock time, the wanted grid whole, while a presenter makes textures.
+    Releasing(Duration),
+    /// Gone: the wanted grid has been whole for `RELEASE`.
+    Released,
+}
+
 struct Open {
-    /// Active grid ID polled by queued tile workers to skip superseded renders.
-    shown: Arc<AtomicU64>,
+    /// Generation of the tiles wanted now; workers skip tasks of an earlier one.
+    generation: Arc<AtomicU64>,
+    /// The grid the generation is for.
+    targeted: Option<GridId>,
     /// Releases memory budget on drop.
     _memory: Reservation,
     id: DocumentId,
@@ -111,18 +162,27 @@ struct Open {
     document: Document,
     pyramid: Arc<Pyramid>,
     view: View,
-    screen: Screen,
-    /// Low-res full-canvas fallback rendered once per document.
+    /// Drawn under every other layer, made once.
     base: Screen,
+    levels: Levels,
+    /// The exact grid of the view's zoom, made once still below 100%.
+    exact: Option<Screen>,
+    /// The previous exact grid, standing in while a new one is made.
+    earlier: Option<Screen>,
+    stand_ins: StandIns,
     /// Pre-blurred small texture for translucent chrome.
     glass: Screen,
-    /// Earlier zoom grids (oldest first) stretched behind incomplete active tiles.
-    stale: Vec<Screen>,
+    motion: Motion,
     hold: Hold,
     dragged: Option<Position>,
-    pinched: Option<f64>,
+    /// The zoom factor a pinch started from: its scale multiplies it.
+    pinch: Option<f64>,
     /// The part of a wheel notch Shift has not yet turned into a zoom stop.
     notches: f64,
+    /// When the last zoom step came.
+    stepped: Option<Duration>,
+    /// Rebuild the frame at the next flush.
+    dirty: bool,
 }
 
 struct Job {
@@ -170,6 +230,8 @@ pub(crate) struct Application {
     rejections: VecDeque<RejectionEntry>,
     viewport: ViewportSize,
     covered: Margins,
+    /// Clock time of the input or wake being handled.
+    now: Duration,
 }
 
 impl Application {
@@ -224,6 +286,7 @@ impl Application {
                 height: 0,
             },
             covered: Margins::NONE,
+            now: Duration::ZERO,
         };
         application.publish_documents();
         application.publish_commands();
@@ -300,7 +363,7 @@ impl Application {
                 let open = self.find(document)?;
                 let fitted =
                     View::fit_clear_of(open.document.canvas(), open.view.viewport(), self.covered);
-                self.change_view(document, fitted, Hold::Fit)
+                self.change_view(document, fitted, Hold::Fit, Some(Pace::Jump))
             }
             Command::ViewActualSize { document } => {
                 let view = self.find(document)?.view;
@@ -308,6 +371,7 @@ impl Application {
                     document,
                     view.zoomed(Zoom::ACTUAL, view.center()),
                     Hold::Free,
+                    Some(Pace::Jump),
                 )
             }
             Command::ViewResize {
@@ -422,7 +486,8 @@ impl Application {
 impl Machine for Application {
     type Input = Input;
 
-    fn handle(&mut self, input: Input) -> Flow {
+    fn handle(&mut self, input: Input, now: Duration) -> Flow {
+        self.now = now;
         match input {
             Input::Command { ticket, command } => {
                 let id = command.id();
@@ -448,6 +513,20 @@ impl Machine for Application {
             Input::Stop => return Flow::Stop,
         }
         Flow::Continue
+    }
+
+    fn due(&self) -> Option<Duration> {
+        self.documents.iter().filter_map(Open::due).min()
+    }
+
+    fn wake(&mut self, now: Duration) -> Flow {
+        self.now = now;
+        self.settle_due();
+        Flow::Continue
+    }
+
+    fn flush(&mut self) {
+        self.publish_frames();
     }
 
     fn label(input: &Input) -> &'static str {

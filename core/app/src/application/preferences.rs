@@ -28,6 +28,10 @@ impl Application {
         if changed {
             self.budget
                 .set_limit(budget::share(self.memory, self.preferences.memory_limit()));
+            // the next frame trims the reduced levels to a lower limit's cap
+            if let Some(open) = self.active.and_then(|active| self.find_mut(active)) {
+                open.dirty = true;
+            }
             self.publish_preferences();
             if key.starts_with("appearance.") {
                 self.publish_appearance();

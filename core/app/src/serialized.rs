@@ -6,9 +6,10 @@
 //! Pixel buffers are omitted from serialized frames; callers fetch them via [`Board::pixels`] using
 //! [`TileHandle`].
 
-use std::sync::Arc;
+use std::num::NonZeroU32;
 
-use photolith_render::{Frame, ScreenTileCoord, StaleTile};
+use photolith_pixels::Rect;
+use photolith_render::{Area, Filter, Pixels, TileKey, Viewport};
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::AppearanceState;
@@ -76,38 +77,115 @@ pub struct TileHandle {
     pub version: u64,
 }
 
-/// Serializable frame descriptor referencing pixel buffers by [`TileHandle`].
+/// [`Frame`](photolith_render::Frame) in serializable form, pixels by [`TileHandle`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameData {
-    /// Current grid ID.
-    pub grid: u64,
-    /// Current-grid tiles drawn 1:1.
-    pub tiles: Vec<TileData>,
-    /// Low-resolution base fallback tiles stretched under `stale`.
-    pub base: Vec<StaleData>,
-    /// Previous-grid fallback tiles stretched oldest-first over `base`.
-    pub stale: Vec<StaleData>,
-    /// Canvas clipping bounds in viewport device pixels.
-    pub canvas: AreaData,
+    /// Layers, drawn back to front.
+    pub layers: Vec<LayerData>,
+    /// The device pixels whose centers fall on the canvas.
+    pub canvas: RectData,
+    /// The checkerboard under transparent tiles.
+    pub checker: CheckerData,
+    /// Tiles not listed now whose textures are kept.
+    pub keep: Vec<TileHandle>,
+    /// Tiles not in view whose textures are made ahead.
+    pub ahead: Vec<AheadData>,
     /// Optional blurred glass texture for translucent chrome backdrops.
-    pub glass: Option<StaleData>,
-    /// `true` when all visible tiles of `grid` are present.
+    pub glass: Option<GlassData>,
+    /// The view is still.
+    pub still: bool,
+    /// Still, and every visible tile of the wanted grid is made.
     pub complete: bool,
 }
 
-/// Current-grid tile placement (pixels are row-major premultiplied RGBA8).
+/// A tile ahead of need (pixels are row-major RGBA8, premultiplied).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AheadData {
+    /// Pixel buffer handle.
+    pub tile: TileHandle,
+    /// Texture width in pixels, gutter included.
+    pub width: u32,
+    /// Texture height in pixels, gutter included.
+    pub height: u32,
+    /// Every pixel is fully opaque.
+    pub opaque: bool,
+}
+
+/// One grid's tiles, drawn with one filter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerData {
+    /// Grid ID.
+    pub grid: u64,
+    /// How the tiles are sampled.
+    pub filter: FilterData,
+    /// The tiles, nearest where the eye is first.
+    pub tiles: Vec<TileData>,
+}
+
+/// How a layer's tiles are sampled (see [`photolith_render::Filter`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilterData {
+    /// 1:1 at whole device pixels.
+    Exact,
+    /// The tile pixel nearest each device pixel's center.
+    Nearest,
+    /// Linear between tile pixels.
+    Linear,
+    /// Linear within and between mipmap levels.
+    Trilinear,
+}
+
+impl From<Filter> for FilterData {
+    fn from(filter: Filter) -> Self {
+        match filter {
+            Filter::Exact => Self::Exact,
+            Filter::Nearest => Self::Nearest,
+            Filter::Linear => Self::Linear,
+            Filter::Trilinear => Self::Trilinear,
+        }
+    }
+}
+
+/// A tile of a layer (pixels are row-major RGBA8, premultiplied).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TileData {
     /// Pixel buffer handle.
     pub tile: TileHandle,
-    /// Left edge in viewport device pixels.
-    pub x: i32,
-    /// Top edge in viewport device pixels.
-    pub y: i32,
-    /// Width in device pixels.
+    /// Texture width in pixels, gutter included.
     pub width: u32,
-    /// Height in device pixels.
+    /// Texture height in pixels, gutter included.
     pub height: u32,
+    /// Every pixel is fully opaque.
+    pub opaque: bool,
+    /// The device pixels the tile alone covers.
+    pub clip: RectData,
+    /// Where the whole texture lies, in device pixels.
+    pub dest: AreaData,
+}
+
+/// Whole-pixel rectangle `[left, right) x [top, bottom)` in viewport device pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RectData {
+    /// Left edge.
+    pub left: i32,
+    /// Top edge.
+    pub top: i32,
+    /// Right edge, past the last pixel.
+    pub right: i32,
+    /// Bottom edge, past the last pixel.
+    pub bottom: i32,
+}
+
+impl From<Rect<Viewport>> for RectData {
+    fn from(rect: Rect<Viewport>) -> Self {
+        Self {
+            left: rect.left(),
+            top: rect.top(),
+            right: rect.right(),
+            bottom: rect.bottom(),
+        }
+    }
 }
 
 /// Viewport rectangle in device pixels.
@@ -123,32 +201,53 @@ pub struct AreaData {
     pub down: f64,
 }
 
-/// Stretched fallback tile placement in viewport device pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StaleData {
-    /// Pixel buffer handle.
-    pub tile: TileHandle,
-    /// Source tile width in pixels.
-    pub width: u32,
-    /// Source tile height in pixels.
-    pub height: u32,
-    /// Target left edge in viewport device pixels.
-    pub left: f64,
-    /// Target top edge in viewport device pixels.
-    pub top: f64,
-    /// Target width in viewport device pixels.
-    pub across: f64,
-    /// Target height in viewport device pixels.
-    pub down: f64,
+impl From<Area> for AreaData {
+    fn from(area: Area) -> Self {
+        Self {
+            left: area.x,
+            top: area.y,
+            across: area.width,
+            down: area.height,
+        }
+    }
 }
 
-fn handle(document: DocumentId, grid: u64, coord: ScreenTileCoord, version: u64) -> TileHandle {
+/// The transparency checkerboard (see [`photolith_render::CheckerPattern`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckerData {
+    /// Light square sRGB color.
+    pub light: [u8; 3],
+    /// Dark square sRGB color.
+    pub dark: [u8; 3],
+    /// Square edge length in device pixels.
+    pub square: NonZeroU32,
+    /// Left edge of a light square, in viewport device pixels.
+    pub left: i32,
+    /// Top edge of a light square, in viewport device pixels.
+    pub top: i32,
+}
+
+/// The stretched glass texture behind translucent chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GlassData {
+    /// Pixel buffer handle.
+    pub tile: TileHandle,
+    /// Texture width in pixels.
+    pub width: u32,
+    /// Texture height in pixels.
+    pub height: u32,
+    /// Where it lies, its blur margin included.
+    pub area: AreaData,
+}
+
+/// The handle of `document`'s tile `key`.
+fn handle(document: DocumentId, key: TileKey) -> TileHandle {
     TileHandle {
         document,
-        grid,
-        x: coord.x,
-        y: coord.y,
-        version,
+        grid: key.grid.0,
+        x: key.coord.x,
+        y: key.coord.y,
+        version: key.version,
     }
 }
 
@@ -185,67 +284,74 @@ impl Board {
     #[must_use]
     pub fn frame_data(&self, document: DocumentId) -> Option<FrameData> {
         let frame = self.frame(document)?;
-        let tiles = frame
-            .tiles
+        let named = |key: TileKey| handle(document, key);
+        let layers = frame
+            .layers
             .iter()
-            .map(|tile| TileData {
-                tile: handle(document, frame.grid.0, tile.coord, tile.version),
-                x: tile.position.x,
-                y: tile.position.y,
-                width: tile.tile.width,
-                height: tile.tile.height,
+            .map(|layer| LayerData {
+                grid: layer.grid.0,
+                filter: layer.filter.into(),
+                tiles: layer
+                    .tiles
+                    .iter()
+                    .map(|tile| TileData {
+                        tile: named(tile.key),
+                        width: tile.tile.width,
+                        height: tile.tile.height,
+                        opaque: tile.tile.opaque,
+                        clip: tile.clip.into(),
+                        dest: tile.dest.into(),
+                    })
+                    .collect(),
             })
             .collect();
-        let stretched_one = |tile: &StaleTile| StaleData {
-            tile: handle(document, tile.grid.0, tile.coord, tile.version),
-            width: tile.tile.width,
-            height: tile.tile.height,
-            left: tile.area.x,
-            top: tile.area.y,
-            across: tile.area.width,
-            down: tile.area.height,
-        };
-        let stretched =
-            |tiles: &[StaleTile]| -> Vec<StaleData> { tiles.iter().map(stretched_one).collect() };
+        let checker = frame.checker;
         Some(FrameData {
-            grid: frame.grid.0,
-            tiles,
-            base: stretched(&frame.base),
-            stale: stretched(&frame.stale),
-            canvas: AreaData {
-                left: frame.canvas.x,
-                top: frame.canvas.y,
-                across: frame.canvas.width,
-                down: frame.canvas.height,
+            layers,
+            canvas: frame.canvas.into(),
+            checker: CheckerData {
+                light: checker.light,
+                dark: checker.dark,
+                square: checker.square,
+                left: checker.origin.x,
+                top: checker.origin.y,
             },
-            glass: frame.glass.as_ref().map(stretched_one),
+            keep: frame.keep.iter().copied().map(named).collect(),
+            ahead: frame
+                .ahead
+                .iter()
+                .map(|ahead| AheadData {
+                    tile: named(ahead.key),
+                    width: ahead.tile.width,
+                    height: ahead.tile.height,
+                    opaque: ahead.tile.opaque,
+                })
+                .collect(),
+            glass: frame.glass.as_ref().map(|glass| GlassData {
+                tile: named(glass.key),
+                width: glass.tile.width,
+                height: glass.tile.height,
+                area: glass.area.into(),
+            }),
+            still: frame.still,
             complete: frame.complete,
         })
     }
 
     /// Resolves shared pixel bytes for `tile` if it is still referenced by the latest frame.
     #[must_use]
-    pub fn pixels(&self, tile: &TileHandle) -> Option<Arc<[u8]>> {
-        let frame: Arc<Frame> = self.frame(tile.document)?;
-        let named = |grid: u64, coord: ScreenTileCoord, version: u64| {
-            handle(tile.document, grid, coord, version) == *tile
-        };
-        let current = frame
-            .tiles
+    pub fn pixels(&self, tile: &TileHandle) -> Option<Pixels> {
+        let frame = self.frame(tile.document)?;
+        let listed = frame
+            .layers
             .iter()
-            .find(|candidate| named(frame.grid.0, candidate.coord, candidate.version))
-            .map(|found| &found.tile);
-        let stale = || {
-            frame
-                .stale
-                .iter()
-                .chain(&frame.base)
-                .chain(&frame.glass)
-                .find(|candidate| named(candidate.grid.0, candidate.coord, candidate.version))
-                .map(|found| &found.tile)
-        };
-        current
-            .or_else(stale)
-            .map(|found| Arc::clone(&found.pixels))
+            .flat_map(|layer| layer.tiles.iter().map(|listed| (listed.key, &listed.tile)));
+        let ahead = frame.ahead.iter().map(|ahead| (ahead.key, &ahead.tile));
+        let glass = frame.glass.iter().map(|glass| (glass.key, &glass.tile));
+        listed
+            .chain(ahead)
+            .chain(glass)
+            .find(|&(key, _)| handle(tile.document, key) == *tile)
+            .map(|(_, found)| found.pixels.clone())
     }
 }

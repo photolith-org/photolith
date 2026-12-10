@@ -5,20 +5,25 @@
 //! commands, topic snapshots, and tile handles.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use photolith::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith::{
-    App, Command, DocumentId, Environment, FrameData, Setup, Step, Stepper, Ticket, TokenValue,
-    Topic,
+    App, CheckerData, Command, DocumentId, Environment, FilterData, FrameData, Setup, Step,
+    Stepper, Ticket, TokenValue, Topic,
 };
 use photolith_golden::Picture;
 use serde_json::Value;
+
+/// Time [`Scenario::settle`] lets pass when the core is idle: past its longest wait, a second.
+const WAIT: Duration = Duration::from_secs(10);
 
 /// Stepped core instance backed by in-memory platform services.
 pub struct Scenario {
     app: App,
     stepper: Stepper,
     files: Arc<MemoryFiles>,
+    clock: Arc<ManualClock>,
 }
 
 /// Error returned when a scenario step fails.
@@ -36,10 +41,11 @@ impl Scenario {
     #[must_use]
     pub fn new() -> Self {
         let files = Arc::new(MemoryFiles::default());
+        let clock = Arc::new(ManualClock::default());
         let (app, stepper) = App::stepped(Setup {
             files: Arc::clone(&files) as _,
             store: Arc::new(MemoryStore::default()),
-            clock: Arc::new(ManualClock::default()),
+            clock: Arc::clone(&clock) as _,
             memory: 8 << 30,
             environment: Environment::default(),
             log: "/logs/photolith.log".to_owned(),
@@ -49,6 +55,7 @@ impl Scenario {
             app,
             stepper,
             files,
+            clock,
         }
     }
 
@@ -70,9 +77,16 @@ impl Scenario {
             .map_err(|refused| Trouble(format!("{json}: {refused:?}")))
     }
 
-    /// Advances the core stepper until no pending work remains.
+    /// Steps the core until no work remains, letting time pass while it waits (a view settling),
+    /// so each command comes apart from the one before.
     pub fn settle(&mut self) {
-        while self.stepper.step() == Step::Worked {}
+        loop {
+            while self.stepper.step() == Step::Worked {}
+            self.clock.advance(WAIT);
+            if self.stepper.step() != Step::Worked {
+                break;
+            }
+        }
     }
 
     /// Returns a topic's current snapshot as JSON.
@@ -98,13 +112,14 @@ impl Scenario {
             .ok_or_else(|| Trouble(format!("no active document in {topic}")))
     }
 
-    /// Composites `document`'s completed frame into a `width` by `height`
-    /// [`Picture`] via JSON frame data and tile handles.
+    /// Composites `document`'s complete frame into a `width` by `height` [`Picture`] through JSON
+    /// and tile handles, as a presenter shows it still: the wanted grid, sampled nearest, each
+    /// tile in its clip over the checkerboard.
     ///
     /// # Errors
     ///
-    /// Returns [`Trouble`] if no frame exists, the frame is incomplete or has
-    /// stale stand-ins, or a tile handle is missing.
+    /// Returns [`Trouble`] if no frame exists, the view still moves or waits
+    /// for tiles, or a tile handle is missing.
     pub fn picture(
         &self,
         document: DocumentId,
@@ -118,17 +133,38 @@ impl Scenario {
         let text = serde_json::to_string(&frame).map_err(|error| Trouble(error.to_string()))?;
         let frame: FrameData =
             serde_json::from_str(&text).map_err(|error| Trouble(error.to_string()))?;
-        if !frame.complete || !frame.stale.is_empty() {
+        let still = frame
+            .layers
+            .last()
+            .filter(|layer| matches!(layer.filter, FilterData::Exact | FilterData::Nearest));
+        let (Some(still), true) = (still, frame.complete) else {
             return Err(Trouble(
-                "the frame still waits for tiles; settle first".to_owned(),
+                "the view still moves or waits for tiles; settle first".to_owned(),
             ));
-        }
+        };
         let mut picture = Picture::filled(width, height, self.surround()?);
-        for tile in &frame.tiles {
+        for tile in &still.tiles {
             let pixels = board
                 .pixels(&tile.tile)
                 .ok_or_else(|| Trouble(format!("{:?} is gone", tile.tile)))?;
-            picture.place(tile.x, tile.y, tile.width, &pixels);
+            let clip = tile.clip;
+            // the tile pixel under each device pixel's center
+            let (columns, rows) = (tile.width.cast_signed(), tile.height.cast_signed());
+            let pick = |at: i32, from: f64, across: f64, count: i32| {
+                let stretch = across / f64::from(count);
+                floor((f64::from(at) + 0.5 - from) / stretch).clamp(0, count - 1)
+            };
+            let mut laid = Vec::new();
+            for y in clip.top..clip.bottom {
+                let row = index(pick(y, tile.dest.top, tile.dest.down, rows));
+                for x in clip.left..clip.right {
+                    let column = index(pick(x, tile.dest.left, tile.dest.across, columns));
+                    let pixel = pixels.as_chunks::<4>().0[row * index(columns) + column];
+                    laid.extend(over_checker(pixel, &frame.checker, x, y));
+                }
+            }
+            let across = u32::try_from(clip.right - clip.left).unwrap_or(0);
+            picture.place(clip.left, clip.top, across, &laid);
         }
         Ok(picture)
     }
@@ -144,6 +180,41 @@ impl Scenario {
             _ => Err(Trouble("no surround in the appearance topic".to_owned())),
         }
     }
+}
+
+/// The largest whole number at most `value`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "pixels of a picture, far inside i32"
+)]
+fn floor(value: f64) -> i32 {
+    value.floor() as i32
+}
+
+fn index(value: i32) -> usize {
+    usize::try_from(value).unwrap_or(0)
+}
+
+/// A premultiplied pixel over the checkerboard at (`x`, `y`), rounded as a presenter rounds.
+fn over_checker(pixel: [u8; 4], checker: &CheckerData, x: i32, y: i32) -> [u8; 4] {
+    let square = i32::try_from(checker.square.get()).unwrap_or(i32::MAX);
+    let parity = (x - checker.left).div_euclid(square) + (y - checker.top).div_euclid(square);
+    let behind = if parity % 2 == 0 {
+        checker.light
+    } else {
+        checker.dark
+    };
+    let uncovered = 255 - u32::from(pixel[3]);
+    let mix = |color: u8, under: u8| {
+        let under = (u32::from(under) * uncovered + 127) / 255;
+        u8::try_from(u32::from(color) + under).unwrap_or(u8::MAX)
+    };
+    [
+        mix(pixel[0], behind[0]),
+        mix(pixel[1], behind[1]),
+        mix(pixel[2], behind[2]),
+        255,
+    ]
 }
 
 /// Encodes a synthetic `width` by `height` RGBA test PNG (gradient, 1px red border,

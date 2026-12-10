@@ -7,6 +7,7 @@
 
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::time::Duration;
 
 use photolith::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith::{
@@ -38,10 +39,11 @@ fn busy_core() -> (App, Stepper, DocumentId) {
     let files = MemoryFiles::default();
     files.insert("/a.png", png(600, 300));
     files.insert("/b.txt", b"not an image".to_vec());
+    let clock = Arc::new(ManualClock::default());
     let (app, mut stepper) = App::stepped(Setup {
         files: Arc::new(files),
         store: Arc::new(MemoryStore::default()),
-        clock: Arc::new(ManualClock::default()),
+        clock: Arc::clone(&clock) as _,
         memory: 8 << 30,
         environment: Environment::default(),
         log: "/logs/photolith.log".to_owned(),
@@ -63,9 +65,12 @@ fn busy_core() -> (App, Stepper, DocumentId) {
     })
     .unwrap();
     settle(&mut stepper);
+    // the resize was a zoom step; the next comes after a burst's time
+    clock.advance(Duration::from_millis(500));
+    // not 100%, where the base would be the wanted grid
     app.send(Command::ViewZoom {
         document,
-        change: ZoomChange::StepIn,
+        change: ZoomChange::Scale { factor: 1.2 },
         anchor: Some(Position { x: 10.0, y: 10.0 }),
     })
     .unwrap();
@@ -91,25 +96,67 @@ fn every_topic_survives_serialization() {
 fn a_frame_survives_serialization_and_its_pixels_come_by_handle() {
     let (app, _stepper, document) = busy_core();
     let frame: FrameData = app.board().frame_data(document).unwrap();
+    // the base, the previous grid standing in, the new one with its first tile
+    let [_, stand_in, target] = &frame.layers[..] else {
+        panic!("{frame:?}");
+    };
     assert!(
-        !frame.tiles.is_empty() && !frame.stale.is_empty(),
+        !stand_in.tiles.is_empty() && !target.tiles.is_empty(),
         "{frame:?}"
     );
     round_trip(&frame);
 
     let native = app.board().frame(document).unwrap();
-    let first = &frame.tiles[0];
+    let first = &target.tiles[0];
     let pixels = app.board().pixels(&first.tile).unwrap();
-    assert!(
-        Arc::ptr_eq(&pixels, &native.tiles[0].tile.pixels),
-        "shared, not copied"
-    );
+    let shown = &native.layers[2].tiles[0].tile.pixels;
+    assert_eq!(pixels.as_ptr(), shown.as_ptr(), "shared, not copied");
     assert_eq!(pixels.len(), (first.width * first.height * 4) as usize);
-    assert!(app.board().pixels(&frame.stale[0].tile).is_some());
+    assert!(app.board().pixels(&stand_in.tiles[0].tile).is_some());
 
     let mut gone = first.tile;
     gone.version += 1;
     assert!(app.board().pixels(&gone).is_none());
+}
+
+#[test]
+fn tiles_ahead_survive_serialization_and_their_pixels_come_by_handle() {
+    // past the base's extent, so at 100% the tiles around the view are made ahead
+    let files = MemoryFiles::default();
+    files.insert("/large.png", png(2100, 1200));
+    let (app, mut stepper) = App::stepped(Setup {
+        files: Arc::new(files),
+        store: Arc::new(MemoryStore::default()),
+        clock: Arc::new(ManualClock::default()),
+        memory: 8 << 30,
+        environment: Environment::default(),
+        log: "/logs/photolith.log".to_owned(),
+        signal: Arc::new(|_| {}),
+    });
+    let settle = |stepper: &mut Stepper| while stepper.step() == Step::Worked {};
+    app.send(Command::DocumentOpen {
+        file: FileToken("/large.png".to_owned()),
+    })
+    .unwrap();
+    settle(&mut stepper);
+    let document = app.board().documents().state.active.unwrap();
+    for command in [
+        Command::ViewResize {
+            document,
+            width: 500,
+            height: 400,
+        },
+        Command::ViewActualSize { document },
+    ] {
+        app.send(command).unwrap();
+        settle(&mut stepper);
+    }
+    let frame: FrameData = app.board().frame_data(document).unwrap();
+    assert!(!frame.ahead.is_empty());
+    round_trip(&frame);
+    let ahead = frame.ahead[0];
+    let pixels = app.board().pixels(&ahead.tile).unwrap();
+    assert_eq!(pixels.len(), (ahead.width * ahead.height * 4) as usize);
 }
 
 #[test]
@@ -153,6 +200,7 @@ fn input_events_survive_serialization() {
             center: at,
         }),
         InputEvent::Pinch(Pinch::End),
+        InputEvent::ScrollEnd,
     ];
     round_trip(&events);
 }

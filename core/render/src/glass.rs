@@ -21,14 +21,14 @@ pub const GLASS_MARGIN: u32 = BLUR_REACH * BLUR_PASSES;
 const BYTES: usize = 4;
 
 /// Builds a premultiplied RGBA blurred glass texture on [`ScreenGrid::glass`] padded by
-/// [`GLASS_MARGIN`] on each side.
+/// [`GLASS_MARGIN`] on each side, the canvas laid over `checker` first as the presenter shows it.
 ///
 /// # Errors
 ///
 /// Propagates [`produce`] errors if compositing fails.
 pub fn glass(compositor: &dyn Compositor, checker: Checker) -> Result<ScreenTile, RenderError> {
     let grid = ScreenGrid::glass(compositor.canvas());
-    let inner = produce(compositor, &grid, ScreenTileCoord { x: 0, y: 0 }, checker)?;
+    let inner = produce(compositor, &grid, ScreenTileCoord { x: 0, y: 0 })?;
     let (glass_width, glass_height) = (
         inner.width + 2 * GLASS_MARGIN,
         inner.height + 2 * GLASS_MARGIN,
@@ -39,11 +39,12 @@ pub fn glass(compositor: &dyn Compositor, checker: Checker) -> Result<ScreenTile
     let mut pixels = vec![[0_u8; BYTES]; width * height];
     for (row, line) in inner.pixels.chunks_exact(inner_width * BYTES).enumerate() {
         let start = (row + margin) * width + margin;
-        for (to, from) in pixels[start..start + inner_width]
+        for (column, (to, from)) in pixels[start..start + inner_width]
             .iter_mut()
             .zip(line.as_chunks::<BYTES>().0)
+            .enumerate()
         {
-            *to = *from;
+            *to = over_checker(*from, checker, column, row);
         }
     }
     let mut scratch = Vec::with_capacity(width.max(height));
@@ -65,8 +66,28 @@ pub fn glass(compositor: &dyn Compositor, checker: Checker) -> Result<ScreenTile
     Ok(ScreenTile {
         width: glass_width,
         height: glass_height,
+        opaque: false,
         pixels: pixels.into_flattened().into(),
     })
+}
+
+/// A premultiplied pixel over its checkerboard square, in glass pixels from the canvas corner,
+/// where a light square starts.
+fn over_checker(pixel: [u8; BYTES], checker: Checker, column: usize, row: usize) -> [u8; BYTES] {
+    let square = usize::try_from(checker.square.get()).unwrap_or(usize::MAX);
+    let light = (column / square) % 2 == (row / square) % 2;
+    let backdrop = if light { checker.light } else { checker.dark };
+    let uncovered = 255 - u32::from(pixel[3]);
+    let mix = |color: u8, behind: u8| {
+        let behind = (u32::from(behind) * uncovered + 127) / 255;
+        u8::try_from(u32::from(color) + behind).unwrap_or(u8::MAX)
+    };
+    [
+        mix(pixel[0], backdrop[0]),
+        mix(pixel[1], backdrop[1]),
+        mix(pixel[2], backdrop[2]),
+        u8::MAX,
+    ]
 }
 
 /// 1D box blur with zero-padded edges.
@@ -124,5 +145,24 @@ mod tests {
         assert!(alpha > 0 && alpha < 255, "{alpha}");
         // Premultiplied alpha invariant: color channels cannot exceed alpha.
         assert!(red <= alpha, "{red} {alpha}");
+    }
+
+    #[test]
+    fn transparency_in_the_glass_shows_the_checkerboard_alternating_both_ways() {
+        let checker = crate::Checker {
+            light: [200; 3],
+            dark: [100; 3],
+            square: NonZeroU32::new(2).unwrap(),
+        };
+        let at = |column, row| super::over_checker([0; BYTES], checker, column, row)[0];
+        assert_eq!(
+            [at(0, 0), at(1, 1), at(2, 0), at(0, 2), at(2, 2)],
+            [200, 200, 100, 100, 200]
+        );
+        // a pixel half covered by gray 100 over the light square: 50 + 200 / 2
+        assert_eq!(
+            super::over_checker([50, 50, 50, 128], checker, 0, 0)[0],
+            50 + 100
+        );
     }
 }
