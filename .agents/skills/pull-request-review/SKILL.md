@@ -18,7 +18,7 @@ Read the issue too: its "Done when" is what the change is measured against. If a
 
 ## 2. Read the change
 
-`gh pr diff <number>` shows it. For anything beyond a few lines, run it: `gh pr checkout <number>` (it asks first, as it changes the checkout), then `cargo xtask check`. For a visual change, compare the screenshots before and after in the description, or take them with `cargo xtask ui-shot`.
+`gh pr diff <number>` shows it. For anything beyond a few lines, run it: `gh pr checkout <number>` (it asks first, as it changes the checkout), then `cargo xtask check`. For a visual change, compare the screenshots and any video before and after in the description, or take them with `cargo xtask ui-shot`.
 
 ## 3. Look at it from each angle
 
