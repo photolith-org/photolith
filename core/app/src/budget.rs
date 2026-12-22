@@ -37,6 +37,11 @@ impl Budget {
         self.limit.store(limit, Ordering::Release);
     }
 
+    /// Bytes the budget allows in all.
+    pub(crate) fn limit(&self) -> u64 {
+        self.limit.load(Ordering::Acquire)
+    }
+
     #[cfg(test)]
     fn available(&self) -> u64 {
         let limit = self.limit.load(Ordering::Acquire);

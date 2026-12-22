@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs core benchmarks (`tools/bench`) or window pan-pacing measurements (`--window`).
+//! Runs core benchmarks (`tools/bench`) or the window's frame pacing while it pans and zooms (`--window`).
 
 use std::fs;
 
@@ -46,7 +46,7 @@ fn window(image: &str) -> Result<()> {
     );
     println!("leave the window in front and the pointer still until it closes");
     let app = "target/release/photolith-gtk";
-    let args = [&config, &state, app, "--measure-pan", image, &copy];
+    let args = [&config, &state, app, "--measure", image, &copy];
     command::run("env", &args)
 }
 

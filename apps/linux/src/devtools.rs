@@ -5,7 +5,7 @@
 //!
 //! - `--screenshot <out.png> [--open <file>] [--size WxH] [--arrange <steps>]`
 //!   (`STEPS`, `set:<key>=<value>` or `preferences:<category>`)
-//! - `--measure-pan <image> <other>` (see [`measure`])
+//! - `--measure <image> <other>` (see [`measure`])
 
 #![allow(
     clippy::print_stdout,
@@ -120,11 +120,11 @@ pub(crate) fn run(app: &adw::Application, args: &[String]) -> Option<glib::ExitC
         return None;
     }
     if let [option, images @ ..] = args
-        && option == "--measure-pan"
+        && option == "--measure"
     {
         return Some(match images {
             [image, other] => measure::run(app, image, other),
-            _ => refuse("--measure-pan takes two images"),
+            _ => refuse("--measure takes two images"),
         });
     }
     match Screenshot::from_args(args) {
