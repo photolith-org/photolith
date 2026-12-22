@@ -165,11 +165,12 @@ pub(crate) fn settled() -> bool {
     };
     let board = bridge.core.board();
     let idle = board.jobs().state.jobs.iter().all(|job| job.state.ended());
+    let complete = |frame: Arc<photolith::Frame>| frame.state == photolith::FrameState::Complete;
     let drawn = board
         .documents()
         .state
         .active
-        .is_none_or(|document| board.frame(document).is_some_and(|frame| frame.complete));
+        .is_none_or(|document| board.frame(document).is_some_and(complete));
     idle && drawn
 }
 

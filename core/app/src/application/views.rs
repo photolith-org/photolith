@@ -4,20 +4,21 @@
 //! Viewport navigation, gestures and frames. From 100% up a view shows the document's own
 //! pixels; below, reduced levels stretched while a zoom moves, its exact grid once still.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use photolith_pixels::{Point, Rect};
 use photolith_render::{
-    AheadTile, Checker, CheckerPattern, Filter, Frame, GUTTER, GlassTile, GridId, Layer, LayerTile,
-    Margins, Placement, RenderError, SCREEN_TILE, ScreenGrid, ScreenTile, ScreenTileCoord, Span,
-    Spot, TileKey, View, Viewport, ViewportSize, Zoom, level_at, moving_level, produce,
+    Checker, CheckerPattern, Filter, Frame, FrameState, GUTTER, GlassTile, GridId, Layer,
+    LayerTile, Margins, Placement, RenderError, SCREEN_TILE, ScreenGrid, ScreenTile,
+    ScreenTileCoord, Span, Spot, TileKey, View, Viewport, ViewportSize, Zoom, level_at,
+    moving_level, produce,
 };
 
 use super::documents::percent;
-use super::{Application, Hold, Input, Levels, Motion, Open, Screen, StandIns, bad};
+use super::{Application, Hold, Input, Levels, Motion, Open, Screen, bad};
 use crate::actor::Mailbox;
 use crate::command::{Corner, Covered, DocumentId, Position, StepSize, Toward, ZoomChange};
 use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit, Wheel};
@@ -25,17 +26,9 @@ use crate::open::render_error;
 use crate::pool::{Pool, Urgency};
 use crate::topics::{Rejection, ScrollSpan, ViewEntry, ViewState};
 
-/// Pause after which a pinch, touchpad or high-resolution wheel zoom counts as still. Chosen:
-/// longer than a gesture's update gaps, short enough to feel immediate.
-const SETTLE: Duration = Duration::from_millis(120);
-
-/// Zoom steps closer than this are one motion (a wheel spin, a held key), settled this long after
-/// the last; a lone step is still at once. Chosen above `SETTLE`.
-const BURST: Duration = Duration::from_millis(160);
-
-/// How long stand-ins stay under a whole, still view, while a presenter makes its textures.
-/// Chosen: many times what one needs.
-const RELEASE: Duration = Duration::from_secs(1);
+/// Pause that settles a zoom, and the widest gap within a burst of zoom steps. Chosen: past the
+/// gaps in a gesture or a spin, and the exact grid done within 100 ms (architecture.md section 13).
+const SETTLE: Duration = Duration::from_millis(80);
 
 /// Stand-in layers at most, besides the base and the wanted grid. Chosen: a third adds nothing.
 const STAND_INS: usize = 2;
@@ -60,26 +53,21 @@ pub(super) enum Pace {
     /// A pinch, touchpad or fractional wheel about the spot: moving until it ends or pauses.
     Gesture(Spot),
     /// A whole notch, zoom key, menu zoom, or resize while fitted: still at once, unless more come
-    /// within `BURST`.
+    /// within `SETTLE`.
     Step(Spot),
-    /// Fit, 100% or a typed zoom: still at once.
+    /// Fit, 100%, a typed zoom, or a change of what covers the view: still at once.
     Jump,
     /// The gesture ended: still at once.
     End,
 }
 
 impl Open {
-    /// When the view next settles or releases its stand-ins.
+    /// When the view next settles.
     pub(super) fn due(&self) -> Option<Duration> {
-        let moving = match self.motion {
+        match self.motion {
             Motion::Moving { until, .. } => Some(until),
             Motion::Still => None,
-        };
-        let release = match self.stand_ins {
-            StandIns::Releasing(at) => Some(at),
-            StandIns::Listed | StandIns::Released => None,
-        };
-        moving.into_iter().chain(release).min()
+        }
     }
 
     /// Where tiles are made first: the gesture's anchor while moving, the view's center when still.
@@ -94,37 +82,30 @@ impl Open {
     fn paced(&mut self, pace: Pace, now: Duration) {
         let canvas = self.document.canvas();
         let zoom = self.view.zoom();
-        let (held, until) = match self.motion {
-            Motion::Moving { level, until, .. } => (Some(level), until),
-            Motion::Still => (None, Duration::ZERO),
+        let held = match self.motion {
+            Motion::Moving { level, .. } => Some(level),
+            Motion::Still => None,
         };
-        let moving = |at: Duration, focus: Spot| Motion::Moving {
-            until: until.max(at),
+        let moving = |focus: Spot| Motion::Moving {
+            until: now + SETTLE,
             level: moving_level(canvas, zoom, held),
             focus,
         };
         self.motion = match pace {
-            Pace::Gesture(focus) => moving(now + SETTLE, focus),
+            Pace::Gesture(focus) => moving(focus),
             Pace::Step(focus) => {
                 let burst = held.is_some()
                     || self
                         .stepped
-                        .is_some_and(|at| now.saturating_sub(at) < BURST);
+                        .is_some_and(|at| now.saturating_sub(at) < SETTLE);
                 self.stepped = Some(now);
-                if burst {
-                    moving(now + BURST, focus)
-                } else {
-                    Motion::Still
-                }
+                if burst { moving(focus) } else { Motion::Still }
             }
             Pace::Jump | Pace::End => {
                 self.stepped = None;
                 Motion::Still
             }
         };
-        if matches!(self.motion, Motion::Moving { .. }) {
-            self.stand_ins = StandIns::Listed;
-        }
     }
 
     /// The reduced level the view wants: the moving one; still, level 0 from 100% up (nearest
@@ -195,32 +176,41 @@ impl Open {
                             dropped.extend(self.earlier.replace(old));
                         }
                     }
-                    self.stand_ins = StandIns::Listed;
                 }
             }
         }
         dropped
     }
 
-    /// Out of view: stops motion and pending tiles, keeps only the still view's grid, so coming
-    /// back is instant; returns what it drops.
-    pub(super) fn leave(&mut self) -> (Levels, Option<Screen>) {
+    /// Out of view: stops motion and pending tiles, and keeps only the tiles the still view
+    /// shows, so coming back is instant; returns what it drops.
+    pub(super) fn leave(&mut self) -> (Vec<Screen>, BTreeMap<ScreenTileCoord, ScreenTile>) {
         self.motion = Motion::Still;
         self.pinch = None;
-        self.stand_ins = StandIns::Listed;
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.targeted = None;
-        let shown = self.level_wanted();
-        let kept = shown.and_then(|level| self.levels.grids.remove(&level));
-        let levels = std::mem::take(&mut self.levels);
-        if let (Some(level), Some(mut grid)) = (shown, kept) {
-            grid.asked.clear();
+        let level = self.level_wanted();
+        let mut grids = std::mem::take(&mut self.levels).grids;
+        let kept = level.and_then(|level| grids.remove(&level).map(|grid| (level, grid)));
+        let mut dropped: Vec<Screen> = grids.into_values().chain(self.earlier.take()).collect();
+        if level.is_some() {
+            dropped.extend(self.exact.take());
+        }
+        if let Some((level, grid)) = kept {
             self.levels.grids.insert(level, grid);
         }
-        if let Some(exact) = &mut self.exact {
-            exact.asked.clear();
-        }
-        (levels, self.earlier.take())
+        let (placement, focus) = (self.placement(), self.focus());
+        let target = self.target().map(|screen| screen.id);
+        let Some(screen) = target.and_then(|grid| self.screen_mut(grid)) else {
+            return (dropped, BTreeMap::new());
+        };
+        let visible = placement.visible(&screen.shape, focus);
+        let (shown, gone): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut screen.made)
+            .into_iter()
+            .partition(|(coord, _)| visible.contains(coord));
+        screen.made = shown;
+        screen.asked.clear();
+        (dropped, gone)
     }
 
     /// Whether `key`'s tile is still held by the base or a level.
@@ -372,7 +362,8 @@ impl Application {
             Hold::Free => (open.view.covered(margins), Hold::Free),
         };
         self.covered = margins;
-        self.change_view(document, view, hold, Some(Pace::Step(view.center())))
+        // a jump, as a resize sent with it would otherwise make the pair a burst
+        self.change_view(document, view, hold, Some(Pace::Jump))
     }
 
     pub(super) fn input(&mut self, document: DocumentId, events: &[InputEvent]) {
@@ -460,27 +451,30 @@ impl Application {
             .ok_or(Rejection::UnknownDocument { document })?;
         let (moved, zoomed) = (open.view != view, open.view.zoom() != view.zoom());
         let shown = percent(open.view.zoom()) != percent(view.zoom());
+        let motion = open.motion;
         open.view = view;
         open.hold = hold;
         // a jump or an end settles the view even at the same zoom
         if let Some(pace) = pace.filter(|&pace| zoomed || matches!(pace, Pace::Jump | Pace::End)) {
             open.paced(pace, now);
         }
+        let settled = open.motion != motion;
         if moved {
             self.publish_views();
         }
         if shown {
             self.publish_status();
         }
-        self.refresh(document);
+        if moved || settled {
+            self.refresh(document);
+        }
         Ok(())
     }
 
-    /// Settles paused views; after `RELEASE`, drops stand-ins and an unused exact grid.
+    /// Settles paused views.
     pub(super) fn settle_due(&mut self) {
         let now = self.now;
         let mut still = Vec::new();
-        let mut released = Vec::new();
         for open in &mut self.documents {
             if let Motion::Moving { until, .. } = open.motion
                 && until <= now
@@ -488,19 +482,6 @@ impl Application {
                 open.motion = Motion::Still;
                 still.push(open.id);
             }
-            if let StandIns::Releasing(at) = open.stand_ins
-                && at <= now
-            {
-                open.stand_ins = StandIns::Released;
-                open.dirty = true;
-                released.extend(open.earlier.take());
-                if open.level_wanted().is_some() {
-                    released.extend(open.exact.take());
-                }
-            }
-        }
-        if !released.is_empty() {
-            self.free(released);
         }
         for document in still {
             self.refresh(document);
@@ -521,10 +502,9 @@ impl Application {
         open.dirty = true;
         let aimed = open.target().map(|screen| screen.id);
         if open.targeted != aimed {
-            // the old grid's tasks are skipped, so ask again; stand-ins stay until whole
+            // the old grid's tasks are skipped, so ask again
             open.generation.fetch_add(1, Ordering::Relaxed);
             open.targeted = aimed;
-            open.stand_ins = StandIns::Listed;
             let asked = open.levels.grids.values_mut().chain(&mut open.exact);
             for screen in asked.chain(&mut open.earlier) {
                 screen.asked.clear();
@@ -588,12 +568,13 @@ impl Application {
         }
     }
 
-    /// Publishes a changed active frame, trims levels to their cap, asks ahead once whole.
+    /// Publishes a changed active frame and trims levels to their cap; once it is complete,
+    /// drops what stood in and asks ahead.
     pub(super) fn publish_frames(&mut self) {
         let checker = self.tokens.checker();
-        let now = self.now;
         let cap = self.level_cap();
         let mut evicted = Vec::new();
+        let mut dropped = Vec::new();
         let producer = Producer {
             pool: &self.pool,
             mailbox: &self.mailbox,
@@ -607,21 +588,25 @@ impl Application {
                 continue;
             }
             let mut frame = frame(open, checker, cap);
-            if frame.complete && open.stand_ins == StandIns::Listed {
-                open.stand_ins = StandIns::Releasing(now + RELEASE);
-            }
             let trimmed = evict(&mut open.levels, cap);
             if !trimmed.is_empty() {
                 frame.keep.retain(|key| open.made(key));
                 evicted.extend(trimmed);
             }
-            if frame.complete {
+            if frame.state == FrameState::Complete {
+                dropped.extend(open.earlier.take());
+                if open.level_wanted().is_some() {
+                    dropped.extend(open.exact.take());
+                }
                 ask_ahead(open, &mut self.next_id, cap, producer);
             }
             self.board.publish_frame(open.id, Some(frame));
         }
         if !evicted.is_empty() {
             self.free(evicted);
+        }
+        if !dropped.is_empty() {
+            self.free(dropped);
         }
     }
 
@@ -760,7 +745,8 @@ fn ask_ahead(open: &mut Open, ids: &mut u64, cap: usize, producer: Producer<'_>)
     producer.ask(open, grid, &coords, Urgency::Background);
 }
 
-/// Drops the least recently shown level tiles past `cap`, never one the last frame listed.
+/// Drops the least recently shown level tiles past `cap`, never one the last frame showed or
+/// one made ahead of need.
 fn evict(levels: &mut Levels, cap: usize) -> Vec<ScreenTile> {
     let mut dropped = Vec::new();
     let count: usize = levels.grids.values().map(|grid| grid.made.len()).sum();
@@ -856,33 +842,43 @@ fn misfit(zoom: f64, grid: &ScreenGrid) -> f64 {
     (grid.factor() / zoom).log2().abs()
 }
 
-/// Stand-ins under the wanted grid, worst first: the `STAND_INS` nearest `zoom` with tiles, none
-/// shrunk past half, which would sample beyond its gutters.
-fn stand_ins(open: &Open, zoom: Zoom) -> Vec<&Screen> {
+/// Layers standing in under the wanted grid, worst first: the `STAND_INS` grids nearest the zoom
+/// with tiles in view, none shrunk past half, which would sample beyond its gutters.
+fn stand_ins(open: &Open, placement: &Placement, focus: Spot) -> Vec<Layer> {
+    let zoom = open.view.zoom();
     let factor = zoom.factor();
     let wanted = open.wanted().id;
-    let mut stand_ins: Vec<&Screen> = open
+    let mut found: Vec<(&Screen, Layer)> = open
         .levels
         .grids
         .values()
         .chain(&open.exact)
         .chain(&open.earlier)
         .filter(|screen| screen.id != wanted && screen.id != open.base.id)
-        .filter(|screen| !screen.made.is_empty())
         .filter(|screen| factor >= 0.5 * screen.shape.factor())
+        .map(|screen| {
+            let visible = placement.visible(&screen.shape, focus);
+            let under = filter(zoom, &screen.shape, false);
+            (screen, layer(screen, placement, &visible, under))
+        })
+        .filter(|(_, layer)| !layer.tiles.is_empty())
         .collect();
     // the best on top; of two as far, the finer
-    stand_ins.sort_by(|a, b| {
+    found.sort_by(|(a, _), (b, _)| {
         let (a_off, b_off) = (misfit(factor, &a.shape), misfit(factor, &b.shape));
         b_off
             .total_cmp(&a_off)
             .then(a.shape.factor().total_cmp(&b.shape.factor()))
     });
-    let best = stand_ins.len().saturating_sub(STAND_INS);
-    stand_ins.split_off(best)
+    let best = found.len().saturating_sub(STAND_INS);
+    found
+        .split_off(best)
+        .into_iter()
+        .map(|(_, layer)| layer)
+        .collect()
 }
 
-/// `open`'s frame: base, stand-ins until whole for `RELEASE`, wanted grid.
+/// `open`'s frame: the base, stand-ins until the wanted grid is complete, the wanted grid.
 fn frame(open: &mut Open, checker: Checker, cap: usize) -> Frame {
     let zoom = open.view.zoom();
     let still = matches!(open.motion, Motion::Still);
@@ -892,63 +888,53 @@ fn frame(open: &mut Open, checker: Checker, cap: usize) -> Frame {
     let frames = open.levels.frames;
     let wanted = open.wanted();
     let in_view = placement.visible(&wanted.shape, focus);
-    let complete = still && in_view.iter().all(|coord| wanted.made.contains_key(coord));
-    if still && !complete {
-        // tiles missing: stand-ins back until whole
-        open.stand_ins = StandIns::Listed;
-    }
-
-    let wanted = open.wanted();
-    let mut layers = Vec::new();
-    let base = std::iter::once(&open.base).filter(|base| base.id != wanted.id);
-    let standing = if still && open.stand_ins == StandIns::Released {
-        Vec::new()
+    let state = if !still {
+        FrameState::Moving
+    } else if in_view.iter().all(|coord| wanted.made.contains_key(coord)) {
+        FrameState::Complete
     } else {
-        stand_ins(open, zoom)
+        FrameState::Waiting
     };
-    for screen in base.chain(standing) {
-        let visible = placement.visible(&screen.shape, focus);
-        let under = filter(zoom, &screen.shape, false);
-        layers.push(layer(screen, &placement, &visible, under));
+
+    let mut layers = Vec::new();
+    if open.base.id != wanted.id {
+        let visible = placement.visible(&open.base.shape, focus);
+        let under = filter(zoom, &open.base.shape, false);
+        layers.push(layer(&open.base, &placement, &visible, under));
+    }
+    if state != FrameState::Complete {
+        layers.extend(stand_ins(open, &placement, focus));
     }
     let wanted_filter = filter(zoom, &wanted.shape, still);
     layers.push(layer(wanted, &placement, &in_view, wanted_filter));
 
-    let mut listed: HashSet<TileKey> = layers
+    let listed: HashSet<TileKey> = layers
         .iter()
         .flat_map(|layer| layer.tiles.iter().map(|tile| tile.key))
         .collect();
-    let mut ahead = Vec::new();
-    let mut add = |screen: &Screen, coords: Vec<ScreenTileCoord>| {
-        for coord in coords {
-            let key = key(screen, coord);
-            if let Some(tile) = screen.made.get(&coord)
-                && listed.insert(key)
-            {
-                ahead.push(AheadTile {
-                    key,
-                    tile: tile.clone(),
-                });
-            }
-        }
-    };
+    // made ahead of need: kept from eviction like what shows
+    let mut ahead: HashSet<TileKey> = HashSet::new();
     if let Some(target) = open.target() {
-        add(target, ring(open, &placement, in_view.len(), cap));
+        let around = ring(open, &placement, in_view.len(), cap);
+        ahead.extend(around.into_iter().map(|coord| key(target, coord)));
     }
-    if complete
+    if state == FrameState::Complete
         && let Some(level) = open.level_ahead()
         && let Some(screen) = open.levels.grids.get(&level)
     {
-        add(screen, ahead_coords(&screen.shape, &placement, focus, cap));
+        let coords = ahead_coords(&screen.shape, &placement, focus, cap);
+        ahead.extend(coords.into_iter().map(|coord| key(screen, coord)));
     }
 
     let mut keep = Vec::new();
     for (&level, grid) in &open.levels.grids {
         for &coord in grid.made.keys() {
             let key = key(grid, coord);
-            if listed.contains(&key) {
+            let shows = listed.contains(&key);
+            if shows || ahead.contains(&key) {
                 open.levels.shown.insert((level, coord), frames);
-            } else {
+            }
+            if !shows {
                 keep.push(key);
             }
         }
@@ -966,10 +952,8 @@ fn frame(open: &mut Open, checker: Checker, cap: usize) -> Frame {
         canvas: placement.canvas(),
         checker: pattern(checker, placement.canvas()),
         keep,
-        ahead,
         glass,
-        still,
-        complete,
+        state,
     }
 }
 

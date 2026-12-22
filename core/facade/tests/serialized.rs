@@ -65,7 +65,7 @@ fn busy_core() -> (App, Stepper, DocumentId) {
     })
     .unwrap();
     settle(&mut stepper);
-    // the resize was a zoom step; the next comes after a burst's time
+    // the resize was a zoom step; the next comes apart from it
     clock.advance(Duration::from_millis(500));
     // not 100%, where the base would be the wanted grid
     app.send(Command::ViewZoom {
@@ -117,46 +117,6 @@ fn a_frame_survives_serialization_and_its_pixels_come_by_handle() {
     let mut gone = first.tile;
     gone.version += 1;
     assert!(app.board().pixels(&gone).is_none());
-}
-
-#[test]
-fn tiles_ahead_survive_serialization_and_their_pixels_come_by_handle() {
-    // past the base's extent, so at 100% the tiles around the view are made ahead
-    let files = MemoryFiles::default();
-    files.insert("/large.png", png(2100, 1200));
-    let (app, mut stepper) = App::stepped(Setup {
-        files: Arc::new(files),
-        store: Arc::new(MemoryStore::default()),
-        clock: Arc::new(ManualClock::default()),
-        memory: 8 << 30,
-        environment: Environment::default(),
-        log: "/logs/photolith.log".to_owned(),
-        signal: Arc::new(|_| {}),
-    });
-    let settle = |stepper: &mut Stepper| while stepper.step() == Step::Worked {};
-    app.send(Command::DocumentOpen {
-        file: FileToken("/large.png".to_owned()),
-    })
-    .unwrap();
-    settle(&mut stepper);
-    let document = app.board().documents().state.active.unwrap();
-    for command in [
-        Command::ViewResize {
-            document,
-            width: 500,
-            height: 400,
-        },
-        Command::ViewActualSize { document },
-    ] {
-        app.send(command).unwrap();
-        settle(&mut stepper);
-    }
-    let frame: FrameData = app.board().frame_data(document).unwrap();
-    assert!(!frame.ahead.is_empty());
-    round_trip(&frame);
-    let ahead = frame.ahead[0];
-    let pixels = app.board().pixels(&ahead.tile).unwrap();
-    assert_eq!(pixels.len(), (ahead.width * ahead.height * 4) as usize);
 }
 
 #[test]

@@ -20,7 +20,7 @@ use photolith_pixels::{AllocationError, DownsampleError, FormatMismatch, WriteEr
 
 pub use composite::Compositor;
 pub use frame::{
-    AheadTile, CheckerPattern, Filter, Frame, GlassTile, GridId, Layer, LayerTile, TileKey,
+    CheckerPattern, Filter, Frame, FrameState, GlassTile, GridId, Layer, LayerTile, TileKey,
 };
 pub use glass::{GLASS_MARGIN, glass};
 pub use mip::{Mip, Pyramid, level_size, pyramid_bytes};

@@ -2,7 +2,7 @@
 
 Status: accepted
 
-Besides its entry points, the facade offers rules: pure functions of published state and of what an interface measured, plain data in and out, with no state and no callbacks. Every interface calls the same code, so a drop, a size or a typed value comes out the same on every platform.
+Besides its entry points, the facade offers rules: pure functions of published state and of what an interface measured, plain data in and out, with no state and no callbacks that carry logic. Every interface calls the same code, so a drop, a size or a typed value comes out the same on every platform.
 
 The rules, in `core/app/src/layout/` unless named otherwise:
 

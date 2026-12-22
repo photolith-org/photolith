@@ -43,7 +43,8 @@ pub enum Filter {
 pub struct LayerTile {
     /// Names the tile's pixels.
     pub key: TileKey,
-    /// The device pixels this tile alone covers in the frame; neighbors share their edges.
+    /// The device pixels this tile alone covers in the frame, all with their centers in `dest`;
+    /// neighbors share their edges.
     pub clip: Rect<Viewport>,
     /// The whole texture, gutter included, in viewport device pixels; whole pixels for
     /// [`Filter::Exact`].
@@ -79,15 +80,6 @@ pub struct CheckerPattern {
     pub origin: Point<Viewport>,
 }
 
-/// A tile not in view whose texture a presenter makes ahead of need.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AheadTile {
-    /// Names the tile's pixels.
-    pub key: TileKey,
-    /// Display pixels.
-    pub tile: ScreenTile,
-}
-
 /// The blurred glass texture, stretched behind translucent chrome.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlassTile {
@@ -99,34 +91,42 @@ pub struct GlassTile {
     pub tile: ScreenTile,
 }
 
+/// Whether the view's zoom moves, and how far the grid the view wants is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameState {
+    /// The zoom moves; the wanted grid shows as its tiles come.
+    Moving,
+    /// Still, with visible tiles of the wanted grid not made yet; stand-ins lie under it.
+    Waiting,
+    /// Still, every visible tile of the wanted grid made, and nothing standing in: a presenter
+    /// makes all its textures before drawing it, so it shows whole at once.
+    Complete,
+}
+
 /// Complete display description for one viewport at one instant.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
-    /// Back to front: the base, stand-ins, the grid the view wants. A tile hides what lies under
-    /// it within its clip; one without a texture yet leaves the layers under it showing.
+    /// Back to front: the base, stand-ins until the wanted grid is complete, the wanted grid. A
+    /// tile hides what lies under it within its clip; one without a texture yet leaves the layers
+    /// under it showing.
     pub layers: Vec<Layer>,
     /// The device pixels whose centers fall on the canvas; every layer lies within them.
     pub canvas: Rect<Viewport>,
     /// The checkerboard under transparent tiles.
     pub checker: CheckerPattern,
-    /// Tiles not listed now whose textures a presenter keeps, for the next zoom.
+    /// Tiles not listed now whose textures a presenter keeps, for the next zoom or pan.
     pub keep: Vec<TileKey>,
-    /// Tiles not in view a presenter makes textures of last, and keeps: the ring around the view,
-    /// and the level a zoom from a still view shows first.
-    pub ahead: Vec<AheadTile>,
     /// Small blurred canvas texture for translucent chrome; `None` until built.
     pub glass: Option<GlassTile>,
-    /// The view's zoom does not move.
-    pub still: bool,
-    /// Still, and every visible tile of the grid the view wants is made.
-    pub complete: bool,
+    /// Whether the zoom moves, and how far the wanted grid is made.
+    pub state: FrameState,
 }
 
 impl Frame {
     /// Whether the top layer waits off screen: the view is still and the last draw, which drew
     /// tiles of `drawn`, drew none of its grid. What is on screen is never hidden.
     fn held(&self, drawn: &[GridId]) -> bool {
-        self.still
+        self.state != FrameState::Moving
             && self
                 .layers
                 .last()
@@ -136,7 +136,7 @@ impl Frame {
     /// Whether the top layer covers the canvas: complete, and a texture for each of its tiles.
     #[must_use]
     pub fn whole(&self, has: impl Fn(&TileKey) -> bool) -> bool {
-        self.complete
+        self.state == FrameState::Complete
             && self
                 .layers
                 .last()
@@ -156,9 +156,9 @@ impl Frame {
         }
     }
 
-    /// Tiles to make textures of, what shows next first: the top alone once whole; else the base,
-    /// then the top (after the layers under it while held and incomplete, alone once complete);
-    /// then the glass and `ahead`.
+    /// Layer tiles to make textures of, what shows next first: the top alone once whole; else the
+    /// base, whatever its size, as it covers the canvas; then the stand-ins before a held-back
+    /// top, or the top before them.
     #[must_use]
     pub fn order(
         &self,
@@ -171,9 +171,7 @@ impl Frame {
         } else if let Some((top, under)) = self.layers.split_last() {
             if let Some((bottom, middle)) = under.split_first() {
                 layers.push(bottom);
-                if self.complete {
-                    layers.push(top);
-                } else if self.held(drawn) {
+                if self.held(drawn) {
                     layers.extend(middle.iter().rev());
                     layers.push(top);
                 } else {
@@ -184,12 +182,10 @@ impl Frame {
                 layers.push(top);
             }
         }
-        let tiles = layers
+        layers
             .into_iter()
-            .flat_map(|layer| layer.tiles.iter().map(|tile| (tile.key, &tile.tile)));
-        let glass = self.glass.iter().map(|glass| (glass.key, &glass.tile));
-        let ahead = self.ahead.iter().map(|ahead| (ahead.key, &ahead.tile));
-        tiles.chain(glass).chain(ahead).collect()
+            .flat_map(|layer| layer.tiles.iter().map(|tile| (tile.key, &tile.tile)))
+            .collect()
     }
 }
 
@@ -200,7 +196,7 @@ mod tests {
 
     use photolith_pixels::{Point, Rect};
 
-    use super::{AheadTile, CheckerPattern, Filter, Frame, GridId, Layer, LayerTile, TileKey};
+    use super::{CheckerPattern, Filter, Frame, FrameState, GridId, Layer, LayerTile, TileKey};
     use crate::screen::ScreenTile;
     use crate::view::{Area, ScreenTileCoord};
 
@@ -232,8 +228,8 @@ mod tests {
         }
     }
 
-    /// Layers of two tiles each, back to front, and a tile ahead of grid 9.
-    fn frame(grids: &[u64], still: bool, complete: bool) -> Frame {
+    /// Layers of two tiles each, back to front.
+    fn frame(grids: &[u64], state: FrameState) -> Frame {
         let layers = grids
             .iter()
             .map(|&grid| Layer {
@@ -252,13 +248,8 @@ mod tests {
                 origin: Point::new(0, 0),
             },
             keep: Vec::new(),
-            ahead: vec![AheadTile {
-                key: key(9, 0),
-                tile: tile(9, 0).tile,
-            }],
             glass: None,
-            still,
-            complete,
+            state,
         }
     }
 
@@ -281,51 +272,44 @@ mod tests {
 
     #[test]
     fn a_grid_drawn_in_the_last_draw_is_never_held_back() {
-        let still = frame(&[1, 2, 3], true, false);
+        let still = frame(&[1, 2, 3], FrameState::Waiting);
         assert!(still.held(&[GridId(1), GridId(2)]));
         assert!(!still.held(&[GridId(1), GridId(3)]));
         // while the view moves, a new grid shows as its tiles come
-        assert!(!frame(&[1, 2, 3], false, false).held(&[GridId(1)]));
+        assert!(!frame(&[1, 2, 3], FrameState::Moving).held(&[GridId(1)]));
     }
 
     #[test]
     fn a_held_back_grid_shows_alone_once_it_covers_the_canvas() {
         let drawn = [GridId(1), GridId(2)];
         assert_eq!(
-            grids(frame(&[1, 2, 3], true, false).shown(&drawn, NONE)),
+            grids(frame(&[1, 2, 3], FrameState::Waiting).shown(&drawn, NONE)),
             [1, 2]
         );
-        let complete = frame(&[1, 2, 3], true, true);
-        assert_eq!(
-            grids(complete.shown(&drawn, |key| key.coord.x == 0)),
-            [1, 2]
-        );
+        // complete: nothing stands in, and the grid waits for every texture
+        let complete = frame(&[1, 3], FrameState::Complete);
+        assert_eq!(grids(complete.shown(&drawn, |key| key.coord.x == 0)), [1]);
         assert_eq!(grids(complete.shown(&drawn, |_| true)), [3]);
-        let moving = frame(&[1, 2, 3], false, false);
+        let moving = frame(&[1, 2, 3], FrameState::Moving);
         assert_eq!(grids(moving.shown(&drawn, NONE)), [1, 2, 3]);
     }
 
     #[test]
     fn textures_come_first_for_what_shows_next() {
         let drawn = [GridId(1), GridId(2), GridId(3)];
-        // held back: what shows meanwhile first
+        // held back: the base, then what shows meanwhile
         assert_eq!(
-            made(frame(&[1, 2, 3, 4], true, false).order(&drawn, NONE)),
-            [1, 3, 2, 4, 9]
+            made(frame(&[1, 2, 3, 4], FrameState::Waiting).order(&drawn, NONE)),
+            [1, 3, 2, 4]
         );
         // moving: the wanted grid, on screen, first
         assert_eq!(
-            made(frame(&[1, 2, 3, 4], false, false).order(&drawn, NONE)),
-            [1, 4, 3, 2, 9]
+            made(frame(&[1, 2, 3, 4], FrameState::Moving).order(&drawn, NONE)),
+            [1, 4, 3, 2]
         );
-        // complete: nothing under the wanted grid will show
-        let complete = frame(&[1, 2, 3, 4], true, true);
-        assert_eq!(made(complete.order(&drawn, NONE)), [1, 4, 9]);
-        // whole: the top, then ahead
+        // whole: the top only
+        let complete = frame(&[1, 4], FrameState::Complete);
         let has: HashSet<TileKey> = [key(4, 0), key(4, 1)].into();
-        assert_eq!(
-            made(complete.order(&drawn, |key| has.contains(key))),
-            [4, 9]
-        );
+        assert_eq!(made(complete.order(&drawn, |key| has.contains(key))), [4]);
     }
 }

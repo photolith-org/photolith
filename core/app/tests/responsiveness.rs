@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use photolith_app::memory::MemoryStore;
 use photolith_app::{
-    App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, LayerTile, Setup,
-    SystemClock, Topic,
+    App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, FrameState, LayerTile,
+    Setup, SystemClock, Topic,
 };
 
 /// Blocks `read("slow.png")` until released by the test.
@@ -100,7 +100,7 @@ fn panning_goes_on_while_a_file_is_opening() {
     wait_until(&received, || {
         board
             .frame(document)
-            .is_some_and(|frame| frame.complete && shown(&frame).len() == 4)
+            .is_some_and(|frame| frame.state == FrameState::Complete && shown(&frame).len() == 4)
     });
 
     // Another open is stuck on a worker, as a large file would be.
@@ -126,7 +126,7 @@ fn panning_goes_on_while_a_file_is_opening() {
     wait_until(&received, || {
         let frame = board.frame(document).unwrap();
         let tiles = shown(&frame);
-        frame.complete
+        frame.state == FrameState::Complete
             && tiles.len() == 4
             && tiles.iter().map(|tile| tile.key.coord).max().unwrap() > before
     });

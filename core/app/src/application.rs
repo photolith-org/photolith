@@ -120,7 +120,7 @@ impl Screen {
 struct Levels {
     /// By level.
     grids: BTreeMap<u32, Screen>,
-    /// The frame that last showed each tile, counted by `frames`.
+    /// The frame that last showed each tile, or counted it as made ahead, counted by `frames`.
     shown: BTreeMap<(u32, ScreenTileCoord), u64>,
     frames: u64,
 }
@@ -136,17 +136,6 @@ enum Motion {
         level: u32,
         focus: Spot,
     },
-}
-
-/// Stand-ins under the wanted grid.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum StandIns {
-    /// Listed: moving, or the wanted grid misses tiles.
-    Listed,
-    /// Listed until this clock time, the wanted grid whole, while a presenter makes textures.
-    Releasing(Duration),
-    /// Gone: the wanted grid has been whole for `RELEASE`.
-    Released,
 }
 
 struct Open {
@@ -169,7 +158,6 @@ struct Open {
     exact: Option<Screen>,
     /// The previous exact grid, standing in while a new one is made.
     earlier: Option<Screen>,
-    stand_ins: StandIns,
     /// Pre-blurred small texture for translucent chrome.
     glass: Screen,
     motion: Motion,

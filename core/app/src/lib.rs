@@ -54,12 +54,12 @@ pub use menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode, MenuState};
 pub use panics::log_panics;
 pub use photolith_pixels::{Point, Rect};
 pub use photolith_render::{
-    AheadTile, Area, CheckerPattern, Filter, Frame, GlassTile, GridId, Layer, LayerTile, Pixels,
+    Area, CheckerPattern, Filter, Frame, FrameState, GlassTile, GridId, Layer, LayerTile, Pixels,
     ScreenTile, ScreenTileCoord, TileKey, Viewport,
 };
 pub use preferences::PreferenceValue;
 pub use serialized::{
-    AheadData, AreaData, CheckerData, FilterData, FrameData, GlassData, LayerData, RectData,
+    AreaData, CheckerData, FilterData, FrameData, FrameStateData, GlassData, LayerData, RectData,
     Snapshot, TileData, TileHandle, TopicState,
 };
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};

@@ -14,21 +14,17 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 use photolith::{
-    CheckerPattern, Command, Covered, DocumentId, Filter, Frame, GridId, InputEvent, Layer,
-    Modifiers, Phase, Pinch, Position, ScreenTile, Scroll, ScrollSpan, ScrollUnit, TileKey,
+    CheckerPattern, Command, Covered, DocumentId, Filter, Frame, FrameState, GridId, InputEvent,
+    Layer, Modifiers, Phase, Pinch, Position, ScreenTile, Scroll, ScrollSpan, ScrollUnit, TileKey,
 };
 
 use crate::bridge;
 use crate::stage::Covers;
 use crate::style::class;
 
-/// New texture bytes a draw makes while the view moves, so no refresh carries the whole view.
+/// New texture bytes a draw makes while a frame is incomplete, pacing first-draw GPU uploads.
 /// Chosen: 24 tiles of 256 px.
-const MOVING_BYTES: usize = 6 << 20;
-
-/// New texture bytes a draw makes while the view is still: nothing moves, so longer draws show a
-/// held-back grid sooner. Chosen.
-const STILL_BYTES: usize = 16 << 20;
+const DRAW_BYTES: usize = 6 << 20;
 
 /// Least checkerboard texture edge in device pixels, rounded up to square pairs. Chosen: a few
 /// copies per tile.
@@ -612,13 +608,17 @@ impl Canvas {
         let Some(Some(frame)) = bridge::read(|board| board.frame(document)) else {
             return;
         };
-        let budget = if frame.still {
-            STILL_BYTES
-        } else {
-            MOVING_BYTES
-        };
+        // a complete grid shows whole in one swap, which uploads it all anyway
+        let budget = (frame.state != FrameState::Complete).then_some(DRAW_BYTES);
         let last = imp.drawn.take();
         let mut textures = imp.textures.borrow_mut();
+        // small, and behind the chrome in every refresh: outside the budget, so the base never
+        // waits for it
+        if let Some(glass) = &frame.glass {
+            textures
+                .entry(glass.key)
+                .or_insert_with(|| texture(&glass.tile));
+        }
         let order = frame.order(&last, |key| textures.contains_key(key));
         let waiting = make_textures(&mut textures, &order, budget);
         let shown = frame.shown(&last, |key| textures.contains_key(key));
@@ -652,7 +652,6 @@ impl Canvas {
             .layers
             .iter()
             .flat_map(|layer| layer.tiles.iter().map(|tile| tile.key))
-            .chain(frame.ahead.iter().map(|ahead| ahead.key))
             .chain(frame.keep.iter().copied())
             .chain(frame.glass.as_ref().map(|glass| glass.key))
             .collect();
@@ -724,11 +723,12 @@ impl Canvas {
     }
 }
 
-/// Makes missing textures of `order` until `budget` bytes, at least one; `true` if some wait.
+/// Makes missing textures of `order` until `budget` bytes, at least one, or all without a budget;
+/// `true` if some wait.
 fn make_textures(
     textures: &mut HashMap<TileKey, gdk::Texture>,
     order: &[(TileKey, &ScreenTile)],
-    budget: usize,
+    budget: Option<usize>,
 ) -> bool {
     let mut spent = 0;
     for &(key, tile) in order {
@@ -736,7 +736,7 @@ fn make_textures(
             continue;
         }
         let bytes = tile.pixels.len();
-        if spent > 0 && spent + bytes > budget {
+        if spent > 0 && budget.is_some_and(|budget| spent + bytes > budget) {
             return true;
         }
         spent += bytes;

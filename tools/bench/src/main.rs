@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use photolith::memory::MemoryStore;
 use photolith::{
-    App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, InputEvent, Modifiers,
-    Pinch, Position, Scroll, ScrollUnit, Setup, SystemClock, ZoomChange,
+    App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, FrameState, InputEvent,
+    Modifiers, Pinch, Position, Scroll, ScrollUnit, Setup, SystemClock, ZoomChange,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -170,7 +170,7 @@ impl Bench {
 
     fn sharp(&self, document: DocumentId) -> bool {
         let frame = self.app.board().frame(document);
-        frame.is_some_and(|frame| frame.complete)
+        frame.is_some_and(|frame| frame.state == FrameState::Complete)
     }
 
     fn ask_to_open(&mut self) -> Result<()> {
@@ -247,7 +247,7 @@ impl Bench {
         self.wait("a pan", || frame().is_some() || replaced())?;
         let first = start.elapsed();
         self.wait("a pan's tiles", || {
-            frame().is_some_and(|frame| frame.complete) || replaced()
+            frame().is_some_and(|frame| frame.state == FrameState::Complete) || replaced()
         })?;
         let sharp = start.elapsed();
         Ok((!replaced()).then_some(Shown { first, sharp }))
@@ -327,7 +327,7 @@ impl Bench {
         let board = self.app.board();
         let before: Arc<Frame> = board.frame(document).ok_or("nothing is shown")?;
         let start = Instant::now();
-        self.input(document, notch_in(center))?;
+        self.input(document, zoom_notch(center, -1.0))?;
         self.wait("a notch's zoom", || self.replaced(document, &before))?;
         let first = start.elapsed();
         self.wait("a notch's sharp image", || self.sharp(document))?;
@@ -335,18 +335,19 @@ impl Bench {
         Ok(Shown { first, sharp })
     }
 
-    /// A quick wheel spin about `center`, from its last notch until sharp. The zoom and frame read
-    /// before the last notch are the earlier notches'; a zoom is published before its frame.
+    /// A quick wheel spin out about `center`, from its last notch until sharp: it ends below 100%,
+    /// with an exact grid to make. The zoom and frame read before the last notch are the earlier
+    /// notches'; a zoom is published before its frame.
     fn spin(&self, document: DocumentId, center: Position, notches: u32) -> Result<Duration> {
         for _ in 1..notches {
-            self.input(document, notch_in(center))?;
+            self.input(document, zoom_notch(center, 1.0))?;
             thread::sleep(SPIN_PACE);
         }
         let board = self.app.board();
         let zoom = self.zoom_of(document);
         let frame: Arc<Frame> = board.frame(document).ok_or("nothing is shown")?;
         let start = Instant::now();
-        self.input(document, notch_in(center))?;
+        self.input(document, zoom_notch(center, 1.0))?;
         self.wait("a spin's last zoom", || {
             self.zoom_of(document) != zoom && self.replaced(document, &frame)
         })?;
@@ -355,12 +356,12 @@ impl Bench {
     }
 }
 
-/// A notch of the wheel with Alt, which zooms in about `at`.
-fn notch_in(at: Position) -> InputEvent {
+/// A notch of the wheel with Alt, which zooms about `at`: in for a `dy` of -1, out for 1.
+fn zoom_notch(at: Position, dy: f64) -> InputEvent {
     InputEvent::Scroll(Scroll {
         unit: ScrollUnit::Wheel,
         dx: 0.0,
-        dy: -1.0,
+        dy,
         at,
         modifiers: Modifiers {
             alt: true,

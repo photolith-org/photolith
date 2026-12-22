@@ -9,7 +9,7 @@
 use std::num::NonZeroU32;
 
 use photolith_pixels::Rect;
-use photolith_render::{Area, Filter, Pixels, TileKey, Viewport};
+use photolith_render::{Area, Filter, FrameState, Pixels, TileKey, Viewport};
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::AppearanceState;
@@ -88,27 +88,33 @@ pub struct FrameData {
     pub checker: CheckerData,
     /// Tiles not listed now whose textures are kept.
     pub keep: Vec<TileHandle>,
-    /// Tiles not in view whose textures are made ahead.
-    pub ahead: Vec<AheadData>,
     /// Optional blurred glass texture for translucent chrome backdrops.
     pub glass: Option<GlassData>,
-    /// The view is still.
-    pub still: bool,
-    /// Still, and every visible tile of the wanted grid is made.
-    pub complete: bool,
+    /// Whether the zoom moves, and how far the wanted grid is made.
+    pub state: FrameStateData,
 }
 
-/// A tile ahead of need (pixels are row-major RGBA8, premultiplied).
+/// Whether the view's zoom moves, and how far the wanted grid is made (see
+/// [`photolith_render::FrameState`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AheadData {
-    /// Pixel buffer handle.
-    pub tile: TileHandle,
-    /// Texture width in pixels, gutter included.
-    pub width: u32,
-    /// Texture height in pixels, gutter included.
-    pub height: u32,
-    /// Every pixel is fully opaque.
-    pub opaque: bool,
+#[serde(rename_all = "kebab-case")]
+pub enum FrameStateData {
+    /// The zoom moves.
+    Moving,
+    /// Still, with visible tiles of the wanted grid not made yet.
+    Waiting,
+    /// Still, and every visible tile of the wanted grid made.
+    Complete,
+}
+
+impl From<FrameState> for FrameStateData {
+    fn from(state: FrameState) -> Self {
+        match state {
+            FrameState::Moving => Self::Moving,
+            FrameState::Waiting => Self::Waiting,
+            FrameState::Complete => Self::Complete,
+        }
+    }
 }
 
 /// One grid's tiles, drawn with one filter.
@@ -317,24 +323,13 @@ impl Board {
                 top: checker.origin.y,
             },
             keep: frame.keep.iter().copied().map(named).collect(),
-            ahead: frame
-                .ahead
-                .iter()
-                .map(|ahead| AheadData {
-                    tile: named(ahead.key),
-                    width: ahead.tile.width,
-                    height: ahead.tile.height,
-                    opaque: ahead.tile.opaque,
-                })
-                .collect(),
             glass: frame.glass.as_ref().map(|glass| GlassData {
                 tile: named(glass.key),
                 width: glass.tile.width,
                 height: glass.tile.height,
                 area: glass.area.into(),
             }),
-            still: frame.still,
-            complete: frame.complete,
+            state: frame.state.into(),
         })
     }
 
@@ -346,10 +341,8 @@ impl Board {
             .layers
             .iter()
             .flat_map(|layer| layer.tiles.iter().map(|listed| (listed.key, &listed.tile)));
-        let ahead = frame.ahead.iter().map(|ahead| (ahead.key, &ahead.tile));
         let glass = frame.glass.iter().map(|glass| (glass.key, &glass.tile));
         listed
-            .chain(ahead)
             .chain(glass)
             .find(|&(key, _)| handle(tile.document, key) == *tile)
             .map(|(_, found)| found.pixels.clone())

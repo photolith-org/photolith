@@ -201,8 +201,18 @@ pub struct Area {
 }
 
 impl Area {
+    /// The device pixels whose centers lie in this area.
+    fn centers(&self) -> Rect<Viewport> {
+        Rect::from_edges(
+            whole(nearest(self.x)),
+            whole(nearest(self.y)),
+            whole(nearest(self.x + self.width)),
+            whole(nearest(self.y + self.height)),
+        )
+    }
+
     /// This area, grown to `clip`'s one pixel along an axis where it is under a pixel: else a tiny
-    /// canvas shows nothing. Otherwise it already holds every pixel center of its clip.
+    /// canvas shows nothing.
     fn covering(self, clip: &Rect<Viewport>) -> Self {
         let axis = |start: f64, length: f64, from: i32, past: i32| {
             if length < 1.0 && past - from == 1 {
@@ -763,7 +773,7 @@ pub struct Placement {
 /// A tile's place in a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
-    /// The pixels the tile alone covers, within the canvas.
+    /// The pixels the tile alone covers, within the canvas, all with their centers in `dest`.
     pub clip: Rect<Viewport>,
     /// The whole texture, gutter included; whole pixels when drawn 1:1.
     pub dest: Area,
@@ -945,10 +955,13 @@ impl Placement {
                 y,
                 width: f64::from(texture.width()) * stretch,
                 height: f64::from(texture.height()) * stretch,
-            };
+            }
+            .covering(&clip);
+            // an exact grid has no gutter, so stretched it can stop short of the canvas's edge,
+            // where the layers under it show
             Placed {
-                clip,
-                dest: dest.covering(&clip),
+                clip: clip.intersection(&dest.centers()),
+                dest,
             }
         };
         (!placed.clip.is_empty()).then_some(placed)
@@ -1021,8 +1034,8 @@ mod tests {
     use photolith_pixels::{Point, Rect};
 
     use super::{
-        Area, GUTTER, Margins, Phase, ScreenGrid, ScreenTileCoord, Spot, View, ViewportSize, Zoom,
-        moving_level,
+        Area, GUTTER, Margins, Phase, Placed, ScreenGrid, ScreenTileCoord, Spot, View,
+        ViewportSize, Zoom, moving_level,
     };
 
     fn canvas(width: u32, height: u32) -> CanvasSize {
@@ -1576,6 +1589,51 @@ mod tests {
                             let wanted = u32::from(canvas.contains(Point::new(x, y)));
                             assert_eq!(count, wanted, "{factor} {shift} {grid:?} at {x}, {y}");
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_covers_every_pixel_center_of_its_clip_however_far_it_is_stretched() {
+        let size = canvas(1000, 700);
+        let port = viewport(300, 200);
+        // exact grids made with the canvas's corner at `at`: phases of -0.49, 0.49 and -0.2
+        let exact = |factor: f64, at: f64| {
+            let view = View::fit(size, port).zoomed(zoom(factor), Spot { x: 0.0, y: 0.0 });
+            view.panned(at - view.x, at - view.y).grid()
+        };
+        let mut grids = vec![
+            ScreenGrid::base(size),
+            ScreenGrid::level(size, 0),
+            ScreenGrid::level(size, 1),
+        ];
+        for factor in [0.3, 0.67] {
+            grids.extend([100.51, 100.49, -7.2].map(|at| exact(factor, at)));
+        }
+        let inside = |at: i32, from: f64, length: f64| {
+            (from..from + length).contains(&(f64::from(at) + 0.5))
+        };
+        for factor in [0.17, 0.4, 0.9, 1.7, 6.0, 64.0] {
+            for shift in [0.0, 0.31, -0.49] {
+                let view = View::fit(size, port)
+                    .zoomed(zoom(factor), view_spot())
+                    .panned(shift, shift);
+                let placement = view.placement(None);
+                for grid in &grids {
+                    for coord in placement.visible(grid, view_spot()) {
+                        let Some(Placed { clip, dest }) = placement.tile(grid, coord) else {
+                            continue;
+                        };
+                        let across =
+                            (clip.left()..clip.right()).all(|x| inside(x, dest.x, dest.width));
+                        let down =
+                            (clip.top()..clip.bottom()).all(|y| inside(y, dest.y, dest.height));
+                        assert!(
+                            across && down,
+                            "{factor} {shift} {grid:?} {coord:?}: {clip:?} {dest:?}"
+                        );
                     }
                 }
             }

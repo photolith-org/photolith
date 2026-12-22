@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use photolith::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith::{
-    App, CheckerData, Command, DocumentId, Environment, FilterData, FrameData, Setup, Step,
-    Stepper, Ticket, TokenValue, Topic,
+    App, CheckerData, Command, DocumentId, Environment, FilterData, FrameData, FrameStateData,
+    Setup, Step, Stepper, Ticket, TokenValue, Topic,
 };
 use photolith_golden::Picture;
 use serde_json::Value;
 
-/// Time [`Scenario::settle`] lets pass when the core is idle: past its longest wait, a second.
+/// Time [`Scenario::settle`] lets pass when idle: past any core wait, such as a zoom settling.
 const WAIT: Duration = Duration::from_secs(10);
 
 /// Stepped core instance backed by in-memory platform services.
@@ -137,7 +137,7 @@ impl Scenario {
             .layers
             .last()
             .filter(|layer| matches!(layer.filter, FilterData::Exact | FilterData::Nearest));
-        let (Some(still), true) = (still, frame.complete) else {
+        let (Some(still), FrameStateData::Complete) = (still, frame.state) else {
             return Err(Trouble(
                 "the view still moves or waits for tiles; settle first".to_owned(),
             ));

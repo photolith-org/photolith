@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use photolith_render::{GridId, Pyramid, ScreenGrid, ScreenTileCoord, View, Zoom, produce};
 
-use super::{Application, Hold, Input, Job, Levels, Motion, Open, Screen, StandIns};
+use super::{Application, Hold, Input, Job, Levels, Motion, Open, Screen};
 use crate::command::{DocumentId, FileToken, JobId};
 use crate::menu;
 use crate::open::{self, Ending, Loaded, Stage};
@@ -177,7 +177,6 @@ impl Application {
             levels: Levels::default(),
             exact: None,
             earlier: None,
-            stand_ins: StandIns::Listed,
             glass,
             motion: Motion::Still,
             hold: Hold::Fit,

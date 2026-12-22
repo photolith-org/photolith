@@ -415,6 +415,8 @@ pub fn produce(
     let canvas = compositor.canvas();
     let (pixels, opaque) = match grid.kind() {
         Kind::Level(level) | Kind::Base(level) => {
+            // a still view at a level's own zoom can ask a small canvas for a level past its top,
+            // and from the top on every level is the same single pixel
             let level = level.min(compositor.top_level());
             let (width, height) = level_size(canvas, level);
             let columns = picked(texture.left()..texture.right(), 1.0, 0.0, width);
