@@ -73,16 +73,38 @@ pub enum ZoomChange {
     },
 }
 
+/// What the text entered in the zoom field asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "typed", rename_all = "kebab-case")]
+pub enum TypedZoom {
+    /// The text as shown: the view stays, as the rounded number would move it off its zoom.
+    Unchanged,
+    /// Another zoom.
+    Change {
+        /// The change to send.
+        change: ZoomChange,
+    },
+    /// No positive percentage.
+    Invalid,
+}
+
 impl ZoomChange {
-    /// Parses a user-typed zoom percentage (dot or comma decimal separator, optional `%`),
-    /// ignoring marks that steer text direction, so the zoom as shown parses back.
-    /// Returns `None` if unparsable or non-positive.
+    /// What `text`, entered in a zoom field that showed `shown`, asks for: nothing when it is as
+    /// shown, else a percentage (dot or comma decimal separator, optional `%`). Marks that steer
+    /// text direction are ignored, so a shown zoom parses once edited or copied.
     #[must_use]
-    pub fn typed(text: &str) -> Option<Self> {
+    pub fn typed(text: &str, shown: &str) -> TypedZoom {
+        if text == shown {
+            return TypedZoom::Unchanged;
+        }
         let visible: String = text.chars().filter(|&c| !steers_direction(c)).collect();
         let number = visible.trim().trim_matches('%').trim().replace(',', ".");
-        let percent = number.parse::<f64>().ok()?;
-        (percent.is_finite() && percent > 0.0).then_some(Self::To { percent })
+        match number.parse::<f64>() {
+            Ok(percent) if percent.is_finite() && percent > 0.0 => TypedZoom::Change {
+                change: Self::To { percent },
+            },
+            _ => TypedZoom::Invalid,
+        }
     }
 }
 
@@ -395,7 +417,8 @@ impl Default for Environment {
 pub(crate) mod tests {
     use super::{
         COMMANDS, ColumnId, Command, Corner, DockItem, DockPlace, DocumentId, FileToken, Fold,
-        GroupId, JobId, Lanes, Panel, Position, SizeChange, StepSize, Toward, ZoomChange,
+        GroupId, JobId, Lanes, Panel, Position, SizeChange, StepSize, Toward, TypedZoom,
+        ZoomChange,
     };
     use crate::layout::Way;
 
@@ -497,25 +520,39 @@ pub(crate) mod tests {
         ]
     }
 
-    #[test]
-    fn a_typed_zoom_is_a_plain_percentage() {
-        let to = |percent| Some(ZoomChange::To { percent });
-        assert_eq!(ZoomChange::typed("150"), to(150.0));
-        assert_eq!(ZoomChange::typed(" 66,5 % "), to(66.5));
-        assert_eq!(ZoomChange::typed("12.5%"), to(12.5));
-        for wrong in ["", "abc", "-5", "0", "inf", "NaN"] {
-            assert_eq!(ZoomChange::typed(wrong), None, "{wrong}");
+    fn to(percent: f64) -> TypedZoom {
+        TypedZoom::Change {
+            change: ZoomChange::To { percent },
         }
     }
 
     #[test]
+    fn a_typed_zoom_is_a_plain_percentage() {
+        assert_eq!(ZoomChange::typed("150", "100%"), to(150.0));
+        assert_eq!(ZoomChange::typed(" 66,5 % ", "100%"), to(66.5));
+        assert_eq!(ZoomChange::typed("12.5%", "100%"), to(12.5));
+        for wrong in ["", "abc", "-5", "0", "inf", "NaN"] {
+            let typed = ZoomChange::typed(wrong, "100%");
+            assert_eq!(typed, TypedZoom::Invalid, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_zoom_entered_as_it_is_shown_changes_nothing() {
+        let shown = "33.33%";
+        assert_eq!(ZoomChange::typed(shown, shown), TypedZoom::Unchanged);
+        // typed anew, the number is meant as it stands
+        assert_eq!(ZoomChange::typed("33.33", shown), to(33.33));
+    }
+
+    #[test]
     fn marks_that_steer_text_direction_are_ignored_in_a_typed_zoom() {
-        let to = |percent| Some(ZoomChange::To { percent });
         // a value between isolation marks, as a message shows one
-        assert_eq!(ZoomChange::typed("\u{2068}76\u{2069}%"), to(76.0));
-        assert_eq!(ZoomChange::typed("76\u{200E}%\u{200E}"), to(76.0));
-        assert_eq!(ZoomChange::typed("\u{200F}%76"), to(76.0));
-        assert_eq!(ZoomChange::typed("\u{2068}\u{2069}%"), None);
+        for marked in ["\u{2068}76\u{2069}%", "76\u{200E}%\u{200E}", "\u{200F}%76"] {
+            assert_eq!(ZoomChange::typed(marked, "100%"), to(76.0), "{marked:?}");
+        }
+        let empty = ZoomChange::typed("\u{2068}\u{2069}%", "100%");
+        assert_eq!(empty, TypedZoom::Invalid);
     }
 
     #[test]

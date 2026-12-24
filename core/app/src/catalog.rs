@@ -130,7 +130,7 @@ impl Catalog {
     }
 
     fn percentage(&self, percentage: Percent) -> String {
-        self.unit("percent", f64::from(percentage.0))
+        self.unit("percent", f64::from(percentage.hundredths) / 100.0)
     }
 
     /// Formats unit message `id` for `amount`, the number and its unit as one value.
@@ -307,11 +307,21 @@ mod tests {
     fn a_percentage_keeps_its_sign_beside_it_in_a_right_to_left_language() {
         // Hebrew writes a percentage as English does, so this holds for its own catalog too.
         let catalog = Catalog::new(&["he"]);
-        assert_eq!(catalog.percentage(Percent(76)), "76%");
-        let zoom = catalog.text(&Message::StatusZoom {
-            percent: Percent(76),
-        });
+        let percent = Percent { hundredths: 7600 };
+        assert_eq!(catalog.percentage(percent), "76%");
+        let zoom = catalog.text(&Message::StatusZoom { percent });
         assert_eq!(zoom.as_str(), "76%");
+    }
+
+    #[test]
+    fn a_percentage_shows_its_decimals_without_trailing_zeros() {
+        let catalog = Catalog::new(&["en"]);
+        let shown = |hundredths| catalog.percentage(Percent { hundredths });
+        assert_eq!(shown(3333), "33.33%");
+        assert_eq!(shown(1250), "12.5%");
+        assert_eq!(shown(10_000), "100%");
+        assert_eq!(shown(5), "0.05%");
+        assert_eq!(shown(639_999), "6399.99%");
     }
 
     #[test]

@@ -37,7 +37,7 @@ pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{
     Command, Corner, Covered, Direction, DocumentId, Environment, FileToken, JobId, Position,
-    StepSize, Ticket, Toward, ZoomChange,
+    StepSize, Ticket, Toward, TypedZoom, ZoomChange,
 };
 pub use error::Error;
 pub use input::{
