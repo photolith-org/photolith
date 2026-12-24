@@ -15,12 +15,11 @@ Every other panel that works offline (Actions, Brush Settings, Brushes, Characte
 
 The tool strip is one column of grouped slots in the usual order. Tools that share a slot sit behind one button with a corner mark; a secondary click or a long press opens the group, and Shift with the slot's key cycles it. The foreground and background colors, with swap and reset, sit at its foot, then quick mask and screen mode.
 
-On GTK the menu bar is GTK's own, at the start of the header bar, and never folds into a button. The app's name stands centered in the header, and the window's title names the document for the system's window lists. The app's own items live in the menus: Edit > Preferences, Edit > Keyboard Shortcuts, Help > About. Window > Reset Workspace is an item of the Window menu itself.
+The menu bar is the platform's own and never folds into a button; on GTK it stands at the start of the header bar, with the app's name centered. The window's title names the document for the system's window lists. The app's own items live in the menus: Edit > Preferences, Edit > Keyboard Shortcuts, Window > Reset Workspace, Help > About.
 
 ## Why
 
-- The same placement, panels and tabs as the standard workspace, with nothing missing, lets users work from habit.
-- Reset is an item of the Window menu, not of a submenu, so no nested GTK popover is open while Reset rebuilds the menus; that path can leave the pointer grabbed.
+The same placement, panels and tabs as the standard workspace, with nothing missing, lets users work from habit.
 
 ## Consequences
 

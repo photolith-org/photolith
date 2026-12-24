@@ -5,19 +5,19 @@ description: Changes the Linux interface in apps/linux, built with GTK 4 and lib
 
 # Change the GTK interface
 
-The interface shows what the core publishes and sends commands. If a change needs a decision about the document, the tools or the layout, make that decision in the core first and publish the result.
+The interface shows what the core publishes, the way libadwaita apps do, and sends commands. What has to be the same on every platform is decided in the core first and published; how GTK shows it is decided here (decision 0009).
 
 ## How it fits together
 
 - `bridge.rs` is the only code that talks to the core. `Window::update` (`window.rs`) gives each changed topic to the module that shows it, usually through its `show`.
 - The comment at the top of each file says what it does. Read it before adding a file.
 - Use a stock widget if there is one. Check that it, and each method called, exists in the pinned bindings (`cargo doc`).
-- **Measure, then ask.** A function that would compile without GTK belongs in the core, as a rule the interface calls with what it measured: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockSizes::kept`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
+- **Measure, then ask.** Where something the core decides depends on a size or a position, measure it and call the core's rule: where a dragged part lands (`LayoutState::landing_in_column`), a dock size (`DockSizes::kept`), how an open column shares its length (`share_length`), a typed zoom (`ZoomChange::typed`). A control that acts comes from the core like a menu item: its icon, name, keys, and the command it sends or the size it asks the interface to measure first (`Ask`).
 - Change widgets in place. Rebuild them only when what they are built from has changed: a rebuild closes open menus and loses the focus. The dock puts the focus back after one (`Dock::focus` and `Dock::grab`).
 
 ## Looks
 
-- **Colors come from the design tokens, sizes from libadwaita.** Lines, shadows and corners are libadwaita's: use its style classes (`card`, `toolbar`, `linked`) instead of drawing them. A size that must line up with libadwaita's own controls is named once in `metrics.rs`, with where its stylesheet sets it. The dock's sizes are the core's (`DockSizes`), and so is how a dragged part's mark is drawn. A new color is a role of every theme in `design/tokens/tokens.toml`, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
+- **Colors come from the design tokens, sizes from libadwaita.** Lines, shadows and corners are libadwaita's: use its style classes (`card`, `toolbar`, `linked`) instead of drawing them. A size that must line up with libadwaita's own controls is named once in `metrics.rs`, with where its stylesheet sets it. The dock's sizes are the core's (`DockSizes`). A new color is a role of every theme in `design/tokens/tokens.toml`, a tone of the palette, which `style.rs` maps onto libadwaita's variable; the core's tests check its contrast.
 - **Each part takes libadwaita's surface for its role.** The header is the toolbar view's bar; the options and status bars stand on the window's ground with no background of their own; a panel takes `class::PANEL`, the sidebar's colors; the canvas takes `class::CANVAS`, the theme's surround. With transparency effects on, the backdrop draws the ground's, the header's and the panels' surfaces in libadwaita's colors, and over each the core's glass by that surface's share from the transparency tokens (`backdrop.rs`); their own widgets are clear then. Nothing is blurred in the interface, and no color is painted that is not a token.
 - **Icons come from the project's set.** Add the drawing and its entry in `design/icons/manifest.toml`, run `cargo xtask icons`, and name it through `icon::named`.
 - `css_classes` in a builder replaces the classes GTK gave the widget. Call `add_css_class` on a window, an icon button, or anything else that needs its own.
