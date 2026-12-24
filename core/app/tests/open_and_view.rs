@@ -11,7 +11,7 @@ use std::time::Duration;
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
     App, Change, Command, DocumentId, Environment, FileToken, Filter, Frame, FrameState, JobState,
-    LayerTile, Position, Setup, Step, Stepper, SystemClock, Topic, ZoomChange,
+    LayerTile, Position, Setup, Step, Stepper, SystemClock, Topic, TypedZoom, ZoomChange,
 };
 
 /// Longer than a view takes to settle: a zoom step after this comes on its own.
@@ -1369,7 +1369,39 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
     scenario.send(fit.command.clone().unwrap());
     scenario.settle();
     let zoom = scenario.app.board().status().state.zoom.clone().unwrap();
-    assert_eq!(plain(&zoom.percent), "71%");
+    assert_eq!(plain(&zoom.percent), "71.43%");
+}
+
+#[test]
+fn the_zoom_is_shown_rounded_to_two_decimals() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let document = scenario.active();
+    let shown = |scenario: &mut Scenario, command| {
+        scenario.send(command);
+        scenario.settle();
+        let zoom = scenario.app.board().status().state.zoom.clone().unwrap();
+        zoom.percent.as_str().to_owned()
+    };
+    let zoom = |change| Command::ViewZoom {
+        document,
+        change,
+        anchor: None,
+    };
+    assert_eq!(
+        shown(&mut scenario, Command::ViewActualSize { document }),
+        "100%"
+    );
+    // the stops below 100%
+    for stop in [
+        "66.67%", "50%", "33.33%", "25%", "16.67%", "12.5%", "8.33%", "6.25%", "5%",
+    ] {
+        assert_eq!(shown(&mut scenario, zoom(ZoomChange::StepOut)), stop);
+    }
+    for (percent, text) in [(6399.994, "6399.99%"), (6399.996, "6400%")] {
+        let typed = zoom(ZoomChange::To { percent });
+        assert_eq!(shown(&mut scenario, typed), text);
+    }
 }
 
 #[test]
@@ -1396,17 +1428,19 @@ fn in_right_to_left_text_the_zoom_keeps_its_sign_and_types_back_as_shown() {
         zoom.percent.as_str().to_owned()
     };
     // a mark between the number and the sign would show the sign first
-    assert_eq!(shown(&scenario), "71%");
+    assert_eq!(shown(&scenario), "71.43%");
 
-    let typed = ZoomChange::typed(&shown(&scenario)).unwrap();
+    let TypedZoom::Change { change } = ZoomChange::typed(&shown(&scenario), "100%") else {
+        panic!("{} is a zoom", shown(&scenario));
+    };
     scenario.send(Command::ViewZoom {
         document,
-        change: typed,
+        change,
         anchor: None,
     });
     scenario.settle();
-    assert!((scenario.zoom() - 0.71).abs() < 1e-9);
-    assert_eq!(shown(&scenario), "71%");
+    assert!((scenario.zoom() - 0.7143).abs() < 1e-9);
+    assert_eq!(shown(&scenario), "71.43%");
 }
 
 #[test]
@@ -1806,9 +1840,10 @@ mod motion {
     #[test]
     fn the_status_is_published_only_when_the_shown_percentage_changes() {
         let (mut scenario, _) = fitted();
-        pinch(&mut scenario, &[1.0001]);
+        // 71.428571...% and all three updates show as 71.43%
+        pinch(&mut scenario, &[1.000_01]);
         let before = scenario.app.board().status().version;
-        pinch(&mut scenario, &[1.0002, 1.0003]);
+        pinch(&mut scenario, &[1.000_02, 1.000_03]);
         assert_eq!(scenario.app.board().status().version, before);
         pinch(&mut scenario, &[1.5]);
         assert!(scenario.app.board().status().version > before);

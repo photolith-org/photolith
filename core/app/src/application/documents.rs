@@ -362,12 +362,14 @@ impl Application {
     }
 }
 
-/// `zoom` as a whole percentage.
+/// `zoom` as a percentage, rounded to hundredths of a percent.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "a zoom lies between Zoom::MIN and Zoom::MAX, 1% to 6400%"
 )]
 pub(super) fn percent(zoom: Zoom) -> Percent {
-    Percent((zoom.factor() * 100.0).round_ties_even() as u32)
+    Percent {
+        hundredths: (zoom.factor() * 10_000.0).round_ties_even() as u32,
+    }
 }

@@ -9,11 +9,16 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gio;
-use photolith::{Command, DocumentId, JobId, StatusState, WorkEntry, ZoomChange, ZoomEntry};
+use photolith::{
+    Command, DocumentId, JobId, StatusState, TypedZoom, WorkEntry, ZoomChange, ZoomEntry,
+};
 
 use crate::bridge;
 use crate::metrics::GAP;
 use crate::style::class;
+
+/// Characters of the longest zoom, "6399.99%", and the space some languages put before the sign.
+const ZOOM_CHARS: i32 = 9;
 
 pub(crate) struct StatusBar {
     bar: gtk::Box,
@@ -45,8 +50,8 @@ impl StatusBar {
     pub(crate) fn new() -> Self {
         let field = gtk::Entry::builder()
             .css_classes(["numeric"])
-            .width_chars(5)
-            .max_width_chars(5)
+            .width_chars(ZOOM_CHARS)
+            .max_width_chars(ZOOM_CHARS)
             .input_purpose(gtk::InputPurpose::Number)
             .build();
         let zoom_model = gio::Menu::new();
@@ -95,18 +100,24 @@ impl StatusBar {
             let Some((document, shown)) = zoom.borrow().clone() else {
                 return;
             };
-            if let Some(change) = ZoomChange::typed(&field.text()) {
-                // Allow the core's reply to overwrite the typed text.
-                typing.set(false);
+            let change = match ZoomChange::typed(&field.text(), &shown) {
+                TypedZoom::Unchanged => None,
+                TypedZoom::Change { change } => Some(change),
+                TypedZoom::Invalid => {
+                    field.error_bell();
+                    field.set_text(&shown);
+                    field.select_region(0, -1);
+                    return;
+                }
+            };
+            // Allow the core's reply, and later zooms, to overwrite the text.
+            typing.set(false);
+            if let Some(change) = change {
                 bridge::send(Command::ViewZoom {
                     document,
                     change,
                     anchor: None,
                 });
-            } else {
-                field.error_bell();
-                field.set_text(&shown);
-                field.select_region(0, -1);
             }
         });
         let focus = gtk::EventControllerFocus::new();

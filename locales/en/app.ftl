@@ -504,7 +504,7 @@ job-stage-stopping = Stopping
 
 ## Numbers with their units, each shown as one value. $amount is a number:
 ## in sizes of memory and files, with at most one digit after the decimal
-## point from kilobytes up; in a percentage, whole.
+## point from kilobytes up; in a percentage, with at most two.
 
 size-bytes =
     { $amount ->

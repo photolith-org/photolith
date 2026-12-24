@@ -458,7 +458,7 @@ impl StatusState {
 pub struct ZoomEntry {
     /// Active document ID.
     pub document: DocumentId,
-    /// Formatted zoom percentage (e.g. `"67%"`).
+    /// Formatted zoom percentage, with up to two decimals (e.g. `"66.67%"`).
     pub percent: Text,
     /// Accessible control name.
     pub name: Text,

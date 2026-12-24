@@ -9,9 +9,12 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bytes(pub u64);
 
-/// Whole percentage (`76` is 76%) formatted with its sign by [`crate::Catalog`].
+/// Percentage formatted with its sign and without trailing zeros by [`crate::Catalog`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Percent(pub u32);
+pub struct Percent {
+    /// Hundredths of a percent (`3333` is 33.33%).
+    pub hundredths: u32,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Value {
