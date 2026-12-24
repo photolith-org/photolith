@@ -1528,7 +1528,6 @@ mod tests {
         assert_eq!(asks("preferences"), Some(Ask::Preferences));
     }
 
-    /// Top-level Window item: GTK 4.24 Wayland submenus can drop pointer focus on activation.
     #[test]
     fn reset_workspace_stands_in_the_window_menu_itself() {
         let state = state(None);

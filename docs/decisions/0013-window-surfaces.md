@@ -2,7 +2,7 @@
 
 Status: accepted
 
-The canvas runs under the whole window. Over it, flush with each other and with the window's edges, lies the chrome: the header with the menu bar, the options bar, the dock's columns with the tool strip, the document tabs, and the status bar along the foot. What the chrome leaves clear is the canvas's middle, with no margin and rounded corners. A fit, the scroll range and the scroll bars keep to that clear part: the interface reports what the chrome covers (`view.cover`) and the core fits in the rest.
+The canvas runs under the whole window. Over it lies the chrome: the header with the menu bar, the options bar, the dock's columns with the tool strip, the document tabs, and the status bar along the foot. What the chrome leaves clear is the canvas's middle. A fit, the scroll range and the scroll bars keep to that clear part: the interface reports what the chrome covers (`view.cover`) and the core fits in the rest.
 
 Each part of the chrome takes its platform's surface for its role. On GTK:
 
@@ -21,5 +21,5 @@ Each part of the chrome takes its platform's surface for its role. On GTK:
 
 ## Consequences
 
-- The canvas clips its tiles to itself, and the image keeps clear of the window's rounded corners.
-- Another platform builds the same layers from its own surfaces; only placement and the theme's colors are shared (decision 0009).
+- The canvas clips its tiles to itself.
+- Another platform builds the same layers from its own surfaces (decision 0009).

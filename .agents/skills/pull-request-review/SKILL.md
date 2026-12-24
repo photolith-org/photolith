@@ -29,7 +29,7 @@ Read the issue too: its "Done when" is what the change is measured against. If a
 - **Simplicity:** no state that could be derived, no copy-paste with small differences, no nesting or abstraction the problem does not need. Clarity beats brevity.
 - **Cost:** no repeated work on hot paths, nothing slow on an interface thread or in a command handler.
 - **Depth:** a fix at the level that owns the problem, not a special case layered on top.
-- **Rules and records:** no logic in an interface, no literal text or appearance; docs, decision records and the changelog changed with the code; comments are reasons, not narration.
+- **Rules and records:** what every platform shares is in the core and what is one platform's own is not (decision 0009); no literal text or appearance; docs, decision records and the changelog changed with the code; comments are reasons, not narration.
 
 The title becomes the commit subject on `main`. The Text workflow checks its form and the names; read it for meaning: imperative, plain, about what changed.
 
