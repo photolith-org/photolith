@@ -22,7 +22,9 @@ use crate::catalog::Catalog;
 use crate::command::{Command, Direction};
 use crate::menu::MenuNode;
 use crate::text::{Message, Text};
-use crate::workspace::{Column, ColumnId, DockPlace, Edge, GroupId, Holding, Lanes, Workspace};
+use crate::workspace::{
+    Column, ColumnId, DockPlace, Edge, Group, GroupId, Holding, Lanes, Workspace,
+};
 
 /// Interface design selected by window size rather than platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,41 +251,26 @@ pub struct LayoutState {
     pub design: Design,
     /// Full-width top and bottom bars.
     pub regions: Vec<RegionEntry>,
-    /// Left dock columns, screen left-to-right.
-    pub left: Vec<ColumnEntry>,
-    /// Right dock columns, screen left-to-right.
-    pub right: Vec<ColumnEntry>,
-    /// Top dock rows, screen top-to-bottom.
+    /// Columns at the documents' start, in reading order as on every side.
+    pub start: Vec<ColumnEntry>,
+    /// Columns at the documents' end.
+    pub end: Vec<ColumnEntry>,
+    /// Columns above the documents.
     pub top: Vec<ColumnEntry>,
-    /// Bottom dock rows, screen top-to-bottom.
+    /// Columns below the documents.
     pub bottom: Vec<ColumnEntry>,
-    /// Drop targets immediately adjacent to the document stage.
-    pub around: Around,
     /// Dock size limits and keyboard step increment.
     pub sizes: DockSizes,
     /// Localized labels for dock chrome.
     pub words: DockWords,
 }
 
-/// Drop destinations along the four sides of the document stage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Around {
-    /// Left of documents.
-    pub left: DockPlace,
-    /// Right of documents.
-    pub right: DockPlace,
-    /// Above documents.
-    pub top: DockPlace,
-    /// Below documents.
-    pub bottom: DockPlace,
-}
-
-/// Drop destinations flanking a column in screen order (left/right or top/bottom).
+/// Drop destinations on a column's long sides, in reading order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Flanks {
-    /// Before the column (left or top).
+    /// On the side nearer the start or the top.
     pub before: DockPlace,
-    /// After the column (right or bottom).
+    /// On the side nearer the end or the bottom.
     pub after: DockPlace,
 }
 
@@ -306,23 +293,13 @@ pub struct DockWords {
 
 impl Default for LayoutState {
     fn default() -> Self {
-        let nowhere = DockPlace::Column {
-            edge: Edge::End,
-            index: 0,
-        };
         Self {
             design: Design::Desktop,
             regions: Vec::new(),
-            left: Vec::new(),
-            right: Vec::new(),
+            start: Vec::new(),
+            end: Vec::new(),
             top: Vec::new(),
             bottom: Vec::new(),
-            around: Around {
-                left: nowhere,
-                right: nowhere,
-                top: nowhere,
-                bottom: nowhere,
-            },
             sizes: DOCK,
             words: DockWords::default(),
         }
@@ -349,27 +326,14 @@ pub struct ColumnEntry {
     pub name: Text,
     /// Column contents (tools or panel groups).
     pub holds: Holds,
-    /// Adjacent column drop destinations in screen order.
+    /// Drop destinations on its long sides.
     pub flanks: Flanks,
-    /// The way its bar, contents and foot follow one another on screen.
-    pub course: Course,
     /// Column context menu sections.
     pub menu: Vec<Vec<MenuNode>>,
     /// Fold/lane toggle button in the column header.
     pub toggle: Toggle,
     /// Column resize handle menu and keyboard shortcuts (empty unless open panels).
     pub resize: Vec<Vec<MenuNode>>,
-}
-
-/// The way a dock column's bar, groups or tools, and foot follow one another on screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Course {
-    /// Down a column at a side, or rightward along one at the top or the bottom.
-    Forward,
-    /// Leftward along a column at the top or the bottom in a right-to-left language, the
-    /// mirror image of its left-to-right form.
-    Backward,
 }
 
 /// Column header toggle button (fold/unfold panels or 1/2 tool lanes).
@@ -398,7 +362,7 @@ pub enum Holds {
         fold: Fold,
         /// Cross-axis size in device-independent pixels.
         size: u32,
-        /// Panel groups from the column's start, which its course places on screen.
+        /// Panel groups in reading order.
         groups: Vec<GroupEntry>,
     },
 }
@@ -453,43 +417,19 @@ pub(crate) fn desktop(
             side,
         })
         .collect();
-    // a column above or below the documents runs from the side the text starts on
-    let (left, right, across) = match direction {
-        Direction::LeftToRight => (Edge::Start, Edge::End, Course::Forward),
-        Direction::RightToLeft => (Edge::End, Edge::Start, Course::Backward),
-    };
-    let beside = |edge| DockPlace::Column { edge, index: 0 };
-    let around = Around {
-        left: beside(left),
-        right: beside(right),
-        top: beside(Edge::Top),
-        bottom: beside(Edge::Bottom),
-    };
-    let rank = |edge, outward, course| Rank {
-        edge,
-        outward,
-        course,
-    };
-    let ranks = [
-        rank(left, Outward::Before, Course::Forward),
-        rank(right, Outward::After, Course::Forward),
-        rank(Edge::Top, Outward::Before, across),
-        rank(Edge::Bottom, Outward::After, across),
-    ];
-    let in_order = ranks
-        .iter()
-        .flat_map(|rank| on_screen(workspace, rank.edge, rank.outward))
+    let in_order = Edge::ALL
+        .into_iter()
+        .flat_map(|edge| in_reading_order(workspace, edge))
         .map(|(_, column)| column);
-    let menus = Menus::new(in_order, around, catalog);
-    let [left, right, top, bottom] = ranks.map(|rank| columns(workspace, rank, &menus, catalog));
+    let menus = Menus::new(in_order, direction, catalog);
+    let [start, end, top, bottom] = Edge::ALL.map(|edge| columns(workspace, edge, &menus));
     LayoutState {
         design: Design::Desktop,
         regions,
-        left,
-        right,
+        start,
+        end,
         top,
         bottom,
-        around,
         sizes: DOCK,
         words: DockWords {
             unavailable: catalog.text(&Message::PanelUnavailable {}),
@@ -502,125 +442,72 @@ pub(crate) fn desktop(
     }
 }
 
-/// Direction from the document stage outward in screen coordinates.
-#[derive(Clone, Copy)]
-enum Outward {
-    Before,
-    After,
-}
-
-/// The columns along one edge of the documents: the edge, the way out from the documents, and
-/// the way each column's parts follow one another.
-#[derive(Clone, Copy)]
-struct Rank {
-    edge: Edge,
-    outward: Outward,
-    course: Course,
-}
-
-fn on_screen(workspace: &Workspace, edge: Edge, outward: Outward) -> Vec<(usize, &Column)> {
+fn in_reading_order(workspace: &Workspace, edge: Edge) -> Vec<(usize, &Column)> {
     let mut columns: Vec<(usize, &Column)> = workspace.columns(edge).iter().enumerate().collect();
-    // Workspace stores columns stage-outward; reverse for left/top edges to get screen order.
-    if let Outward::Before = outward {
+    // the workspace counts columns outward from the documents
+    if edge.leads() {
         columns.reverse();
     }
     columns
 }
 
-fn columns(
-    workspace: &Workspace,
-    rank: Rank,
-    menus: &Menus<'_>,
-    catalog: &Catalog,
-) -> Vec<ColumnEntry> {
-    let Rank {
-        edge,
-        outward,
-        course,
-    } = rank;
+fn columns(workspace: &Workspace, edge: Edge, menus: &Menus<'_>) -> Vec<ColumnEntry> {
     let count = workspace.columns(edge).len();
-    on_screen(workspace, edge, outward)
+    in_reading_order(workspace, edge)
         .into_iter()
         .map(|(index, column)| {
-            let inner = DockPlace::Column { edge, index };
-            let outer = DockPlace::Column {
+            let spot = Spot {
                 edge,
-                index: index + 1,
+                index,
+                count,
+                direction: menus.direction,
             };
-            let flanks = match outward {
-                Outward::Before => Flanks {
-                    before: outer,
-                    after: inner,
-                },
-                Outward::After => Flanks {
-                    before: inner,
-                    after: outer,
-                },
-            };
-            let standing = Standing {
-                spot: Spot {
-                    edge,
-                    index,
-                    count,
-                    course,
-                },
-                flanks,
-                runs_down: edge.runs_down(),
-                outward,
-            };
-            column_entry(column, standing, menus, catalog)
+            column_entry(column, spot, menus)
         })
         .collect()
 }
 
+/// A way on the screen, for what names one: an arrow key, an arrow icon, a menu's words.
 #[derive(Clone, Copy)]
-struct Standing {
-    spot: Spot,
-    flanks: Flanks,
-    runs_down: bool,
-    outward: Outward,
+enum Heading {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
-impl Standing {
-    /// Returns `[inward_icon, outward_icon]` relative to the document stage.
-    const fn chevrons(self) -> [&'static str; 2] {
-        match (self.runs_down, self.outward) {
-            (true, Outward::Before) => ["chevrons-right", "chevrons-left"],
-            (true, Outward::After) => ["chevrons-left", "chevrons-right"],
-            (false, Outward::Before) => ["chevrons-down", "chevrons-up"],
-            (false, Outward::After) => ["chevrons-up", "chevrons-down"],
+impl Heading {
+    const fn back(self) -> Self {
+        match self {
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
         }
     }
 
-    /// Returns `[larger_key, smaller_key]` matching the direction the column edge moves.
-    const fn column_keys(self) -> [&'static str; 2] {
-        match (self.runs_down, self.outward) {
-            (true, Outward::Before) => ["Right", "Left"],
-            (true, Outward::After) => ["Left", "Right"],
-            (false, Outward::Before) => ["Down", "Up"],
-            (false, Outward::After) => ["Up", "Down"],
+    const fn chevrons(self) -> &'static str {
+        match self {
+            Self::Up => "chevrons-up",
+            Self::Down => "chevrons-down",
+            Self::Left => "chevrons-left",
+            Self::Right => "chevrons-right",
         }
     }
 
-    /// Returns `[larger_key, smaller_key]` for the separator at a group's end, which a backward
-    /// column has on the group's left.
-    const fn group_keys(self) -> [&'static str; 2] {
-        match (self.runs_down, self.spot.course) {
-            (true, _) => ["Down", "Up"],
-            (false, Course::Forward) => ["Right", "Left"],
-            (false, Course::Backward) => ["Left", "Right"],
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Up => "Up",
+            Self::Down => "Down",
+            Self::Left => "Left",
+            Self::Right => "Right",
         }
     }
 }
 
-fn column_entry(
-    column: &Column,
-    standing: Standing,
-    menus: &Menus<'_>,
-    catalog: &Catalog,
-) -> ColumnEntry {
-    let Standing { spot, flanks, .. } = standing;
-    let [inward, outward] = standing.chevrons();
+fn column_entry(column: &Column, spot: Spot, menus: &Menus<'_>) -> ColumnEntry {
+    let catalog = menus.catalog;
+    let (inward, outward) = (spot.outward().back(), spot.outward());
     let toggle = |icon: &str, name: Message, command| Toggle {
         icon: icon.to_owned(),
         name: catalog.text(&name),
@@ -635,8 +522,16 @@ fn column_entry(
         Holding::Tools { lanes } => {
             // one lane widens toward the documents, two narrow back
             let toggle = match lanes {
-                Lanes::One => toggle(inward, Message::DockTwoLanes {}, lanes_to(Lanes::Two)),
-                Lanes::Two => toggle(outward, Message::DockOneLane {}, lanes_to(Lanes::One)),
+                Lanes::One => toggle(
+                    inward.chevrons(),
+                    Message::DockTwoLanes {},
+                    lanes_to(Lanes::Two),
+                ),
+                Lanes::Two => toggle(
+                    outward.chevrons(),
+                    Message::DockOneLane {},
+                    lanes_to(Lanes::One),
+                ),
             };
             (
                 Message::RegionTools {},
@@ -645,49 +540,27 @@ fn column_entry(
             )
         }
         Holding::Panels { fold, size, groups } => {
-            let fills = groups.iter().rposition(|group| !group.collapsed);
             let open = *fold == Fold::Open;
-            let entries = groups
-                .iter()
-                .enumerate()
-                .map(|(index, group)| {
-                    let at = GroupSpot {
-                        column: column.id,
-                        spot,
-                        fold: *fold,
-                        groups,
-                        index,
-                    };
-                    let panels = group.panels.iter().enumerate();
-                    GroupEntry {
-                        id: group.id,
-                        panels: panels
-                            .map(|(tab, &panel)| entry(panel, menus.panel(at, tab), catalog))
-                            .collect(),
-                        front: group.front,
-                        collapsed: group.collapsed,
-                        size: group.size.unwrap_or(DOCK.group.start),
-                        fills: Some(index) == fills,
-                        resize: if open {
-                            menus.resize(Resizable::Group, standing.group_keys())
-                        } else {
-                            Vec::new()
-                        },
-                    }
-                })
-                .collect();
             let toggle = if open {
-                toggle(outward, Message::DockFold {}, fold_to(Fold::Icons))
+                toggle(
+                    outward.chevrons(),
+                    Message::DockFold {},
+                    fold_to(Fold::Icons),
+                )
             } else {
-                toggle(inward, Message::DockUnfold {}, fold_to(Fold::Open))
+                toggle(
+                    inward.chevrons(),
+                    Message::DockUnfold {},
+                    fold_to(Fold::Open),
+                )
             };
-            let start = DOCK.column_start(standing.spot.edge);
+            let start = DOCK.column_start(spot.edge);
             (
                 Message::RegionPanels {},
                 Holds::Panels {
                     fold: *fold,
                     size: size.unwrap_or(start),
-                    groups: entries,
+                    groups: group_entries(column.id, spot, *fold, groups, menus),
                 },
                 toggle,
             )
@@ -696,19 +569,53 @@ fn column_entry(
     let resize = match &holds {
         Holds::Panels {
             fold: Fold::Open, ..
-        } => menus.resize(Resizable::Column, standing.column_keys()),
+        } => menus.resize(Resizable::Column, inward),
         _ => Vec::new(),
     };
     ColumnEntry {
         id: column.id,
         name: catalog.text(&name),
         holds,
-        flanks,
-        course: spot.course,
+        flanks: spot.flanks(),
         menu: menus.column(column.id, spot),
         toggle,
         resize,
     }
+}
+
+fn group_entries(
+    column: ColumnId,
+    spot: Spot,
+    fold: Fold,
+    groups: &[Group],
+    menus: &Menus<'_>,
+) -> Vec<GroupEntry> {
+    let fills = groups.iter().rposition(|group| !group.collapsed);
+    let entry_at = |(index, group): (usize, &Group)| {
+        let at = GroupSpot {
+            column,
+            spot,
+            fold,
+            groups,
+            index,
+        };
+        let panels = group.panels.iter().enumerate();
+        GroupEntry {
+            id: group.id,
+            panels: panels
+                .map(|(tab, &panel)| entry(panel, menus.panel(at, tab), menus.catalog))
+                .collect(),
+            front: group.front,
+            collapsed: group.collapsed,
+            size: group.size.unwrap_or(DOCK.group.start),
+            fills: Some(index) == fills,
+            resize: match fold {
+                Fold::Open => menus.resize(Resizable::Group, spot.onward()),
+                Fold::Icons => Vec::new(),
+            },
+        }
+    };
+    groups.iter().enumerate().map(entry_at).collect()
 }
 
 fn entry(panel: Panel, menu: Vec<Vec<MenuNode>>, catalog: &Catalog) -> PanelEntry {
@@ -726,9 +633,7 @@ fn entry(panel: Panel, menu: Vec<Vec<MenuNode>>, catalog: &Catalog) -> PanelEntr
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Around, Course, Flanks, Fold, Holds, LayoutState, PANELS, Panel, Region, Side, desktop,
-    };
+    use super::{Flanks, Fold, Holds, LayoutState, PANELS, Panel, Region, Side, desktop};
     use crate::catalog::Catalog;
     use crate::command::Direction;
     use crate::menu::MenuNode;
@@ -774,13 +679,13 @@ mod tests {
         use crate::workspace::Lanes;
         let layout = layout(Direction::LeftToRight);
         // the tools at the left widen toward the documents
-        let tools = &layout.left[0].toggle;
+        let tools = &layout.start[0].toggle;
         assert_eq!(tools.icon, "chevrons-right");
         assert_eq!(tools.command, Command::DockLanes { lanes: Lanes::Two });
-        assert!(layout.left[0].resize.is_empty());
+        assert!(layout.start[0].resize.is_empty());
         // the open column at the right folds toward the window's edge; its
         // handle grows toward the documents, its separators down the run
-        let open = &layout.right[1];
+        let open = &layout.end[1];
         assert_eq!(open.toggle.icon, "chevrons-right");
         let ask = |part, way| Some(Ask::Resize { part, way });
         assert_eq!(
@@ -801,13 +706,19 @@ mod tests {
             ]
         );
         // the folded one opens toward the documents and has no handles
-        assert_eq!(layout.right[0].toggle.icon, "chevrons-left");
-        assert!(layout.right[0].resize.is_empty());
-        // right to left, the tools stand at the right and widen leftward
+        assert_eq!(layout.end[0].toggle.icon, "chevrons-left");
+        assert!(layout.end[0].resize.is_empty());
+        // right to left, all of it points the other way along the screen
         let mirrored = self::layout(Direction::RightToLeft);
-        let tools = mirrored.right.last().unwrap();
-        assert!(matches!(tools.holds, Holds::Tools { .. }));
-        assert_eq!(tools.toggle.icon, "chevrons-left");
+        assert_eq!(mirrored.start[0].toggle.icon, "chevrons-left");
+        assert_eq!(mirrored.end[0].toggle.icon, "chevrons-right");
+        assert_eq!(
+            steps(&mirrored.end[1].resize),
+            [
+                ("Right".to_owned(), ask(Resizable::Column, Way::Larger)),
+                ("Left".to_owned(), ask(Resizable::Column, Way::Smaller)),
+            ]
+        );
     }
 
     #[test]
@@ -826,9 +737,9 @@ mod tests {
     #[test]
     fn the_dock_starts_as_the_reference_default() {
         let layout = layout(Direction::LeftToRight);
-        assert_eq!(row(&layout.left), [(None, vec![vec!["tools"]])]);
+        assert_eq!(row(&layout.start), [(None, vec![vec!["tools"]])]);
         assert_eq!(
-            row(&layout.right),
+            row(&layout.end),
             [
                 (Some(Fold::Icons), vec![vec!["History"]]),
                 (
@@ -841,7 +752,7 @@ mod tests {
                 ),
             ]
         );
-        let Holds::Panels { groups, .. } = &layout.right[1].holds else {
+        let Holds::Panels { groups, .. } = &layout.end[1].holds else {
             panic!("the open column holds panels");
         };
         let fronts: Vec<Panel> = groups.iter().map(|group| group.front).collect();
@@ -861,48 +772,20 @@ mod tests {
         let layout = layout(Direction::LeftToRight);
         let column = |edge, index| DockPlace::Column { edge, index };
         assert_eq!(
-            layout.around,
-            Around {
-                left: column(Edge::Start, 0),
-                right: column(Edge::End, 0),
-                top: column(Edge::Top, 0),
-                bottom: column(Edge::Bottom, 0),
-            }
-        );
-        assert_eq!(
-            layout.left[0].flanks,
+            layout.start[0].flanks,
             Flanks {
                 before: column(Edge::Start, 1),
                 after: column(Edge::Start, 0),
             }
         );
         assert_eq!(
-            layout.right[1].flanks,
+            layout.end[1].flanks,
             Flanks {
                 before: column(Edge::End, 1),
                 after: column(Edge::End, 2),
             }
         );
         assert!(layout.top.is_empty() && layout.bottom.is_empty());
-    }
-
-    #[test]
-    fn right_to_left_mirrors_the_dock_and_nothing_else() {
-        let mirrored = layout(Direction::RightToLeft);
-        let plain = layout(Direction::LeftToRight);
-        let mut panels = row(&plain.right);
-        panels.reverse();
-        assert_eq!(row(&mirrored.left), panels);
-        assert_eq!(row(&mirrored.right), row(&plain.left));
-        assert_eq!(mirrored.regions, plain.regions);
-        // the documents' left side is now their end edge
-        assert_eq!(
-            mirrored.around.left,
-            DockPlace::Column {
-                edge: Edge::End,
-                index: 0
-            }
-        );
     }
 
     #[test]
@@ -946,23 +829,22 @@ mod tests {
     }
 
     #[test]
-    fn a_column_above_or_below_the_documents_runs_backward_in_right_to_left_only() {
+    fn the_dock_stands_in_reading_order_whichever_way_text_runs() {
         let plain = with_columns_above_and_below(Direction::LeftToRight);
         let mirrored = with_columns_above_and_below(Direction::RightToLeft);
         for (plain, mirrored) in [
+            (&plain.start, &mirrored.start),
+            (&plain.end, &mirrored.end),
             (&plain.top, &mirrored.top),
             (&plain.bottom, &mirrored.bottom),
         ] {
-            assert_eq!(plain[0].course, Course::Forward);
-            assert_eq!(mirrored[0].course, Course::Backward);
-            // its groups are listed from its start either way
+            assert!(!plain.is_empty());
             assert_eq!(row(mirrored), row(plain));
-        }
-        for layout in [&plain, &mirrored] {
-            for column in layout.left.iter().chain(&layout.right) {
-                assert_eq!(column.course, Course::Forward);
+            for (plain, mirrored) in plain.iter().zip(mirrored) {
+                assert_eq!(mirrored.flanks, plain.flanks);
             }
         }
+        assert_eq!(mirrored.regions, plain.regions);
     }
 
     /// Every item of a menu as its id, its name's message id and its keys.
@@ -988,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backward_columns_moves_and_keys_go_the_way_they_say_on_screen() {
+    fn a_lying_columns_moves_and_keys_go_the_way_they_say_on_screen() {
         for (direction, earlier, later, larger, smaller) in [
             (
                 Direction::LeftToRight,

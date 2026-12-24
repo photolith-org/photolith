@@ -75,9 +75,6 @@ impl Window {
             .child(&open)
             .vexpand(true)
             .build();
-        // Its margins are the stage's screen sides (`Covers`); the text inside still follows the
-        // language, as a widget without a direction of its own takes the default one.
-        empty.set_direction(gtk::TextDirection::Ltr);
         let center = gtk::Stack::builder()
             .hexpand(true)
             .vexpand(true)
@@ -269,6 +266,8 @@ impl Window {
         self.shell.add_action(&show);
         self.shell.add_controller(dropped_files());
         self.shell.add_controller(keys(&self.shell));
+        self.shell
+            .connect_direction_changed(|_, _| bridge::report_environment());
         mark_keyboard_focus(&self.shell);
         self.return_focus_from_popovers();
         let this = Rc::downgrade(self);
@@ -465,10 +464,14 @@ impl Window {
 
     fn cover_canvases(&self, covers: Covers) {
         // Margins keep the empty status page centered in the uncovered stage area.
+        let (start, end) = match self.empty.direction() {
+            gtk::TextDirection::Rtl => (covers.right, covers.left),
+            _ => (covers.left, covers.right),
+        };
         self.empty.set_margin_top(covers.top);
         self.empty.set_margin_bottom(covers.bottom);
-        self.empty.set_margin_start(covers.left);
-        self.empty.set_margin_end(covers.right);
+        self.empty.set_margin_start(start);
+        self.empty.set_margin_end(end);
         for (_, page) in self.pages.borrow().iter() {
             cover(page, covers);
         }

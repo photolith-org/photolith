@@ -588,21 +588,17 @@ fn a_change_of_language_says_the_published_texts_again() {
 }
 
 #[test]
-fn the_layout_mirrors_when_text_runs_from_right_to_left() {
+fn the_dock_keeps_its_order_and_turns_its_arrows_when_text_runs_from_right_to_left() {
     let mut scenario = Scenario::new();
-    // whether the tools stand at the window's left
-    let tools_at_left = |scenario: &Scenario| {
+    // the tools stand first, and their button points toward the documents
+    let arrow = |scenario: &Scenario| {
         let layout = scenario.app.board().layout().state;
-        let tools = |columns: &[photolith_app::ColumnEntry]| {
-            columns
-                .iter()
-                .any(|column| matches!(column.holds, photolith_app::Holds::Tools { .. }))
-        };
-        assert_ne!(tools(&layout.left), tools(&layout.right));
-        tools(&layout.left)
+        let tools = layout.start[0].clone();
+        assert!(matches!(tools.holds, photolith_app::Holds::Tools { .. }));
+        tools.toggle.icon
     };
     scenario.settle();
-    assert!(tools_at_left(&scenario));
+    assert_eq!(arrow(&scenario), "chevrons-right");
     scenario.send(Command::EnvironmentChange {
         environment: Environment {
             direction: photolith_app::Direction::RightToLeft,
@@ -610,7 +606,7 @@ fn the_layout_mirrors_when_text_runs_from_right_to_left() {
         },
     });
     scenario.settle();
-    assert!(!tools_at_left(&scenario));
+    assert_eq!(arrow(&scenario), "chevrons-left");
 }
 
 #[test]

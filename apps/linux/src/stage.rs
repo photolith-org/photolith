@@ -4,7 +4,8 @@
 //! Window stage layout: full-window document backdrop underneath top/bottom
 //! bars, dock columns, document tabs, and the drag drop mark.
 //!
-//! Dock sides arrive from the core in screen order, so nothing here mirrors.
+//! GTK mirrors no layout of the app's own: `sides` puts the start columns at the right in
+//! right-to-left text.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -45,17 +46,17 @@ pub(crate) struct Column {
 
 #[derive(Default)]
 pub(crate) struct Docks {
-    pub(crate) left: Vec<Column>,
-    pub(crate) right: Vec<Column>,
+    pub(crate) start: Vec<Column>,
+    pub(crate) end: Vec<Column>,
     pub(crate) top: Vec<Column>,
     pub(crate) bottom: Vec<Column>,
 }
 
 impl Docks {
     fn widgets(&self) -> impl Iterator<Item = &gtk::Widget> {
-        self.left
+        self.start
             .iter()
-            .chain(&self.right)
+            .chain(&self.end)
             .chain(&self.top)
             .chain(&self.bottom)
             .flat_map(|column| std::iter::once(&column.widget).chain(&column.handle))
@@ -121,7 +122,7 @@ mod imp {
             (least, least, -1, -1)
         }
 
-        fn allocate(&self, _widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
+        fn allocate(&self, widget: &gtk::Widget, width: i32, height: i32, _baseline: i32) {
             let pieces = self.pieces.borrow();
             let Some((pieces, ground)) = pieces.as_ref() else {
                 return;
@@ -143,7 +144,7 @@ mod imp {
             let (start, end) = (top + beside(&bars.top), foot - beside(&bars.bottom));
             let mut panels = Vec::new();
             let [left, right, mut upper, lower] =
-                place_docks(&docks, width, (start, end), &mut panels);
+                place_docks(&docks, widget.direction(), width, (start, end), &mut panels);
             let wide = (right - left).max(0);
             // Document tabs supply the top rounded corners when visible.
             let corner = CARD_RADIUS;
@@ -198,7 +199,7 @@ mod imp {
                 let bars = bars.map(least).max().unwrap_or(0);
                 self.row(None).max(bars)
             } else {
-                let sides = columns(&docks.left).chain(columns(&docks.right));
+                let sides = columns(&docks.start).chain(columns(&docks.end));
                 let sides = sides.map(|side| least(&side.widget)).max().unwrap_or(0);
                 self.above_and_below() + sides.max(self.stack(None))
             }
@@ -209,8 +210,8 @@ mod imp {
         fn row(&self, without: Option<&gtk::Widget>) -> i32 {
             let (pieces, docks) = (self.pieces.borrow(), self.docks.borrow());
             let least = |piece: &gtk::Widget| least(piece, gtk::Orientation::Horizontal, -1);
-            let sides: i32 = columns(&docks.left)
-                .chain(columns(&docks.right))
+            let sides: i32 = columns(&docks.start)
+                .chain(columns(&docks.end))
                 .filter(|side| Some(&side.widget) != without)
                 .map(|side| least(&side.widget) + GAP)
                 .sum();
@@ -253,7 +254,7 @@ mod imp {
         pub(super) fn room_for(&self, column: &gtk::Widget, width: i32, height: i32) -> i32 {
             let docks = self.docks.borrow();
             let holds = |side: &[Column]| side.iter().any(|placed| placed.widget == *column);
-            if holds(&docks.left) || holds(&docks.right) {
+            if holds(&docks.start) || holds(&docks.end) {
                 width - self.row(Some(column)) - GAP
             } else if holds(&docks.top) || holds(&docks.bottom) {
                 height - self.above_and_below() - self.stack(Some(column)) - GAP
@@ -276,6 +277,7 @@ mod imp {
     /// Allocates side then top/bottom dock columns; returns remaining `[left, right, top, bottom]`.
     fn place_docks(
         docks: &Docks,
+        direction: gtk::TextDirection,
         width: i32,
         (start, end): (i32, i32),
         panels: &mut Vec<Area>,
@@ -292,8 +294,9 @@ mod imp {
                 bottom: CARD_RADIUS,
             });
         };
+        let [at_left, at_right] = sides(docks, direction);
         let mut left = GAP;
-        for column in columns(&docks.left) {
+        for column in at_left {
             let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
             panel(&column.widget, left, start, wide, tall);
             left += wide;
@@ -301,7 +304,7 @@ mod imp {
             left += GAP;
         }
         let mut right = width - GAP;
-        for column in columns(&docks.right).rev() {
+        for column in at_right {
             let wide = least(&column.widget, gtk::Orientation::Horizontal, -1);
             right -= wide;
             panel(&column.widget, right, start, wide, tall);
@@ -325,6 +328,16 @@ mod imp {
             column.place_handle(left, lower, wide, GAP);
         }
         [left, right, upper, lower]
+    }
+
+    /// The columns at the window's left and at its right, each from the window's edge inward.
+    fn sides(docks: &Docks, direction: gtk::TextDirection) -> [Vec<&Column>; 2] {
+        let start = columns(&docks.start).collect();
+        let end = columns(&docks.end).rev().collect();
+        match direction {
+            gtk::TextDirection::Rtl => [end, start],
+            _ => [start, end],
+        }
     }
 
     fn shown(pieces: &[gtk::Widget]) -> impl DoubleEndedIterator<Item = &gtk::Widget> {
