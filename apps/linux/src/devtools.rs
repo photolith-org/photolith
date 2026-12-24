@@ -213,9 +213,9 @@ fn step(name: &str, board: &photolith::Board) -> Option<Command> {
     let layout = board.layout().state;
     let column = |wanted: fn(&Holds) -> bool| {
         layout
-            .left
+            .start
             .iter()
-            .chain(&layout.right)
+            .chain(&layout.end)
             .chain(&layout.top)
             .chain(&layout.bottom)
             .find(|column| wanted(&column.holds))
@@ -334,9 +334,6 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
             } else if name == "right-to-left" {
                 // Simulate an RTL locale without loading translations.
                 gtk::Widget::set_default_direction(gtk::TextDirection::Rtl);
-                bridge::send(Command::EnvironmentChange {
-                    environment: crate::services::environment(),
-                });
             } else if let Some(command) = bridge::read(|board| step(name, board)).flatten() {
                 bridge::send(command);
             }

@@ -174,17 +174,18 @@ pub(crate) fn settled() -> bool {
     idle && drawn
 }
 
+pub(crate) fn report_environment() {
+    send(Command::EnvironmentChange {
+        environment: services::environment(),
+    });
+}
+
 fn follow_environment() {
-    let report = || {
-        send(Command::EnvironmentChange {
-            environment: services::environment(),
-        });
-    };
     let style = adw::StyleManager::default();
-    style.connect_dark_notify(move |_| report());
-    style.connect_high_contrast_notify(move |_| report());
+    style.connect_dark_notify(|_| report_environment());
+    style.connect_high_contrast_notify(|_| report_environment());
     if let Some(settings) = gtk::Settings::default() {
-        settings.connect_gtk_enable_animations_notify(move |_| report());
-        settings.connect_gtk_xft_dpi_notify(move |_| report());
+        settings.connect_gtk_enable_animations_notify(|_| report_environment());
+        settings.connect_gtk_xft_dpi_notify(|_| report_environment());
     }
 }

@@ -52,7 +52,7 @@ fn shape(app: &App) -> Vec<Vec<String>> {
             format!("{fold:?} {size:?} {groups:?}")
         }
     };
-    [&layout.left, &layout.right, &layout.top, &layout.bottom]
+    [&layout.start, &layout.end, &layout.top, &layout.bottom]
         .map(|side| side.iter().map(column).collect())
         .into()
 }
@@ -60,7 +60,7 @@ fn shape(app: &App) -> Vec<Vec<String>> {
 fn open_column(app: &App) -> (ColumnId, GroupEntry) {
     let layout = app.board().layout().state;
     layout
-        .right
+        .end
         .iter()
         .find_map(|column| match &column.holds {
             Holds::Panels {
@@ -163,7 +163,7 @@ fn the_restored_dock_can_be_rearranged() {
 /// The sizes the layout publishes for column `id` and for `group` in it.
 fn sizes_of(app: &App, id: ColumnId, group: GroupId) -> (u32, u32) {
     let layout = app.board().layout().state;
-    let column = [&layout.left, &layout.right, &layout.top, &layout.bottom]
+    let column = [&layout.start, &layout.end, &layout.top, &layout.bottom]
         .into_iter()
         .flatten()
         .find(|column| column.id == id)

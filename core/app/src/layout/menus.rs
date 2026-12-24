@@ -3,26 +3,26 @@
 
 //! Context menus for dock columns, panel groups, and resize handles.
 
-use super::{Around, Course, Fold};
-use super::{Resizable, Way};
+use super::{Flanks, Fold, Heading, Resizable, Way};
 use crate::catalog::Catalog;
-use crate::command::Command;
+use crate::command::{Command, Direction};
 use crate::menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode};
 use crate::text::Message;
 use crate::workspace::{Column, ColumnId, DockItem, DockPlace, Edge, Group, Holding};
 
 pub(super) struct Menus<'a> {
     columns: Vec<(ColumnId, &'a [Group])>,
-    around: Around,
-    catalog: &'a Catalog,
+    pub(super) direction: Direction,
+    pub(super) catalog: &'a Catalog,
 }
 
+/// Where a column stands: its place on an edge, counted outward from the documents.
 #[derive(Clone, Copy)]
 pub(super) struct Spot {
     pub(super) edge: Edge,
     pub(super) index: usize,
     pub(super) count: usize,
-    pub(super) course: Course,
+    pub(super) direction: Direction,
 }
 
 impl Spot {
@@ -30,6 +30,48 @@ impl Spot {
         DockPlace::Column {
             edge: self.edge,
             index: self.index,
+        }
+    }
+
+    pub(super) fn flanks(self) -> Flanks {
+        let inner = self.place();
+        let outer = DockPlace::Column {
+            edge: self.edge,
+            index: self.index + 1,
+        };
+        if self.edge.leads() {
+            Flanks {
+                before: outer,
+                after: inner,
+            }
+        } else {
+            Flanks {
+                before: inner,
+                after: outer,
+            }
+        }
+    }
+
+    /// The way from the documents to the column.
+    pub(super) const fn outward(self) -> Heading {
+        match (self.edge, self.direction) {
+            (Edge::Start, Direction::LeftToRight) | (Edge::End, Direction::RightToLeft) => {
+                Heading::Left
+            }
+            (Edge::End, Direction::LeftToRight) | (Edge::Start, Direction::RightToLeft) => {
+                Heading::Right
+            }
+            (Edge::Top, _) => Heading::Up,
+            (Edge::Bottom, _) => Heading::Down,
+        }
+    }
+
+    /// The way the column's groups follow one another.
+    pub(super) const fn onward(self) -> Heading {
+        match (self.edge, self.direction) {
+            (Edge::Start | Edge::End, _) => Heading::Down,
+            (_, Direction::LeftToRight) => Heading::Right,
+            (_, Direction::RightToLeft) => Heading::Left,
         }
     }
 }
@@ -57,7 +99,7 @@ impl<'a> GroupSpot<'a> {
 impl<'a> Menus<'a> {
     pub(super) fn new(
         columns: impl Iterator<Item = &'a Column>,
-        around: Around,
+        direction: Direction,
         catalog: &'a Catalog,
     ) -> Self {
         let columns = columns
@@ -68,7 +110,7 @@ impl<'a> Menus<'a> {
             .collect();
         Self {
             columns,
-            around,
+            direction,
             catalog,
         }
     }
@@ -193,12 +235,13 @@ impl<'a> Menus<'a> {
         let item = DockItem::Group { group: group.id };
         let (column, index, count) = (at.column, at.index, at.groups.len());
         let within = |index: Option<usize>| index.map(|index| DockPlace::Group { column, index });
-        // named by the way each move goes on screen
-        let (toward_start, toward_end) = match (at.spot.edge, at.spot.course) {
-            (Edge::Start | Edge::End, _) => (Message::DockUp {}, Message::DockDown {}),
-            (_, Course::Forward) => (Message::DockLeft {}, Message::DockRight {}),
-            (_, Course::Backward) => (Message::DockRight {}, Message::DockLeft {}),
+        let named = |heading| match heading {
+            Heading::Up => Message::DockUp {},
+            Heading::Down => Message::DockDown {},
+            Heading::Left => Message::DockLeft {},
+            Heading::Right => Message::DockRight {},
         };
+        let onward = at.spot.onward();
         let (before, after) = neighbors(self.columns.iter(), |(id, _)| *id == column);
         let join = |other: Option<&(ColumnId, &[Group])>| {
             other.map(|(column, groups)| DockPlace::Group {
@@ -210,8 +253,8 @@ impl<'a> Menus<'a> {
         let later = within((index + 1 < count).then_some(index + 2));
         vec![
             vec![
-                self.step("group-earlier", &toward_start, item, earlier),
-                self.step("group-later", &toward_end, item, later),
+                self.step("group-earlier", &named(onward.back()), item, earlier),
+                self.step("group-later", &named(onward), item, later),
             ],
             vec![
                 self.step(
@@ -237,14 +280,19 @@ impl<'a> Menus<'a> {
             DockItem::Group { .. } => "group",
             DockItem::Column { .. } => "column",
         };
+        let (left, right) = match self.direction {
+            Direction::LeftToRight => (Edge::Start, Edge::End),
+            Direction::RightToLeft => (Edge::End, Edge::Start),
+        };
         [
-            ("left", Message::DockBesideLeft {}, self.around.left),
-            ("right", Message::DockBesideRight {}, self.around.right),
-            ("above", Message::DockAbove {}, self.around.top),
-            ("below", Message::DockBelow {}, self.around.bottom),
+            ("left", Message::DockBesideLeft {}, left),
+            ("right", Message::DockBesideRight {}, right),
+            ("above", Message::DockAbove {}, Edge::Top),
+            ("below", Message::DockBelow {}, Edge::Bottom),
         ]
         .into_iter()
-        .map(|(side, name, place)| {
+        .map(|(side, name, edge)| {
+            let place = DockPlace::against_documents(edge);
             let to = (Some(place) != here).then_some(place);
             self.step(&format!("{prefix}-{side}"), &name, item, to)
         })
@@ -255,12 +303,18 @@ impl<'a> Menus<'a> {
         self.node(id, name, to.map(|to| Command::DockMove { item, to }))
     }
 
-    pub(super) fn resize(&self, part: Resizable, keys: [&str; 2]) -> Vec<Vec<MenuNode>> {
+    /// The menu of a handle that makes `part` larger when it moves toward `larger`.
+    pub(super) fn resize(&self, part: Resizable, larger: Heading) -> Vec<Vec<MenuNode>> {
         let steps = [
-            ("larger", Message::DockLarger {}, Way::Larger),
-            ("smaller", Message::DockSmaller {}, Way::Smaller),
+            ("larger", Message::DockLarger {}, Way::Larger, larger),
+            (
+                "smaller",
+                Message::DockSmaller {},
+                Way::Smaller,
+                larger.back(),
+            ),
         ];
-        let items = steps.into_iter().zip(keys).map(|((id, name, way), key)| {
+        let items = steps.map(|(id, name, way, toward)| {
             MenuNode::Item(MenuItem {
                 id: id.to_owned(),
                 name: self.catalog.text(&name),
@@ -268,7 +322,7 @@ impl<'a> Menus<'a> {
                     primary: false,
                     shift: false,
                     alt: false,
-                    key: key.to_owned(),
+                    key: toward.key().to_owned(),
                 }],
                 enabled: true,
                 command: None,
@@ -276,7 +330,7 @@ impl<'a> Menus<'a> {
                 checked: None,
             })
         });
-        vec![items.collect()]
+        vec![Vec::from(items)]
     }
 
     fn item(&self, id: &str, name: &Message, command: Command) -> MenuNode {
@@ -329,7 +383,7 @@ mod tests {
     }
 
     fn columns(layout: &LayoutState) -> Vec<&ColumnEntry> {
-        [&layout.left, &layout.right, &layout.top, &layout.bottom]
+        [&layout.start, &layout.end, &layout.top, &layout.bottom]
             .into_iter()
             .flatten()
             .collect()
@@ -526,6 +580,29 @@ mod tests {
         assert_eq!(goes(plain, "column-right"), Some(Edge::End));
         assert_eq!(goes(mirrored, "column-left"), Some(Edge::End));
         assert_eq!(goes(mirrored, "column-right"), Some(Edge::Start));
+    }
+
+    #[test]
+    fn previous_and_next_follow_reading_in_either_direction() {
+        let steps = |direction| {
+            let layout = layout::desktop(&Workspace::default(), direction, &Catalog::new(&[]));
+            let mut found = Vec::new();
+            for column in columns(&layout) {
+                if let Holds::Panels { groups, .. } = &column.holds {
+                    for panel in groups.iter().flat_map(|group| &group.panels) {
+                        items(&panel.menu, &mut found);
+                    }
+                }
+            }
+            found
+                .into_iter()
+                .filter(|item| item.id.contains("previous") || item.id.contains("next"))
+                .map(|item| item.command.clone())
+                .collect::<Vec<_>>()
+        };
+        let plain = steps(Direction::LeftToRight);
+        assert!(plain.iter().any(Option::is_some));
+        assert_eq!(steps(Direction::RightToLeft), plain);
     }
 
     #[test]

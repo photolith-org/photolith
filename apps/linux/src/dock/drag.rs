@@ -16,6 +16,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 use photolith::{Bounds, Chip, Command, DockItem, Landing, LayoutState, Mark as Shown, Pointer};
 
+use super::from_start;
 use crate::bridge;
 use crate::canvas::{narrow, rect};
 use crate::icon;
@@ -85,9 +86,10 @@ impl Drag {
             let (area, space) = (area.upcast_ref::<gtk::Widget>().downgrade(), space.clone());
             Rc::new(move |layout: &LayoutState, item, x: f64, y: f64| {
                 let at = graphene::Point::new(narrow(x), narrow(y));
-                let at = area.upgrade()?.compute_point(&space.upgrade()?, &at)?;
+                let space = space.upgrade()?;
+                let at = area.upgrade()?.compute_point(&space, &at)?;
                 let pointer = Pointer {
-                    x: f64::from(at.x()),
+                    x: from_start(&space, f64::from(at.x()), 0.0),
                     y: f64::from(at.y()),
                 };
                 find(layout, item, pointer)
@@ -223,7 +225,8 @@ impl Mark {
     fn show(&self, shown: Option<(Shown, gtk::Widget)>) {
         let here = shown.and_then(|(shown, from)| {
             let moved = |bounds: Bounds| {
-                let corner = graphene::Point::new(narrow(bounds.x), narrow(bounds.y));
+                let left = from_start(&from, bounds.x, bounds.width);
+                let corner = graphene::Point::new(narrow(left), narrow(bounds.y));
                 let corner = from.compute_point(self, &corner)?;
                 Some(Bounds {
                     x: f64::from(corner.x()),

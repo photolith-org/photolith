@@ -15,7 +15,7 @@ use std::sync::Arc;
 use adw::prelude::*;
 use gtk::{glib, graphene};
 use photolith::{
-    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, Course, DockItem, DockSizes,
+    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, DockItem, DockSizes,
     DockWords, Fold, GroupEntry, GroupId, GroupShape, Holds, Lanes, LayoutState, Panel, PanelEntry,
     StageShape, TabGap, TabRow, Text, Toggle,
 };
@@ -37,8 +37,8 @@ use crate::toolstrip::ToolStrip;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flank {
-    Left,
-    Right,
+    Start,
+    End,
     Top,
     Bottom,
 }
@@ -46,30 +46,24 @@ enum Flank {
 impl Flank {
     fn runs(self) -> gtk::Orientation {
         match self {
-            Self::Left | Self::Right => gtk::Orientation::Vertical,
+            Self::Start | Self::End => gtk::Orientation::Vertical,
             Self::Top | Self::Bottom => gtk::Orientation::Horizontal,
         }
     }
 
     fn after_documents(self) -> bool {
-        matches!(self, Self::Right | Self::Bottom)
+        matches!(self, Self::End | Self::Bottom)
     }
 
+    /// The side of the screen the documents are on. GTK's popovers do not mirror theirs.
     fn toward_documents(self) -> gtk::PositionType {
-        match self {
-            Self::Left => gtk::PositionType::Right,
-            Self::Right => gtk::PositionType::Left,
-            Self::Top => gtk::PositionType::Bottom,
-            Self::Bottom => gtk::PositionType::Top,
+        let mirrored = gtk::Widget::default_direction() == gtk::TextDirection::Rtl;
+        match (self, mirrored) {
+            (Self::Top, _) => gtk::PositionType::Bottom,
+            (Self::Bottom, _) => gtk::PositionType::Top,
+            (Self::Start, false) | (Self::End, true) => gtk::PositionType::Right,
+            (Self::End, false) | (Self::Start, true) => gtk::PositionType::Left,
         }
-    }
-}
-
-/// The direction of a column's own boxes, so its parts and groups follow its course.
-fn direction(course: Course) -> gtk::TextDirection {
-    match course {
-        Course::Forward => gtk::TextDirection::Ltr,
-        Course::Backward => gtk::TextDirection::Rtl,
     }
 }
 
@@ -165,12 +159,12 @@ impl Dock {
                     .filter_map(|(column, widget)| {
                         Some(ColumnBounds {
                             column: *column,
-                            bounds: measured(widget.compute_bounds(space)?),
+                            bounds: measured(widget.compute_bounds(space)?, space),
                         })
                     })
                     .collect();
                 let shape = StageShape {
-                    documents: measured(stage.documents()),
+                    documents: measured(stage.documents(), space),
                     columns,
                 };
                 layout.landing_on_stage(&shape, f64::from(GAP), pointer)
@@ -288,8 +282,8 @@ impl Dock {
             sizes: layout.sizes,
         };
         self.stage.set_docks(Docks {
-            left: build.side(&layout.left, Flank::Left),
-            right: build.side(&layout.right, Flank::Right),
+            start: build.side(&layout.start, Flank::Start),
+            end: build.side(&layout.end, Flank::End),
             top: build.side(&layout.top, Flank::Top),
             bottom: build.side(&layout.bottom, Flank::Bottom),
         });
@@ -324,9 +318,9 @@ struct Content {
 
 fn all_columns(layout: &LayoutState) -> impl Iterator<Item = &ColumnEntry> {
     layout
-        .left
+        .start
         .iter()
-        .chain(&layout.right)
+        .chain(&layout.end)
         .chain(&layout.top)
         .chain(&layout.bottom)
 }
@@ -419,7 +413,6 @@ impl Build<'_> {
         let panel = panel(
             &[bar.clone().upcast(), slots, tools.foot().clone().upcast()],
             runs,
-            column.course,
         );
         Built {
             panel,
@@ -438,7 +431,6 @@ impl Build<'_> {
             .vexpand(true)
             .hexpand(true)
             .build();
-        body.set_direction(direction(column.course));
         let mut handles = Vec::new();
         let mut landings = Vec::new();
         for (index, entry) in groups.iter().enumerate() {
@@ -463,7 +455,7 @@ impl Build<'_> {
         resize::groups(&body, &layout, handles, self.sizes);
         let bar = self.bar(column.id, &fold, flank, true);
         Built {
-            panel: panel(&[bar.clone().upcast(), body.upcast()], runs, column.course),
+            panel: panel(&[bar.clone().upcast(), body.upcast()], runs),
             bar,
             layout: Some(layout),
             landings,
@@ -474,13 +466,12 @@ impl Build<'_> {
         let unfold = toggle(&column.toggle);
         let runs = flank.runs();
         let icons = gtk::Box::new(runs, 0);
-        icons.set_direction(direction(column.course));
         let mut landings = Vec::new();
         for (index, group) in groups.iter().enumerate() {
             if index > 0 {
                 icons.append(&gtk::Separator::new(across(runs)));
             }
-            let (widget, landing) = self.icon_group(group, flank, column.course);
+            let (widget, landing) = self.icon_group(group, flank);
             icons.append(&widget);
             landings.push(landing);
         }
@@ -489,7 +480,6 @@ impl Build<'_> {
             panel: panel(
                 &[bar.clone().upcast(), scroller(&icons, runs).upcast()],
                 runs,
-                column.course,
             ),
             bar,
             layout: None,
@@ -497,18 +487,12 @@ impl Build<'_> {
         }
     }
 
-    fn icon_group(
-        &self,
-        group: &GroupEntry,
-        flank: Flank,
-        course: Course,
-    ) -> (gtk::Widget, Landing) {
+    fn icon_group(&self, group: &GroupEntry, flank: Flank) -> (gtk::Widget, Landing) {
         let icons = gtk::Box::builder()
             .orientation(flank.runs())
             .spacing(PADDING)
             .css_classes([class::ROW])
             .build();
-        icons.set_direction(direction(course));
         for panel in &group.panels {
             let heading = gtk::Label::builder()
                 .label(panel.name.as_str())
@@ -655,7 +639,6 @@ impl Build<'_> {
             .spacing(PADDING)
             .css_classes([class::ROW])
             .build();
-        bar.set_direction(gtk::TextDirection::Ltr);
         if wide {
             let grip = match way {
                 gtk::Orientation::Horizontal => "grip-horizontal",
@@ -665,9 +648,6 @@ impl Build<'_> {
                 .icon_name(icon::named(grip))
                 .css_classes(["dimmed", class::GRIP])
                 .build();
-            // its alignment is a screen side, as the bar's order is; it does not take the bar's
-            // direction by itself
-            grip.set_direction(gtk::TextDirection::Ltr);
             // Keep the toggle button at the outer window edge and the drag grip opposite it.
             let (first, last, toward): (&gtk::Widget, &gtk::Widget, _) = if flank.after_documents()
             {
@@ -714,7 +694,10 @@ struct ColumnTarget {
 impl ColumnTarget {
     fn shape(&self) -> Option<ColumnShape> {
         let area = self.area.upgrade()?;
-        let bounds = |widget: &gtk::Widget| widget.compute_bounds(&area).map(measured);
+        let bounds = |widget: &gtk::Widget| {
+            let bounds = widget.compute_bounds(&area)?;
+            Some(measured(bounds, &area))
+        };
         let groups = self
             .landings
             .iter()
@@ -748,7 +731,7 @@ impl ColumnTarget {
                 let at = graphene::Point::new(narrow(gap.x), 0.0);
                 let at = tabs.widget().compute_point(area, &at)?;
                 Some(TabGap {
-                    x: f64::from(at.x()),
+                    x: from_start(area, f64::from(at.x()), 0.0),
                     ..gap
                 })
             })
@@ -756,12 +739,23 @@ impl ColumnTarget {
     }
 }
 
-fn measured(bounds: graphene::Rect) -> Bounds {
+/// `bounds` within `area`, as the core counts them.
+fn measured(bounds: graphene::Rect, area: &impl IsA<gtk::Widget>) -> Bounds {
+    let width = f64::from(bounds.width());
     Bounds {
-        x: f64::from(bounds.x()),
+        x: from_start(area, f64::from(bounds.x()), width),
         y: f64::from(bounds.y()),
-        width: f64::from(bounds.width()),
+        width,
         height: f64::from(bounds.height()),
+    }
+}
+
+/// Turns the place of something `width` wide within `area` from GTK's count, from the left, to
+/// the core's, from the side where reading starts, and back.
+fn from_start(area: &impl IsA<gtk::Widget>, x: f64, width: f64) -> f64 {
+    match area.direction() {
+        gtk::TextDirection::Rtl => f64::from(area.width()) - x - width,
+        _ => x,
     }
 }
 
@@ -800,15 +794,14 @@ impl GroupView {
     }
 }
 
-/// A column's card, holding `parts` from its start along the way its `course` runs.
-fn panel(parts: &[gtk::Widget], runs: gtk::Orientation, course: Course) -> gtk::Box {
+/// A column's card, holding `parts` along the way it `runs`.
+fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
     // `.card` supplies libadwaita's surface edge (hairline/shadow, high-contrast ring).
     let panel = gtk::Box::builder()
         .orientation(runs)
         .css_classes([class::PANEL, "card"])
         .overflow(gtk::Overflow::Hidden)
         .build();
-    panel.set_direction(direction(course));
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
             panel.append(&gtk::Separator::new(across(runs)));
@@ -863,9 +856,9 @@ fn detach(widget: &impl IsA<gtk::Widget>) {
 fn shape(layout: &LayoutState) -> LayoutState {
     let mut shape = layout.clone();
     for column in shape
-        .left
+        .start
         .iter_mut()
-        .chain(&mut shape.right)
+        .chain(&mut shape.end)
         .chain(&mut shape.top)
         .chain(&mut shape.bottom)
     {

@@ -128,7 +128,11 @@ pub(super) fn column(
         let at = pointer(drag, 0.0, 0.0, way).unwrap_or_default();
         from.set((size, most, at));
     });
-    let sign = if flank.after_documents() { -1.0 } else { 1.0 };
+    // a column grows toward the documents
+    let sign = match flank.toward_documents() {
+        gtk::PositionType::Left | gtk::PositionType::Top => -1.0,
+        _ => 1.0,
+    };
     let size_at = move |drag: &gtk::GestureDrag, dx: f64, dy: f64| {
         let (size, most, at) = start.get();
         let moved = pointer(drag, dx, dy, way).map_or(0.0, |now| now - at);

@@ -7,10 +7,10 @@ use photolith::Topic;
 use photolith_scenario::Scenario;
 use serde_json::Value;
 
-/// The open panel column at the window's right: its id, its width, and its first group's id
+/// The open panel column at the documents' end: its id, its width, and its first group's id
 /// and height.
 fn open_column(layout: &Value) -> Option<(u64, u64, u64, u64)> {
-    layout["state"]["state"]["right"]
+    layout["state"]["state"]["end"]
         .as_array()?
         .iter()
         .find(|column| column["holds"]["fold"] == "open")

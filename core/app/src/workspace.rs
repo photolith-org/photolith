@@ -47,6 +47,11 @@ impl Edge {
     pub(crate) const fn runs_down(self) -> bool {
         !matches!(self, Self::Top | Self::Bottom)
     }
+
+    /// Whether the columns on this edge come before the documents in reading order.
+    pub(crate) const fn leads(self) -> bool {
+        matches!(self, Self::Start | Self::Top)
+    }
 }
 
 /// Tool strip button column count.
@@ -105,6 +110,13 @@ pub enum DockPlace {
         /// Target column index.
         index: usize,
     },
+}
+
+impl DockPlace {
+    /// A new column on `edge`, against the documents.
+    pub(crate) const fn against_documents(edge: Edge) -> Self {
+        Self::Column { edge, index: 0 }
+    }
 }
 
 /// Panels at first and after a reset: image editors' usual default without online

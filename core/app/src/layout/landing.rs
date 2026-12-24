@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Dock drag-and-drop hit testing, drop indicators, and drag previews.
-
-use std::borrow::Cow;
+//!
+//! Every position is counted from the side where reading starts: from the left, and in
+//! right-to-left languages from the right.
 
 use serde::{Deserialize, Serialize};
 
-use super::{ColumnEntry, Course, GroupEntry, Holds, LayoutState};
+use super::{ColumnEntry, GroupEntry, Holds, LayoutState};
 use crate::text::Text;
 use crate::toolbox::TOOLS_ICON;
-use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId};
+use crate::workspace::{ColumnId, DockItem, DockPlace, Edge, GroupId};
 
 /// Share of the documents' size along each side where a dropped column lands. Chosen:
 /// an easy target that leaves their middle, where nothing lands, wide.
@@ -24,10 +25,10 @@ const ZONE: f64 = 16.0;
 /// 2-pixel focus ring, so it reads at a glance.
 const LINE: f64 = 3.0;
 
-/// Rectangle in device-independent pixels in the caller's widget coordinate space.
+/// Rectangle in device-independent pixels within the widget measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
-    /// Left edge.
+    /// The edge nearer the start, counted from the widget's start.
     pub x: f64,
     /// Top edge.
     pub y: f64,
@@ -39,8 +40,9 @@ pub struct Bounds {
 
 impl Bounds {
     fn contains(self, at: Pointer) -> bool {
-        (self.x..self.x + self.width).contains(&at.x)
-            && (self.y..self.y + self.height).contains(&at.y)
+        // both ends, as counting from the right puts the first pixel at the far one
+        (self.x..=self.x + self.width).contains(&at.x)
+            && (self.y..=self.y + self.height).contains(&at.y)
     }
 
     fn span(self, runs: Runs) -> (f64, f64) {
@@ -49,33 +51,15 @@ impl Bounds {
             Runs::Across => (self.x, self.x + self.width),
         }
     }
-
-    /// The rectangle as a mirror along the middle of an area `width` wide shows it.
-    fn mirrored(self, width: f64) -> Self {
-        Self {
-            x: width - self.x - self.width,
-            ..self
-        }
-    }
 }
 
 /// Pointer coordinates in device-independent pixels relative to the queried widget.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pointer {
-    /// Horizontal offset from left edge.
+    /// Offset from the widget's start.
     pub x: f64,
     /// Vertical offset from top edge.
     pub y: f64,
-}
-
-impl Pointer {
-    /// The point as a mirror along the middle of an area `width` wide shows it.
-    fn mirrored(self, width: f64) -> Self {
-        Self {
-            x: width - self.x,
-            ..self
-        }
-    }
 }
 
 /// Measured column geometry in column-local device-independent pixels.
@@ -87,40 +71,8 @@ pub struct ColumnShape {
     pub width: f64,
     /// Column height.
     pub height: f64,
-    /// Panel group bounds from the column's start (empty for the tool strip).
+    /// Panel group bounds in reading order (empty for the tool strip).
     pub groups: Vec<GroupShape>,
-}
-
-impl ColumnShape {
-    /// The column as a mirror along its middle shows it, where a backward column runs forward.
-    fn mirrored(&self) -> Self {
-        let width = self.width;
-        let groups = self
-            .groups
-            .iter()
-            .map(|group| GroupShape {
-                group: group.group,
-                bounds: group.bounds.mirrored(width),
-                tabs: group.tabs.as_ref().map(|row| TabRow {
-                    bounds: row.bounds.mirrored(width),
-                    gaps: row
-                        .gaps
-                        .iter()
-                        .map(|gap| TabGap {
-                            x: width - gap.x,
-                            ..*gap
-                        })
-                        .collect(),
-                }),
-            })
-            .collect();
-        Self {
-            column: self.column,
-            width,
-            height: self.height,
-            groups,
-        }
-    }
 }
 
 /// Measured stage geometry in stage-local device-independent pixels.
@@ -166,7 +118,7 @@ pub struct TabRow {
 pub struct TabGap {
     /// Target tab index in the group's panel list.
     pub index: usize,
-    /// Horizontal position in column-local device-independent pixels.
+    /// Offset from the column's start in device-independent pixels.
     pub x: f64,
 }
 
@@ -197,24 +149,6 @@ pub enum Mark {
     },
 }
 
-impl Mark {
-    /// The mark as a mirror along the middle of an area `width` wide shows it.
-    fn mirrored(self, width: f64) -> Self {
-        match self {
-            Self::Line { bounds } => Self::Line {
-                bounds: bounds.mirrored(width),
-            },
-            Self::Ring {
-                bounds,
-                width: line,
-            } => Self::Ring {
-                bounds: bounds.mirrored(width),
-                width: line,
-            },
-        }
-    }
-}
-
 /// Drag-preview badge content.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chip {
@@ -242,14 +176,6 @@ enum Spot {
     Between(usize),
     Tabs(usize),
     Into(usize),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Left,
-    Right,
-    Top,
-    Bottom,
 }
 
 impl LayoutState {
@@ -312,25 +238,17 @@ impl LayoutState {
     ) -> Option<Landing> {
         let (entry, runs) = self.column(shape.column)?;
         let grouped = !self.is_tools(item);
-        let width = shape.width;
         let whole = Bounds {
             x: 0.0,
             y: 0.0,
-            width,
+            width: shape.width,
             height: shape.height,
         };
-        // asked as measured: a mirror turns a span's open and closed ends round
         if !whole.contains(at) {
             return None;
         }
-        // a backward column is read in its mirror image, where it runs forward
-        let (seen, at) = match entry.course {
-            Course::Forward => (Cow::Borrowed(shape), at),
-            Course::Backward => (Cow::Owned(shape.mirrored()), at.mirrored(width)),
-        };
-        let shape: &ColumnShape = &seen;
         let line = |bounds| Mark::Line { bounds };
-        let landing = match spot(shape, runs, grouped, at)? {
+        Some(match spot(shape, runs, grouped, at)? {
             Spot::Beside(order) => {
                 let to = match order {
                     Order::Before => entry.flanks.before,
@@ -382,13 +300,6 @@ impl LayoutState {
                     },
                 }
             }
-        };
-        Some(match entry.course {
-            Course::Forward => landing,
-            Course::Backward => Landing {
-                mark: landing.mark.mirrored(width),
-                ..landing
-            },
         })
     }
 
@@ -396,7 +307,7 @@ impl LayoutState {
     /// the edges of `stage.documents` or inside inter-column `gap` gutters (device-independent pixels).
     #[must_use]
     pub fn landing_on_stage(&self, stage: &StageShape, gap: f64, at: Pointer) -> Option<Landing> {
-        if let Some(landing) = self.landing_by_documents(stage.documents, gap, at) {
+        if let Some(landing) = Self::landing_by_documents(stage.documents, gap, at) {
             return Some(landing);
         }
         stage
@@ -421,13 +332,13 @@ impl LayoutState {
             height,
         } = placed.bounds;
         let (across, along, start, thickness, run) = match runs {
-            Runs::Down => (at.x, at.y, x, width, y..y + height),
-            Runs::Across => (at.y, at.x, y, height, x..x + width),
+            Runs::Down => (at.x, at.y, x, width, y..=y + height),
+            Runs::Across => (at.y, at.x, y, height, x..=x + width),
         };
         if !run.contains(&along) {
             return None;
         }
-        let (order, distance) = if across < start {
+        let (order, distance) = if across <= start {
             (Order::Before, start - across)
         } else if across >= start + thickness {
             (Order::After, across - start - thickness)
@@ -458,15 +369,15 @@ impl LayoutState {
         Some((distance, Landing { to, mark }))
     }
 
-    fn landing_by_documents(&self, documents: Bounds, gap: f64, at: Pointer) -> Option<Landing> {
+    fn landing_by_documents(documents: Bounds, gap: f64, at: Pointer) -> Option<Landing> {
         let Bounds {
-            x: left,
+            x: start,
             y: top,
             width,
             height,
         } = documents;
-        let before = |start: f64| start - gap / 2.0 - LINE / 2.0;
-        let after = |end: f64| end + gap / 2.0 - LINE / 2.0;
+        let before = |edge: f64| edge - gap / 2.0 - LINE / 2.0;
+        let after = |edge: f64| edge + gap / 2.0 - LINE / 2.0;
         let upright = |x| Bounds {
             x,
             y: top,
@@ -474,25 +385,26 @@ impl LayoutState {
             height,
         };
         let lying = |y| Bounds {
-            x: left,
+            x: start,
             y,
             width,
             height: LINE,
         };
-        let (to, bounds) = match side(documents, at)? {
-            Side::Left => (self.around.left, upright(before(left))),
-            Side::Right => (self.around.right, upright(after(left + width))),
-            Side::Top => (self.around.top, lying(before(top))),
-            Side::Bottom => (self.around.bottom, lying(after(top + height))),
+        let edge = nearest(documents, at)?;
+        let bounds = match edge {
+            Edge::Start => upright(before(start)),
+            Edge::End => upright(after(start + width)),
+            Edge::Top => lying(before(top)),
+            Edge::Bottom => lying(after(top + height)),
         };
         Some(Landing {
-            to,
+            to: DockPlace::against_documents(edge),
             mark: Mark::Line { bounds },
         })
     }
 
     fn columns(&self) -> impl Iterator<Item = (&ColumnEntry, Runs)> {
-        let down = self.left.iter().chain(&self.right).map(|c| (c, Runs::Down));
+        let down = self.start.iter().chain(&self.end).map(|c| (c, Runs::Down));
         let across = self
             .top
             .iter()
@@ -621,35 +533,36 @@ fn beside(shape: &ColumnShape, runs: Runs, gap: f64, order: Order) -> Bounds {
     }
 }
 
-fn side(documents: Bounds, at: Pointer) -> Option<Side> {
+/// The edge of the documents whose reach `at` is in, the nearest one at a corner.
+fn nearest(documents: Bounds, at: Pointer) -> Option<Edge> {
     if !documents.contains(at) {
         return None;
     }
     let across = (at.x - documents.x) / documents.width;
     let down = (at.y - documents.y) / documents.height;
     let near = [
-        (across, Side::Left),
-        (1.0 - across, Side::Right),
-        (down, Side::Top),
-        (1.0 - down, Side::Bottom),
+        (across, Edge::Start),
+        (1.0 - across, Edge::End),
+        (down, Edge::Top),
+        (1.0 - down, Edge::Bottom),
     ];
     near.into_iter()
         .filter(|(distance, _)| *distance < DOCUMENTS_REACH)
         .min_by(|(one, _), (other, _)| one.total_cmp(other))
-        .map(|(_, side)| side)
+        .map(|(_, edge)| edge)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         Bounds, ColumnBounds, ColumnShape, GroupShape, LINE, Landing, Mark, Order, Pointer, Runs,
-        Side, Spot, StageShape, TabGap, TabRow, beside, boundary, side, spot,
+        Spot, StageShape, TabGap, TabRow, boundary, nearest, spot,
     };
     use crate::catalog::Catalog;
     use crate::command::Direction;
     use crate::layout::tests::with_columns_above_and_below;
     use crate::layout::{Holds, LayoutState, desktop};
-    use crate::workspace::{ColumnId, DockItem, DockPlace, GroupId, Workspace};
+    use crate::workspace::{ColumnId, DockItem, DockPlace, Edge, GroupId, Workspace};
 
     fn bounds(x: f64, y: f64, width: f64, height: f64) -> Bounds {
         Bounds {
@@ -744,12 +657,12 @@ mod tests {
     #[test]
     fn a_column_lying_across_turns_every_spot_with_it() {
         // above the documents: 800 wide, 200 high, its bar 40 wide at its
-        // left, groups side by side, tabs along their tops
-        let group = |left: f64| GroupShape {
+        // start, groups side by side, tabs along their tops
+        let group = |start: f64| GroupShape {
             group: GroupId(1),
-            bounds: bounds(left, 0.0, 380.0, 200.0),
+            bounds: bounds(start, 0.0, 380.0, 200.0),
             tabs: Some(TabRow {
-                bounds: bounds(left, 0.0, 380.0, 40.0),
+                bounds: bounds(start, 0.0, 380.0, 40.0),
                 gaps: Vec::new(),
             }),
         };
@@ -765,7 +678,7 @@ mod tests {
         assert_eq!(spot_at(200.0, 5.0), Some(Spot::Beside(Order::Before)));
         assert_eq!(spot_at(200.0, 30.0), Some(Spot::Tabs(0)));
         assert_eq!(spot_at(200.0, 195.0), Some(Spot::Beside(Order::After)));
-        // groups part along its run, left to right
+        // groups part along its run
         assert_eq!(spot_at(415.0, 100.0), Some(Spot::Between(1)));
         assert_eq!(spot_at(600.0, 100.0), Some(Spot::Into(1)));
     }
@@ -795,15 +708,15 @@ mod tests {
     #[test]
     fn the_documents_take_a_column_at_the_side_the_pointer_is_nearest() {
         let documents = bounds(100.0, 50.0, 1000.0, 500.0);
-        assert_eq!(side(documents, at(120.0, 300.0)), Some(Side::Left));
-        assert_eq!(side(documents, at(1080.0, 300.0)), Some(Side::Right));
-        assert_eq!(side(documents, at(600.0, 60.0)), Some(Side::Top));
-        assert_eq!(side(documents, at(600.0, 540.0)), Some(Side::Bottom));
+        assert_eq!(nearest(documents, at(120.0, 300.0)), Some(Edge::Start));
+        assert_eq!(nearest(documents, at(1080.0, 300.0)), Some(Edge::End));
+        assert_eq!(nearest(documents, at(600.0, 60.0)), Some(Edge::Top));
+        assert_eq!(nearest(documents, at(600.0, 540.0)), Some(Edge::Bottom));
         // the middle, and outside, take nothing
-        assert_eq!(side(documents, at(600.0, 300.0)), None);
-        assert_eq!(side(documents, at(50.0, 300.0)), None);
+        assert_eq!(nearest(documents, at(600.0, 300.0)), None);
+        assert_eq!(nearest(documents, at(50.0, 300.0)), None);
         // a corner goes to the side nearer in shares of their size
-        assert_eq!(side(documents, at(110.0, 70.0)), Some(Side::Left));
+        assert_eq!(nearest(documents, at(110.0, 70.0)), Some(Edge::Start));
     }
 
     fn layout() -> LayoutState {
@@ -815,7 +728,7 @@ mod tests {
     }
 
     fn open_column(layout: &LayoutState) -> ColumnShape {
-        let entry = &layout.right[1];
+        let entry = &layout.end[1];
         let Holds::Panels { groups, .. } = &entry.holds else {
             panic!("the open column holds panels");
         };
@@ -827,7 +740,7 @@ mod tests {
 
     fn tools(layout: &LayoutState) -> DockItem {
         DockItem::Column {
-            column: layout.left[0].id,
+            column: layout.start[0].id,
         }
     }
 
@@ -843,7 +756,7 @@ mod tests {
         assert_eq!(
             landing,
             Some(Landing {
-                to: layout.right[1].flanks.before,
+                to: layout.end[1].flanks.before,
                 mark: Mark::Line {
                     bounds: bounds(-4.5, 0.0, 3.0, 600.0),
                 },
@@ -863,7 +776,7 @@ mod tests {
             .landing_in_column(layers, &shape, GAP, at(150.0, 200.0))
             .unwrap();
         let first = shape.groups[0].group;
-        let Holds::Panels { groups, .. } = &layout.right[1].holds else {
+        let Holds::Panels { groups, .. } = &layout.end[1].holds else {
             panic!("the open column holds panels");
         };
         assert_eq!(
@@ -901,7 +814,7 @@ mod tests {
         );
         // the tools' own column has no groups to land among
         let strip = ColumnShape {
-            column: layout.left[0].id,
+            column: layout.start[0].id,
             width: 40.0,
             height: 600.0,
             groups: Vec::new(),
@@ -924,7 +837,7 @@ mod tests {
         assert_eq!(
             landing,
             Some(Landing {
-                to: layout.around.top,
+                to: DockPlace::against_documents(Edge::Top),
                 mark: Mark::Line {
                     bounds: bounds(100.0, 45.5, 1000.0, 3.0),
                 },
@@ -934,7 +847,7 @@ mod tests {
         assert_eq!(
             landing.map(|landing| (landing.to, landing.mark)),
             Some((
-                layout.around.right,
+                DockPlace::against_documents(Edge::End),
                 Mark::Line {
                     bounds: bounds(1101.5, 50.0, 3.0, 500.0),
                 },
@@ -952,7 +865,7 @@ mod tests {
     #[test]
     fn in_the_gap_beside_a_column_a_part_lands_beside_it_as_at_its_edge() {
         let layout = layout();
-        let (history, open) = (&layout.right[0], &layout.right[1]);
+        let (history, open) = (&layout.end[0], &layout.end[1]);
         // the documents, then the folded column 40 wide, then the open one,
         // a 6 gap before each, in the stage's pixels
         let place = |column, x, width| ColumnBounds {
@@ -1001,8 +914,14 @@ mod tests {
         // between the documents and the first column: where the documents'
         // own side puts it
         let landing = layout.landing_on_stage(&stage, GAP, at(855.0, 400.0));
-        assert_eq!(landing.map(|landing| landing.to), Some(layout.around.right));
-        assert_eq!(layout.around.right, history.flanks.before);
+        assert_eq!(
+            landing.map(|landing| landing.to),
+            Some(DockPlace::against_documents(Edge::End))
+        );
+        assert_eq!(
+            DockPlace::against_documents(Edge::End),
+            history.flanks.before
+        );
         // further than a gap from any column, or past its ends, nothing
         assert_eq!(
             layout.landing_on_stage(&stage, GAP, at(1250.0, 400.0)),
@@ -1012,12 +931,49 @@ mod tests {
     }
 
     #[test]
+    fn a_gap_takes_a_part_up_to_the_column_and_to_its_ends() {
+        let layout = with_columns_above_and_below(Direction::RightToLeft);
+        let (history, above) = (&layout.end[0], &layout.top[0]);
+        let stage = StageShape {
+            documents: bounds(100.0, 300.0, 400.0, 400.0),
+            columns: vec![
+                ColumnBounds {
+                    column: history.id,
+                    bounds: bounds(506.0, 50.0, 40.0, 700.0),
+                },
+                ColumnBounds {
+                    column: above.id,
+                    bounds: bounds(100.0, 50.0, 400.0, 200.0),
+                },
+            ],
+        };
+        let land = |x, y| {
+            let landing = layout.landing_on_stage(&stage, GAP, at(x, y));
+            landing.map(|landing| landing.to)
+        };
+        let beside_history = Some(history.flanks.before);
+        assert_eq!(land(503.0, 60.0), beside_history);
+        // where the gap meets the column, and at the column's foot
+        assert_eq!(land(506.0, 60.0), beside_history);
+        assert_eq!(land(503.0, 750.0), beside_history);
+        // a lying column's far end
+        assert_eq!(land(500.0, 253.0), Some(above.flanks.after));
+        // the documents' far edge, with nothing beside them
+        let alone = documents_only(stage.documents);
+        let landing = layout.landing_on_stage(&alone, GAP, at(500.0, 500.0));
+        assert_eq!(
+            landing.map(|landing| landing.to),
+            Some(DockPlace::against_documents(Edge::End))
+        );
+    }
+
+    #[test]
     fn a_drag_shows_what_moves() {
         let layout = layout();
         let tools = layout.chip(tools(&layout)).unwrap();
         assert_eq!(tools.icons, ["move"]);
-        assert_eq!(tools.name, layout.left[0].name);
-        let Holds::Panels { groups, .. } = &layout.right[1].holds else {
+        assert_eq!(tools.name, layout.start[0].name);
+        let Holds::Panels { groups, .. } = &layout.end[1].holds else {
             panic!("the open column holds panels");
         };
         let group = layout
@@ -1041,97 +997,50 @@ mod tests {
     }
 
     #[test]
-    fn a_backward_column_takes_a_drop_as_its_mirror_image_would() {
-        let layout = with_columns_above_and_below(Direction::RightToLeft);
-        let entry = &layout.bottom[0];
-        let Holds::Panels { groups, .. } = &entry.holds else {
-            panic!("the column below holds panels");
-        };
-        // laid out from the right: its first group on the right, its second on the left, each
-        // with its tab at its right end and the gaps measured from there
-        let group = |group, x: f64| GroupShape {
-            group,
-            bounds: bounds(x, 0.0, 300.0, 300.0),
-            tabs: Some(TabRow {
-                bounds: bounds(x, 0.0, 300.0, 40.0),
-                gaps: vec![
-                    TabGap {
-                        index: 0,
-                        x: x + 300.0,
-                    },
-                    TabGap {
-                        index: 1,
-                        x: x + 220.0,
-                    },
-                ],
-            }),
-        };
-        let shape = ColumnShape {
-            column: entry.id,
-            width: 600.0,
-            height: 300.0,
-            groups: vec![group(groups[0].id, 300.0), group(groups[1].id, 0.0)],
-        };
+    fn a_part_lands_the_same_whichever_way_text_runs() {
+        let [plain, mirrored] =
+            [Direction::LeftToRight, Direction::RightToLeft].map(with_columns_above_and_below);
         let history = DockItem::Panel {
             panel: crate::layout::Panel::History,
         };
-        let land = |x, y| layout.landing_in_column(history, &shape, GAP, at(x, y));
-        let between = |index, x| {
-            Some(Landing {
-                to: DockPlace::Group {
-                    column: entry.id,
-                    index,
-                },
-                mark: Mark::Line {
-                    bounds: bounds(x, 0.0, LINE, 300.0),
-                },
-            })
-        };
-        // before the first group at the right end, after the last at the left one, its very first
-        // pixel too; between the two from either side of their seam
-        assert_eq!(land(595.0, 150.0), between(0, 598.5));
-        assert_eq!(land(5.0, 150.0), between(2, -1.5));
-        assert_eq!(land(0.0, 150.0), between(2, -1.5));
-        assert_eq!(land(305.0, 150.0), between(1, 298.5));
-        assert_eq!(land(295.0, 150.0), between(1, 298.5));
-        // just past its right end: nowhere
-        assert_eq!(land(600.0, 150.0), None);
-        // near its long sides beside it, the line as long as the column
-        for (y, order, to) in [
-            (5.0, Order::Before, entry.flanks.before),
-            (295.0, Order::After, entry.flanks.after),
-        ] {
-            let mark = Mark::Line {
-                bounds: beside(&shape, Runs::Across, GAP, order),
+        // the column below the documents, 600 wide, its two groups side by side
+        let landings = |layout: &LayoutState| {
+            let entry = &layout.bottom[0];
+            let Holds::Panels { groups, .. } = &entry.holds else {
+                panic!("the column below holds panels");
             };
-            assert_eq!(land(150.0, y), Some(Landing { to, mark }));
-        }
-        // among the first group's tabs at the gap nearest the pointer, marked where it stands
-        assert_eq!(
-            land(530.0, 20.0),
-            Some(Landing {
-                to: DockPlace::Tab {
-                    group: groups[0].id,
-                    index: 1,
-                },
-                mark: Mark::Line {
-                    bounds: bounds(518.5, 0.0, LINE, 40.0),
-                },
-            })
-        );
-        // on the left body into the second group, ringed where it stands
-        assert_eq!(
-            land(150.0, 150.0),
-            Some(Landing {
-                to: DockPlace::Tab {
-                    group: groups[1].id,
-                    index: groups[1].panels.len(),
-                },
-                mark: Mark::Ring {
-                    bounds: bounds(0.0, 0.0, 300.0, 300.0),
-                    width: LINE,
-                },
-            })
-        );
+            let group = |group, start: f64| GroupShape {
+                group,
+                bounds: bounds(start, 0.0, 300.0, 300.0),
+                tabs: None,
+            };
+            let shape = ColumnShape {
+                column: entry.id,
+                width: 600.0,
+                height: 300.0,
+                groups: vec![group(groups[0].id, 0.0), group(groups[1].id, 300.0)],
+            };
+            [5.0, 150.0, 305.0, 450.0, 595.0]
+                .map(|x| layout.landing_in_column(history, &shape, GAP, at(x, 150.0)))
+        };
+        assert!(landings(&plain).iter().all(Option::is_some));
+        assert_eq!(landings(&mirrored), landings(&plain));
+    }
+
+    #[test]
+    fn a_column_takes_a_part_up_to_both_its_edges() {
+        let layout = layout();
+        let shape = open_column(&layout);
+        let flanks = layout.end[1].flanks;
+        let color = DockItem::Panel {
+            panel: crate::layout::Panel::Color,
+        };
+        let land = |x| {
+            let landing = layout.landing_in_column(color, &shape, GAP, at(x, 200.0));
+            landing.map(|landing| landing.to)
+        };
+        assert_eq!(land(0.0), Some(flanks.before));
+        assert_eq!(land(shape.width), Some(flanks.after));
+        assert_eq!(land(shape.width + 1.0), None);
     }
 }
