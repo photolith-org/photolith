@@ -14,8 +14,8 @@ use crate::workspace::{self, Workspace};
 impl Application {
     pub(super) fn key(&mut self, pressed: &KeyPress) {
         let command = self
-            .active
-            .and_then(|document| keymap::command(pressed, document))
+            .shown()
+            .and_then(|open| keymap::command(pressed, open.id))
             .or_else(|| {
                 let tool = self.toolbox.chosen_by(pressed)?;
                 Some(Command::ToolSelect { tool })

@@ -15,7 +15,7 @@ use crate::menu::MenuState;
 use crate::toolbox::ToolsState;
 use crate::topics::{
     CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
-    StatusState, Topic, ViewState,
+    StatusState, Topic, ViewState, WindowState,
 };
 
 /// Change notification delivered through [`Signal`].
@@ -94,6 +94,7 @@ pub struct Board {
     menu: Slot<MenuState>,
     status: Slot<StatusState>,
     tools: Slot<ToolsState>,
+    window: Slot<WindowState>,
     frames: RwLock<HashMap<DocumentId, Arc<Frame>>>,
     signal: Signal,
 }
@@ -113,12 +114,13 @@ impl Board {
             menu: Slot::default(),
             status: Slot::default(),
             tools: Slot::default(),
+            window: Slot::default(),
             frames: RwLock::default(),
             signal,
         }
     }
 
-    /// Open documents and active tab.
+    /// The documents, and the one in front.
     #[must_use]
     pub fn documents(&self) -> Published<DocumentsState> {
         self.documents.read()
@@ -178,7 +180,7 @@ impl Board {
         self.menu.read()
     }
 
-    /// Status bar readout state.
+    /// The zoom and the size of the document in front.
     #[must_use]
     pub fn status(&self) -> Published<StatusState> {
         self.status.read()
@@ -188,6 +190,12 @@ impl Board {
     #[must_use]
     pub fn tools(&self) -> Published<ToolsState> {
         self.tools.read()
+    }
+
+    /// The window's size, and what the page about the app says.
+    #[must_use]
+    pub fn window(&self) -> Published<WindowState> {
+        self.window.read()
     }
 
     /// Latest rendered [`Frame`] for `document`, if available.
@@ -255,6 +263,11 @@ impl Board {
     pub(crate) fn publish_tools(&self, state: ToolsState) {
         self.tools.write(state);
         (self.signal)(Change::Topic(Topic::Tools));
+    }
+
+    pub(crate) fn publish_window(&self, state: WindowState) {
+        self.window.write(state);
+        (self.signal)(Change::Topic(Topic::Window));
     }
 
     pub(crate) fn publish_frame(&self, document: DocumentId, frame: Option<Frame>) {

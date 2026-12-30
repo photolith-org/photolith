@@ -36,40 +36,39 @@ pub use appearance::{AppearanceState, Mode, TokenEntry, TokenValue};
 pub use board::{Board, Change, Published, Signal};
 pub use catalog::Catalog;
 pub use command::{
-    Command, Corner, Covered, Direction, DocumentId, Environment, FileToken, JobId, Position,
-    StepSize, Ticket, Toward, TypedZoom, ZoomChange,
+    Command, Corner, Direction, DocumentId, Environment, FileToken, JobId, Position, StepSize,
+    Ticket, Toward, TypedZoom, ZoomChange,
 };
 pub use error::Error;
 pub use input::{
     InputEvent, KeyLayout, KeyPress, Modifiers, NamedKey, Phase, Pinch, Scroll, ScrollUnit,
 };
 pub use layout::{
-    Bounds, Chip, ColumnBounds, ColumnEntry, ColumnShape, Design, DockSizes, DockWords, Flanks,
-    Fold, GroupEntry, GroupShape, Holds, Landing, LayoutState, Mark, Panel, PanelEntry, Pointer,
-    Region, RegionEntry, Resizable, Side, SizeChange, SizeRange, StageShape, TabGap, TabRow,
-    Toggle, Want, Way, fit_tabs, share_length, tabs_width,
+    Bounds, ColumnEntry, ColumnShape, DockShape, DockWords, Flanks, Fold, GroupEntry, GroupShape,
+    Holds, Landing, LayoutState, Mark, Panel, PanelEntry, Pointer, TabGap, TabRow, Turn, turns,
 };
 pub use logging::log_to;
-pub use menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode, MenuState};
+pub use menu::{Ask, Chord, Key, MenuEntry, MenuItem, MenuNode, MenuState};
 pub use panics::log_panics;
 pub use photolith_pixels::{Point, Rect};
 pub use photolith_render::{
-    Area, CheckerPattern, Filter, Frame, FrameState, GlassTile, GridId, Layer, LayerTile, Pixels,
-    ScreenTile, ScreenTileCoord, TileKey, Viewport,
+    Area, CheckerPattern, Filter, Frame, FrameState, GridId, Layer, LayerTile, Pixels, ScreenTile,
+    ScreenTileCoord, TileKey, Viewport,
 };
 pub use preferences::PreferenceValue;
 pub use serialized::{
-    AreaData, CheckerData, FilterData, FrameData, FrameStateData, GlassData, LayerData, RectData,
-    Snapshot, TileData, TileHandle, TopicState,
+    AreaData, CheckerData, FilterData, FrameData, FrameStateData, LayerData, RectData, Snapshot,
+    TileData, TileHandle, TopicState,
 };
 pub use services::{Clock, Files, LogSink, Place, Store, SystemClock};
 pub use text::{Bytes, Message, Percent, Text};
-pub use toolbox::{ControlEntry, Foot, SlotEntry, SwatchEntry, Tool, ToolEntry, ToolsState};
+pub use toolbox::{ControlEntry, SlotEntry, SwatchEntry, Tool, ToolColors, ToolEntry, ToolsState};
 pub use topics::{
-    ColorEntry, ColorLook, CommandEntry, CommandsState, DocumentEntry, DocumentsState, EmptyState,
-    JobEntry, JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticesState,
-    PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesState, Rejection,
-    RejectionEntry, RejectionsState, ScrollSpan, StatusState, Topic, ViewEntry, ViewState,
-    WorkEntry, ZoomEntry,
+    AboutInfo, ColorEntry, ColorLook, CommandEntry, CommandsState, DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH, DocumentEntry, DocumentsState, EmptyState, FilesToOpen, JobEntry,
+    JobKind, JobState, JobsState, NoticeEntry, NoticeId, NoticeKind, NoticesState, OpenedType,
+    PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesFound, PreferencesSearch,
+    PreferencesState, Rejection, RejectionEntry, RejectionsState, ScrollSpan, StatusState, Topic,
+    ViewEntry, ViewState, WindowColors, WindowGeometry, WindowState, WorkEntry, ZoomEntry,
 };
 pub use workspace::{ColumnId, DockItem, DockPlace, Edge, GroupId, Lanes};

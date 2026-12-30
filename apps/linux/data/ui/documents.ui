@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<interface>
+  <template class="PhotolithDocuments" parent="AdwBin">
+    <property name="child">
+      <object class="GtkOverlay">
+        <property name="child">
+          <object class="GtkStack" id="stack">
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">empty</property>
+                <property name="child">
+                  <object class="AdwStatusPage" id="empty">
+                    <property name="child">
+                      <object class="GtkBox" id="actions">
+                        <property name="orientation">vertical</property>
+                        <property name="halign">center</property>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkStackPage">
+                <property name="name">documents</property>
+                <property name="child">
+                  <object class="AdwTabView" id="view"/>
+                </property>
+              </object>
+            </child>
+          </object>
+        </property>
+        <child type="overlay">
+          <object class="GtkRevealer" id="dropping">
+            <property name="can-target">false</property>
+            <property name="transition-type">crossfade</property>
+            <property name="child">
+              <object class="AdwBin">
+                <style>
+                  <class name="drop-area"/>
+                </style>
+                <property name="child">
+                  <object class="AdwStatusPage" id="drop">
+                    <style>
+                      <class name="drop"/>
+                    </style>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+        </child>
+      </object>
+    </property>
+  </template>
+</interface>

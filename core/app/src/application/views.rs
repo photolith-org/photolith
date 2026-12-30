@@ -11,16 +11,15 @@ use std::time::Duration;
 
 use photolith_pixels::{Point, Rect};
 use photolith_render::{
-    Checker, CheckerPattern, Filter, Frame, FrameState, GUTTER, GlassTile, GridId, Layer,
-    LayerTile, Margins, Placement, RenderError, SCREEN_TILE, ScreenGrid, ScreenTile,
-    ScreenTileCoord, Span, Spot, TileKey, View, Viewport, ViewportSize, Zoom, level_at,
-    moving_level, produce,
+    Checker, CheckerPattern, Filter, Frame, FrameState, GUTTER, GridId, Layer, LayerTile,
+    Placement, RenderError, SCREEN_TILE, ScreenGrid, ScreenTile, ScreenTileCoord, Span, Spot,
+    TileKey, View, Viewport, ViewportSize, Zoom, level_at, moving_level, produce,
 };
 
 use super::documents::percent;
 use super::{Application, Hold, Input, Levels, Motion, Open, Screen, bad};
 use crate::actor::Mailbox;
-use crate::command::{Corner, Covered, DocumentId, Position, StepSize, Toward, ZoomChange};
+use crate::command::{Corner, DocumentId, Position, StepSize, Toward, ZoomChange};
 use crate::input::{InputEvent, Phase, Pinch, Scroll, ScrollUnit, Wheel};
 use crate::open::render_error;
 use crate::pool::{Pool, Urgency};
@@ -55,7 +54,7 @@ pub(super) enum Pace {
     /// A whole notch, zoom key, menu zoom, or resize while fitted: still at once, unless more come
     /// within `SETTLE`.
     Step(Spot),
-    /// Fit, 100%, a typed zoom, or a change of what covers the view: still at once.
+    /// Fit, 100% or a typed zoom: still at once.
     Jump,
     /// The gesture ended: still at once.
     End,
@@ -223,7 +222,6 @@ impl Open {
     /// The screen of `grid`, of any kind.
     fn screen_mut(&mut self, grid: GridId) -> Option<&mut Screen> {
         std::iter::once(&mut self.base)
-            .chain(std::iter::once(&mut self.glass))
             .chain(&mut self.exact)
             .chain(&mut self.earlier)
             .chain(self.levels.grids.values_mut())
@@ -302,10 +300,11 @@ impl Application {
         toward: Toward,
         size: StepSize,
     ) -> Result<(), Rejection> {
-        let view = self.find(document)?.view;
+        let open = self.find(document)?;
+        let (view, scale) = (open.view, open.scale);
         let [horizontal, vertical] = view.spans();
         let length = |span: Span| match size {
-            StepSize::Screenful => screenful(span.page),
+            StepSize::Screenful => screenful(span.page, scale),
             StepSize::Small => small(view.zoom()),
         };
         // a step brings a side into view, so the canvas moves away from it
@@ -331,39 +330,24 @@ impl Application {
         &mut self,
         document: DocumentId,
         size: ViewportSize,
+        scale: f64,
     ) -> Result<(), Rejection> {
-        let open = self.find(document)?;
+        self.place(document)?;
+        let Some(open) = self.find_mut(document) else {
+            // still opening: it will fit this size
+            (self.viewport, self.scale) = (size, scale);
+            return Ok(());
+        };
+        // the checkerboard's squares follow the scale, even where the size in device pixels stays
+        open.dirty |= open.scale.total_cmp(&scale).is_ne();
+        open.scale = scale;
         let view = match open.hold {
-            Hold::Fit => View::fit_clear_of(open.document.canvas(), size, self.covered),
+            Hold::Fit => View::fit(open.document.canvas(), size),
             Hold::Free => open.view.resized(size),
         };
         let hold = open.hold;
-        self.viewport = size;
+        (self.viewport, self.scale) = (size, scale);
         self.change_view(document, view, hold, Some(Pace::Step(view.center())))
-    }
-
-    pub(super) fn cover(
-        &mut self,
-        document: DocumentId,
-        covered: Covered,
-    ) -> Result<(), Rejection> {
-        let margins = Margins {
-            top: covered.top,
-            bottom: covered.bottom,
-            left: covered.left,
-            right: covered.right,
-        };
-        let open = self.find(document)?;
-        let (view, hold) = match open.hold {
-            Hold::Fit => (
-                View::fit_clear_of(open.document.canvas(), open.view.viewport(), margins),
-                Hold::Fit,
-            ),
-            Hold::Free => (open.view.covered(margins), Hold::Free),
-        };
-        self.covered = margins;
-        // a jump, as a resize sent with it would otherwise make the pair a burst
-        self.change_view(document, view, hold, Some(Pace::Jump))
     }
 
     pub(super) fn input(&mut self, document: DocumentId, events: &[InputEvent]) {
@@ -387,7 +371,7 @@ impl Application {
                     (view.panned(at.x - from.x, at.y - from.y), None)
                 }
                 InputEvent::Scroll(scroll) => (
-                    scrolled(view, wheel, &mut open.notches, &scroll),
+                    scrolled(view, wheel, &mut open.notches, &scroll, open.scale),
                     Some(scroll_pace(&scroll)),
                 ),
                 InputEvent::ScrollEnd => (view, Some(Pace::End)),
@@ -571,7 +555,6 @@ impl Application {
     /// Publishes a changed active frame and trims levels to their cap; once it is complete,
     /// drops what stood in and asks ahead.
     pub(super) fn publish_frames(&mut self) {
-        let checker = self.tokens.checker();
         let cap = self.level_cap();
         let mut evicted = Vec::new();
         let mut dropped = Vec::new();
@@ -587,7 +570,7 @@ impl Application {
             if Some(open.id) != self.active {
                 continue;
             }
-            let mut frame = frame(open, checker, cap);
+            let mut frame = frame(open, self.tokens.checker(open.scale), cap);
             let trimmed = evict(&mut open.levels, cap);
             if !trimmed.is_empty() {
                 frame.keep.retain(|key| open.made(key));
@@ -645,8 +628,8 @@ fn scroll_pace(scroll: &Scroll) -> Pace {
         y: scroll.at.y,
     };
     match scroll.unit {
-        ScrollUnit::Wheel if scroll.dy.fract() == 0.0 => Pace::Step(at),
-        ScrollUnit::Wheel | ScrollUnit::Surface => Pace::Gesture(at),
+        ScrollUnit::Wheel { .. } if scroll.dy.fract() == 0.0 => Pace::Step(at),
+        ScrollUnit::Wheel { .. } | ScrollUnit::Surface => Pace::Gesture(at),
     }
 }
 
@@ -942,17 +925,11 @@ fn frame(open: &mut Open, checker: Checker, cap: usize) -> Frame {
     let base_keys = open.base.made.keys().map(|&coord| key(&open.base, coord));
     keep.extend(base_keys.filter(|key| !listed.contains(key)));
 
-    let glass = open.glass.made.values().next().map(|tile| GlassTile {
-        key: key(&open.glass, ScreenTileCoord { x: 0, y: 0 }),
-        area: placement.glass_area(&open.glass.shape),
-        tile: tile.clone(),
-    });
     Frame {
         layers,
         canvas: placement.canvas(),
         checker: pattern(checker, placement.canvas()),
         keep,
-        glass,
         state,
     }
 }
@@ -977,23 +954,18 @@ fn pattern(checker: Checker, canvas: Rect<Viewport>) -> CheckerPattern {
 /// editors' step as measured (0030).
 const NOTCH_ZOOM: f64 = 1.1;
 
-/// Touchpad scroll distance in device pixels per 2x zoom change. Chosen to feel like
+/// Touchpad scroll distance in device-independent pixels per 2x zoom change. Chosen to feel like
 /// the platform's image viewers.
 const PIXELS_PER_DOUBLING: f64 = 200.0;
 
-/// Device pixels of a screenful still in view after Shift and a notch scroll past it: the
-/// leading editors' overlap as measured (0030).
+/// Device-independent pixels of a screenful still in view after Shift and a notch scroll past it:
+/// the leading editors' overlap as measured (0030).
 const OVERLAP: f64 = 16.0;
 
-/// Device pixels a wheel notch scrolls along a visible `page` of that many: the page to the
-/// power 2/3, GTK's step for its scrolled views, which takes the page in logical pixels.
-fn notch(page: f64) -> f64 {
-    page.powf(2.0 / 3.0)
-}
-
-/// Device pixels Shift and a wheel notch, or a page key, scroll along a visible `page` of that many.
-fn screenful(page: f64) -> f64 {
-    (page - OVERLAP).max(0.0)
+/// Device pixels Shift and a wheel notch, or a page key, scroll along a visible `page` of that many
+/// at a display's `scale`.
+fn screenful(page: f64, scale: f64) -> f64 {
+    (page - OVERLAP * scale).max(0.0)
 }
 
 /// Document pixels Shift and a page key scroll: the leading editors' "10 units", measured as
@@ -1008,7 +980,7 @@ fn small(zoom: Zoom) -> f64 {
 /// Alt gives a scroll the role `wheel` does not, Ctrl turns it sideways, and Shift makes a wheel
 /// notch's step a screenful or the next zoom stop (0030). `notches` keeps what part of a notch
 /// Shift has not yet turned into a stop.
-fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll) -> View {
+fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll, scale: f64) -> View {
     let Scroll {
         unit,
         dx,
@@ -1021,7 +993,7 @@ fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll) -> Vie
         Wheel::Zooms => !modifiers.alt,
     };
     // a touchpad's motion has no notches to make bigger
-    let bigger = modifiers.shift && unit == ScrollUnit::Wheel;
+    let bigger = modifiers.shift && matches!(unit, ScrollUnit::Wheel { .. });
     let anchor = Spot { x: at.x, y: at.y };
     if zooms && bigger {
         return view.zoomed(stopped(view.zoom(), notches, dy), anchor);
@@ -1031,8 +1003,8 @@ fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll) -> Vie
     if zooms {
         // only the motion up and down zooms
         let factor = match unit {
-            ScrollUnit::Wheel => NOTCH_ZOOM.powf(-dy),
-            ScrollUnit::Surface => (-dy / PIXELS_PER_DOUBLING).exp2(),
+            ScrollUnit::Wheel { .. } => NOTCH_ZOOM.powf(-dy),
+            ScrollUnit::Surface => (-dy / (PIXELS_PER_DOUBLING * scale)).exp2(),
         };
         // only a zoom past the largest overflows
         let zoom = Zoom::clamped(view.zoom().factor() * factor).unwrap_or(Zoom::MAX);
@@ -1044,11 +1016,17 @@ fn scrolled(view: View, wheel: Wheel, notches: &mut f64, scroll: &Scroll) -> Vie
         (dx, dy)
     };
     let (across, down) = match unit {
-        ScrollUnit::Wheel => {
-            let step: fn(f64) -> f64 = if bigger { screenful } else { notch };
+        ScrollUnit::Wheel { .. } if bigger => {
             let [horizontal, vertical] = view.spans();
-            (across * step(horizontal.page), down * step(vertical.page))
+            (
+                across * screenful(horizontal.page, scale),
+                down * screenful(vertical.page, scale),
+            )
         }
+        ScrollUnit::Wheel {
+            across: sideways,
+            down: upright,
+        } => (across * sideways, down * upright),
         ScrollUnit::Surface => (across, down),
     };
     // a scroll brings into view what lies further along, so the canvas moves the other way;

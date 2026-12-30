@@ -97,7 +97,7 @@ pub(crate) const TOOLS_ICON: &str = "move";
 /// `(shortcut_letter, &[(tool, label, icon, gate)])`
 type Slot = (Option<char>, &'static [(Tool, Message, &'static str, Gate)]);
 
-/// Slots from the top, as image editors have them.
+/// Slots in their order, as image editors have them.
 const SLOTS: [Slot; 21] = [
     (
         Some('v'),
@@ -498,19 +498,27 @@ const SLOTS: [Slot; 21] = [
 /// Published toolbox state rendered by the tool strip.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolsState {
-    /// Tool slots from top to bottom.
+    /// Accessible name of the tools.
+    pub name: Text,
+    /// Tool slots in their order.
     pub slots: Vec<SlotEntry>,
     /// Currently active tool.
     pub active: Option<Tool>,
+    /// Accessible name of what shows the active tool and its options.
+    pub options: Text,
     /// Accessible indicator label for multi-tool slots.
     pub more: Text,
-    /// Controls anchored below the tool slots.
-    pub foot: Foot,
+    /// The colors that tools paint with.
+    pub colors: ToolColors,
+    /// Quick mask mode toggle.
+    pub quick_mask: ControlEntry,
+    /// Screen mode cycle button.
+    pub screen_mode: ControlEntry,
 }
 
-/// Lower tool-strip controls: color swatches, swap/reset, quick mask, and screen mode.
+/// The foreground and background colors, and what changes both.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Foot {
+pub struct ToolColors {
     /// Foreground color swatch.
     pub foreground: SwatchEntry,
     /// Background color swatch.
@@ -519,13 +527,9 @@ pub struct Foot {
     pub swap: ControlEntry,
     /// Reset swatches to black/white button.
     pub reset: ControlEntry,
-    /// Quick mask mode toggle.
-    pub quick_mask: ControlEntry,
-    /// Screen mode cycle button.
-    pub screen_mode: ControlEntry,
 }
 
-/// Color swatch displayed in the tool strip footer.
+/// A color that tools paint with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwatchEntry {
     /// Encoded sRGB color.
@@ -538,7 +542,7 @@ pub struct SwatchEntry {
     pub available: bool,
 }
 
-/// Auxiliary icon control in the tool strip footer.
+/// A control that goes with the tools.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlEntry {
     /// Localized accessible name.
@@ -685,48 +689,50 @@ impl Toolbox {
             })
             .collect();
         ToolsState {
+            name: catalog.text(&Message::RegionTools {}),
             slots,
             active: Some(self.active),
+            options: catalog.text(&Message::RegionOptions {}),
             more: catalog.text(&Message::ToolMore {}),
-            foot: foot(catalog),
+            colors: ToolColors {
+                foreground: swatch(catalog, &Message::StripForeground {}, [0, 0, 0]),
+                background: swatch(catalog, &Message::StripBackground {}, [255, 255, 255]),
+                swap: control(catalog, &Message::StripSwapColors {}, "swap-colors"),
+                reset: control(catalog, &Message::StripDefaultColors {}, "default-colors"),
+            },
+            quick_mask: control(catalog, &Message::StripQuickMask {}, "quick-mask"),
+            screen_mode: control(catalog, &Message::StripScreenMode {}, "app-window"),
         }
     }
 }
 
-/// The usual default colors until colors can be chosen.
-fn foot(catalog: &Catalog) -> Foot {
-    let words = |name: &Message| {
-        let name = catalog.text(name);
-        let tooltip = catalog.text(&Message::Unavailable {
-            name: name.as_str().to_owned(),
-        });
-        (name, tooltip)
-    };
-    let swatch = |name, srgb| {
-        let (name, tooltip) = words(&name);
-        SwatchEntry {
-            srgb,
-            name,
-            tooltip,
-            available: false,
-        }
-    };
-    let control = |name, icon: &str| {
-        let (name, tooltip) = words(&name);
-        ControlEntry {
-            name,
-            icon: icon.to_owned(),
-            tooltip,
-            available: false,
-        }
-    };
-    Foot {
-        foreground: swatch(Message::StripForeground {}, [0, 0, 0]),
-        background: swatch(Message::StripBackground {}, [255, 255, 255]),
-        swap: control(Message::StripSwapColors {}, "swap-colors"),
-        reset: control(Message::StripDefaultColors {}, "default-colors"),
-        quick_mask: control(Message::StripQuickMask {}, "quick-mask"),
-        screen_mode: control(Message::StripScreenMode {}, "app-window"),
+/// A name and what its tooltip says until the control works.
+fn unavailable(catalog: &Catalog, name: &Message) -> (Text, Text) {
+    let name = catalog.text(name);
+    let tooltip = catalog.text(&Message::Unavailable {
+        name: name.as_str().to_owned(),
+    });
+    (name, tooltip)
+}
+
+/// One of the usual default colors, until colors can be chosen.
+fn swatch(catalog: &Catalog, name: &Message, srgb: [u8; 3]) -> SwatchEntry {
+    let (name, tooltip) = unavailable(catalog, name);
+    SwatchEntry {
+        srgb,
+        name,
+        tooltip,
+        available: false,
+    }
+}
+
+fn control(catalog: &Catalog, name: &Message, icon: &str) -> ControlEntry {
+    let (name, tooltip) = unavailable(catalog, name);
+    ControlEntry {
+        name,
+        icon: icon.to_owned(),
+        tooltip,
+        available: false,
     }
 }
 
@@ -901,19 +907,26 @@ mod tests {
                 assert!(icons.contains_key(*icon), "{tool:?}: {icon}");
             }
         }
-        let foot = Toolbox::default().state(&Catalog::new(&[])).foot;
-        for control in [foot.swap, foot.reset, foot.quick_mask, foot.screen_mode] {
+        let state = Toolbox::default().state(&Catalog::new(&[]));
+        let (swap, reset) = (state.colors.swap, state.colors.reset);
+        for control in [swap, reset, state.quick_mask, state.screen_mode] {
             assert!(icons.contains_key(&control.icon), "{}", control.icon);
         }
     }
 
     #[test]
-    fn the_foot_shows_black_over_white_and_says_none_of_it_works_yet() {
-        let foot = Toolbox::default().state(&Catalog::new(&[])).foot;
-        assert_eq!(foot.foreground.srgb, [0, 0, 0]);
-        assert_eq!(foot.background.srgb, [255, 255, 255]);
-        assert!(!foot.foreground.available && !foot.background.available);
-        for control in [foot.swap, foot.reset, foot.quick_mask, foot.screen_mode] {
+    fn the_colors_are_black_over_white_and_say_that_nothing_changes_them_yet() {
+        let state = Toolbox::default().state(&Catalog::new(&[]));
+        let colors = state.colors;
+        assert_eq!(colors.foreground.srgb, [0, 0, 0]);
+        assert_eq!(colors.background.srgb, [255, 255, 255]);
+        assert!(!colors.foreground.available && !colors.background.available);
+        for control in [
+            colors.swap,
+            colors.reset,
+            state.quick_mask,
+            state.screen_mode,
+        ] {
             assert!(!control.available, "{}", control.icon);
             assert_eq!(control.tooltip.id(), "unavailable");
             assert!(

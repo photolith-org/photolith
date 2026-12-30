@@ -16,6 +16,7 @@ All text comes from the core, as messages. A user interface shows the `Text` it 
    - A whole phrase or sentence, with named values in it, such as `{ $name }`. Never build one out of pieces: word order differs between languages.
    - Anything counted needs a selector for plurals; `size-bytes` has one.
    - The app's name is `{ -app-name }`.
+   - A menu entry can name the letter that chooses it, one of its own, in an attribute: `.access = y`. Without one it gets the first that is free in its menu.
 4. **Show it** with `catalog.text(&Message::...)` where the core builds a topic's state, in a field of type `Text`.
 5. **Say it again when the language changes.** `Application` publishes its topics again then, so text made while a topic is built needs nothing more. State that keeps a text, as jobs and notices do, must also keep its `Message`, and the code that handles the change must make the text again from it.
 

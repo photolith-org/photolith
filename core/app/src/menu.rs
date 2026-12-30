@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Application menu bar and keyboard shortcuts as serializable data.
+//! Application menus and keyboard shortcuts as serializable data.
 //!
 //! Unimplemented items remain present with `enabled: false`.
 
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
 use crate::command::{Command, DocumentId, ZoomChange};
-use crate::layout::{self, Panel, Resizable, Way};
+use crate::layout::{self, Panel};
 use crate::text::{Message, Text};
 use crate::workspace::Workspace;
 
@@ -22,35 +22,44 @@ pub struct Chord {
     pub shift: bool,
     /// Alt / Option modifier.
     pub alt: bool,
-    /// Key name as GDK names keys, such as `o`, `plus`, `F5` or `KP_Add` for the keypad's +.
-    pub key: String,
+    /// The key pressed with them.
+    pub key: Key,
 }
 
-/// UI interaction or measurement required before sending a menu item's command.
+/// A key of a shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Key {
+    /// The key that types this character without Shift, or with it where only that does; letters
+    /// in lower case.
+    Typed(char),
+    /// The keypad's key with this character.
+    Keypad(char),
+    /// A function key, by its number.
+    Function(u8),
+}
+
+/// What the interface asks the user before a menu item's command can be sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Ask {
-    /// Prompt for a file, then send [`Command::DocumentOpen`].
-    FileToOpen,
-    /// Open the preferences dialog backed by the `preferences` topic.
+    /// Prompt for files, then send [`Command::DocumentOpen`] for each.
+    FilesToOpen,
+    /// Show the preferences, from the `preferences` topic.
     Preferences,
-    /// Measure the largest size `part` fits now, and send `dock.resize-column` or
-    /// `dock.resize-group` with a [`layout::SizeChange::Step`] that carries it.
-    Resize {
-        /// Target dock element.
-        part: Resizable,
-        /// Resize direction.
-        way: Way,
-    },
+    /// Show the platform's own page about the app, from `WindowState::about`.
+    About,
+    /// Quit the application.
+    Quit,
 }
 
-/// Top-level application menu bar state.
+/// The application's menus.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuState {
-    /// Accessible name for the menu bar.
+    /// Accessible name of all of them.
     pub name: Text,
     /// Top-level menus in display order.
-    pub bar: Vec<MenuEntry>,
+    pub menus: Vec<MenuEntry>,
 }
 
 /// Menu or submenu containing sectioned entries.
@@ -60,6 +69,8 @@ pub struct MenuEntry {
     pub id: String,
     /// Localized label.
     pub name: Text,
+    /// The place in its name, in characters, of the letter that chooses it.
+    pub access: Option<usize>,
     /// Sections separated by dividers.
     pub sections: Vec<Vec<MenuNode>>,
 }
@@ -74,6 +85,26 @@ pub enum MenuNode {
     Menu(MenuEntry),
 }
 
+impl MenuNode {
+    /// The item, or those of the submenu.
+    #[must_use]
+    pub fn items(&self) -> Vec<&MenuItem> {
+        match self {
+            Self::Item(item) => vec![item],
+            Self::Menu(menu) => menu.items(),
+        }
+    }
+}
+
+impl MenuEntry {
+    /// The items in it and in its submenus.
+    #[must_use]
+    pub fn items(&self) -> Vec<&MenuItem> {
+        let nodes = self.sections.iter().flatten();
+        nodes.flat_map(MenuNode::items).collect()
+    }
+}
+
 /// Single menu item.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MenuItem {
@@ -81,13 +112,15 @@ pub struct MenuItem {
     pub id: String,
     /// Localized label.
     pub name: Text,
+    /// The place in its name, in characters, of the letter that chooses it in its menu.
+    pub access: Option<usize>,
     /// Keyboard shortcuts (first is displayed).
     pub shortcuts: Vec<Chord>,
     /// `true` if currently invocable.
     pub enabled: bool,
     /// Command to dispatch directly when activated.
     pub command: Option<Command>,
-    /// UI prompt or measurement needed instead of direct dispatch.
+    /// What to ask first instead.
     pub ask: Option<Ask>,
     /// Toggle checkmark state for checkable items.
     pub checked: Option<bool>,
@@ -97,25 +130,38 @@ pub struct MenuItem {
 enum Does {
     Open,
     Close,
+    Quit,
     ZoomIn,
     ZoomOut,
     Fit,
     ActualSize,
     ResetWorkspace,
     Preferences,
+    About,
     Later,
+}
+
+/// The document that a menu's items act on: the one in front, or the one the menu is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Front {
+    /// Open or opening.
+    pub(crate) document: Option<DocumentId>,
+    /// The same once it is open.
+    pub(crate) open: Option<DocumentId>,
 }
 
 impl Does {
     const fn ask(self) -> Option<Ask> {
         match self {
-            Self::Open => Some(Ask::FileToOpen),
+            Self::Open => Some(Ask::FilesToOpen),
             Self::Preferences => Some(Ask::Preferences),
+            Self::About => Some(Ask::About),
+            Self::Quit => Some(Ask::Quit),
             _ => None,
         }
     }
 
-    fn command(self, active: Option<DocumentId>) -> Option<Command> {
+    fn command(self, front: Front) -> Option<Command> {
         // keyboard zoom keeps the view's center in place
         let zoom = |document, change| Command::ViewZoom {
             document,
@@ -124,12 +170,20 @@ impl Does {
         };
         match self {
             Self::ResetWorkspace => Some(Command::DockReset),
-            Self::Open | Self::Preferences | Self::Later => None,
-            Self::Close => active.map(|document| Command::DocumentClose { document }),
-            Self::ZoomIn => active.map(|document| zoom(document, ZoomChange::StepIn)),
-            Self::ZoomOut => active.map(|document| zoom(document, ZoomChange::StepOut)),
-            Self::Fit => active.map(|document| Command::ViewFit { document }),
-            Self::ActualSize => active.map(|document| Command::ViewActualSize { document }),
+            Self::Open | Self::Preferences | Self::About | Self::Quit | Self::Later => None,
+            Self::Close => front
+                .document
+                .map(|document| Command::DocumentClose { document }),
+            Self::ZoomIn => front
+                .open
+                .map(|document| zoom(document, ZoomChange::StepIn)),
+            Self::ZoomOut => front
+                .open
+                .map(|document| zoom(document, ZoomChange::StepOut)),
+            Self::Fit => front.open.map(|document| Command::ViewFit { document }),
+            Self::ActualSize => front
+                .open
+                .map(|document| Command::ViewActualSize { document }),
         }
     }
 }
@@ -142,7 +196,7 @@ enum Entry {
     Panels,
 }
 
-const BAR: [(&str, Message, &[&[Entry]]); 10] = [
+const MENUS: [(&str, Message, &[&[Entry]]); 10] = [
     ("file", Message::MenuFile {}, FILE),
     ("edit", Message::MenuEdit {}, EDIT),
     ("image", Message::MenuImage {}, IMAGE),
@@ -209,7 +263,7 @@ const FILE: &[&[Entry]] = &[
         "quit",
         Message::MenuQuit {},
         &["primary q"],
-        Does::Later,
+        Does::Quit,
     )],
 ];
 
@@ -310,7 +364,7 @@ const EDIT: &[&[Entry]] = &[
         Entry::Item(
             "keyboard-shortcuts",
             Message::MenuKeyboardShortcuts {},
-            &["primary alt shift k", "primary question"],
+            &["primary alt shift k", "primary ?"],
             Does::Later,
         ),
         Entry::Item(
@@ -841,7 +895,7 @@ const LAYER: &[&[Entry]] = &[
         Entry::Item(
             "hide-layers",
             Message::MenuHideLayers {},
-            &["primary comma"],
+            &["primary ,"],
             Does::Later,
         ),
         Entry::Menu(
@@ -851,25 +905,25 @@ const LAYER: &[&[Entry]] = &[
                 Entry::Item(
                     "bring-to-front",
                     Message::MenuBringToFront {},
-                    &["primary shift bracketright"],
+                    &["primary shift ]"],
                     Does::Later,
                 ),
                 Entry::Item(
                     "bring-forward",
                     Message::MenuBringForward {},
-                    &["primary bracketright"],
+                    &["primary ]"],
                     Does::Later,
                 ),
                 Entry::Item(
                     "send-backward",
                     Message::MenuSendBackward {},
-                    &["primary bracketleft"],
+                    &["primary ["],
                     Does::Later,
                 ),
                 Entry::Item(
                     "send-to-back",
                     Message::MenuSendToBack {},
-                    &["primary shift bracketleft"],
+                    &["primary shift ["],
                     Does::Later,
                 ),
             ]],
@@ -877,7 +931,7 @@ const LAYER: &[&[Entry]] = &[
         Entry::Item(
             "lock-layers",
             Message::MenuLockLayers {},
-            &["primary slash"],
+            &["primary /"],
             Does::Later,
         ),
     ],
@@ -1201,30 +1255,30 @@ const FILTER: &[&[Entry]] = &[
     ],
 ];
 
-/// Shared by the View menu and the status bar's zoom control.
+/// Shared by the View menu and the menu of the zoom.
 const ZOOM: &[Entry] = &[
     Entry::Item(
         "zoom-in",
         Message::MenuZoomIn {},
-        &["primary plus", "primary equal", "primary KP_Add"],
+        &["primary +", "primary =", "primary keypad +"],
         Does::ZoomIn,
     ),
     Entry::Item(
         "zoom-out",
         Message::MenuZoomOut {},
-        &["primary minus", "primary KP_Subtract"],
+        &["primary -", "primary keypad -"],
         Does::ZoomOut,
     ),
     Entry::Item(
         "fit",
         Message::MenuFit {},
-        &["primary 0", "primary KP_0"],
+        &["primary 0", "primary keypad 0"],
         Does::Fit,
     ),
     Entry::Item(
         "actual-size",
         Message::MenuActualSize {},
-        &["primary 1", "primary KP_1"],
+        &["primary 1", "primary keypad 1"],
         Does::ActualSize,
     ),
 ];
@@ -1263,13 +1317,13 @@ const VIEW: &[&[Entry]] = &[
                 Entry::Item(
                     "show-guides",
                     Message::MenuShowGuides {},
-                    &["primary semicolon"],
+                    &["primary ;"],
                     Does::Later,
                 ),
                 Entry::Item(
                     "show-grid",
                     Message::MenuShowGrid {},
-                    &["primary apostrophe"],
+                    &["primary '"],
                     Does::Later,
                 ),
             ]],
@@ -1285,7 +1339,7 @@ const VIEW: &[&[Entry]] = &[
         Entry::Item(
             "snap",
             Message::MenuSnap {},
-            &["primary shift semicolon"],
+            &["primary shift ;"],
             Does::Later,
         ),
         Entry::Menu(
@@ -1308,7 +1362,7 @@ const VIEW: &[&[Entry]] = &[
         Entry::Item(
             "lock-guides",
             Message::MenuLockGuides {},
-            &["primary alt semicolon"],
+            &["primary alt ;"],
             Does::Later,
         ),
         Entry::Item(
@@ -1344,45 +1398,101 @@ const HELP: &[&[Entry]] = &[&[Entry::Item(
     "about",
     Message::MenuAbout {},
     &[],
-    Does::Later,
+    Does::About,
 )]];
 
-pub(crate) fn menu(
-    active: Option<DocumentId>,
-    workspace: &Workspace,
-    catalog: &Catalog,
-) -> MenuState {
-    let build = Build {
-        active,
-        workspace,
-        catalog,
+/// Gives each entry of a menu a letter of its own to choose it by: the first of a word that none
+/// before it has, or else of any letter. Those that have one, by their translation, keep it.
+pub(crate) fn give_access<'a>(entries: impl Iterator<Item = (&'a Text, &'a mut Option<usize>)>) {
+    let lower = |letter: char| letter.to_lowercase().next().unwrap_or(letter);
+    let entries: Vec<_> = entries.collect();
+    let letter = |(name, access): &(&Text, &mut Option<usize>)| {
+        let place = access.as_ref()?;
+        name.as_str().chars().nth(*place).map(lower)
     };
-    let bar = BAR
-        .iter()
-        .map(|(id, name, sections)| build.menu(id, name, sections))
-        .collect();
-    MenuState {
-        name: catalog.text(&Message::MenuMain {}),
-        bar,
+    let mut taken: Vec<char> = entries.iter().filter_map(letter).collect();
+    for (name, access) in entries.into_iter().filter(|(_, access)| access.is_none()) {
+        let letters: Vec<char> = name.as_str().chars().map(lower).collect();
+        let starts = |place: &usize| *place == 0 || letters[place - 1].is_whitespace();
+        let places = (0..letters.len()).filter(starts).chain(0..letters.len());
+        *access = places
+            .into_iter()
+            .find(|place| letters[*place].is_alphanumeric() && !taken.contains(&letters[*place]));
+        taken.extend(access.map(|place| letters[place]));
     }
 }
 
-pub(crate) fn zoom_items(active: Option<DocumentId>, catalog: &Catalog) -> Vec<MenuItem> {
-    ZOOM.iter()
-        .filter_map(|entry| entry.item(active, catalog))
-        .collect()
+/// As [`give_access`], for a menu's sections and the menus in them.
+pub(crate) fn give_access_within(sections: &mut [Vec<MenuNode>]) {
+    let nodes = sections.iter_mut().flatten();
+    give_access(nodes.map(|node| match node {
+        MenuNode::Item(item) => (&item.name, &mut item.access),
+        MenuNode::Menu(menu) => (&menu.name, &mut menu.access),
+    }));
+    for node in sections.iter_mut().flatten() {
+        if let MenuNode::Menu(menu) = node {
+            give_access_within(&mut menu.sections);
+        }
+    }
+}
+
+pub(crate) fn menu(front: Front, workspace: &Workspace, catalog: &Catalog) -> MenuState {
+    let build = Build {
+        front,
+        workspace,
+        catalog,
+    };
+    let mut menus: Vec<MenuEntry> = MENUS
+        .iter()
+        .map(|(id, name, sections)| build.menu(id, name, sections))
+        .collect();
+    give_access(menus.iter_mut().map(|menu| (&menu.name, &mut menu.access)));
+    for menu in &mut menus {
+        give_access_within(&mut menu.sections);
+    }
+    MenuState {
+        name: catalog.text(&Message::MenuMain {}),
+        menus,
+    }
+}
+
+/// The File menu's items that open a document, for the page shown when there is none.
+pub(crate) fn empty_items(catalog: &Catalog) -> Vec<MenuItem> {
+    let items = FILE.iter().copied().flatten();
+    let opens = items.filter(|entry| matches!(entry, Entry::Item(.., Does::Open)));
+    a_menu(opens.filter_map(|entry| entry.item(Front::default(), catalog)))
+}
+
+/// The File menu's items that close documents, for a menu about that of `front`.
+pub(crate) fn document_items(front: Front, catalog: &Catalog) -> Vec<MenuItem> {
+    let closes = |entry: &Entry| matches!(entry, Entry::Item(.., Does::Close));
+    let section = FILE.iter().find(|section| section.iter().any(closes));
+    let items = section.copied().unwrap_or_default().iter();
+    a_menu(items.filter_map(|entry| entry.item(front, catalog)))
+}
+
+pub(crate) fn zoom_items(front: Front, catalog: &Catalog) -> Vec<MenuItem> {
+    a_menu(ZOOM.iter().filter_map(|entry| entry.item(front, catalog)))
+}
+
+/// Items that make a menu by themselves.
+fn a_menu(items: impl Iterator<Item = MenuItem>) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = items.collect();
+    give_access(items.iter_mut().map(|item| (&item.name, &mut item.access)));
+    items
 }
 
 impl Entry {
-    fn item(&self, active: Option<DocumentId>, catalog: &Catalog) -> Option<MenuItem> {
+    fn item(&self, front: Front, catalog: &Catalog) -> Option<MenuItem> {
         let Self::Item(id, name, shortcuts, does) = self else {
             return None;
         };
         let ask = does.ask();
-        let command = does.command(active);
+        let command = does.command(front);
         Some(MenuItem {
             id: (*id).to_owned(),
             name: catalog.text(name),
+            access: catalog.access(name),
             shortcuts: shortcuts.iter().filter_map(|spec| chord(spec)).collect(),
             enabled: ask.is_some() || command.is_some(),
             command,
@@ -1393,7 +1503,7 @@ impl Entry {
 }
 
 struct Build<'a> {
-    active: Option<DocumentId>,
+    front: Front,
     workspace: &'a Workspace,
     catalog: &'a Catalog,
 }
@@ -1403,6 +1513,7 @@ impl Build<'_> {
         MenuEntry {
             id: id.to_owned(),
             name: self.catalog.text(name),
+            access: self.catalog.access(name),
             sections: sections
                 .iter()
                 .map(|section| section.iter().flat_map(|entry| self.nodes(entry)).collect())
@@ -1413,7 +1524,7 @@ impl Build<'_> {
     fn nodes(&self, entry: &Entry) -> Vec<MenuNode> {
         match entry {
             Entry::Item(..) => entry
-                .item(self.active, self.catalog)
+                .item(self.front, self.catalog)
                 .map(MenuNode::Item)
                 .into_iter()
                 .collect(),
@@ -1423,6 +1534,7 @@ impl Build<'_> {
                     .map(|(panel, id, name)| MenuItem {
                         id: format!("panel-{id}"),
                         name: self.catalog.text(name),
+                        access: None,
                         shortcuts: PANEL_KEYS
                             .iter()
                             .filter(|(known, _)| *known == panel)
@@ -1448,18 +1560,23 @@ impl Build<'_> {
 
 fn chord(spec: &str) -> Option<Chord> {
     let mut words: Vec<&str> = spec.split_whitespace().collect();
-    let key = words.pop()?;
+    let last = words.pop()?;
+    let typed: Option<char> = last.parse().ok();
     let mut chord = Chord {
         primary: false,
         shift: false,
         alt: false,
-        key: key.to_owned(),
+        key: match typed {
+            Some(char) => Key::Typed(char),
+            None => Key::Function(last.strip_prefix('F')?.parse().ok()?),
+        },
     };
     for word in words {
         match word {
             "primary" => chord.primary = true,
             "shift" => chord.shift = true,
             "alt" => chord.alt = true,
+            "keypad" => chord.key = Key::Keypad(typed?),
             _ => return None,
         }
     }
@@ -1470,32 +1587,32 @@ fn chord(spec: &str) -> Option<Chord> {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{Ask, BAR, Chord, Entry, MenuEntry, MenuItem, MenuNode, PANEL_KEYS, chord, menu};
+    use super::{
+        Ask, Chord, Entry, Front, Key, MENUS, MenuEntry, MenuItem, MenuNode, PANEL_KEYS, chord,
+        menu,
+    };
     use crate::catalog::Catalog;
     use crate::command::{Command, DocumentId, ZoomChange};
+    use crate::text::Text;
     use crate::workspace::Workspace;
 
     fn items(menus: &[MenuEntry]) -> Vec<&MenuItem> {
-        let mut found = Vec::new();
-        for menu in menus {
-            for node in menu.sections.iter().flatten() {
-                match node {
-                    MenuNode::Item(item) => found.push(item),
-                    MenuNode::Menu(menu) => found.extend(items(std::slice::from_ref(menu))),
-                }
-            }
-        }
-        found
+        menus.iter().flat_map(MenuEntry::items).collect()
     }
 
-    fn state(active: Option<DocumentId>) -> super::MenuState {
-        menu(active, &Workspace::default(), &Catalog::new(&[]))
+    /// The menus with `open` in front.
+    fn state(open: Option<DocumentId>) -> super::MenuState {
+        let front = Front {
+            document: open,
+            open,
+        };
+        menu(front, &Workspace::default(), &Catalog::new(&[]))
     }
 
     #[test]
-    fn the_menu_bar_has_the_usual_menus_in_the_usual_order() {
+    fn the_usual_menus_come_in_the_usual_order() {
         let names: Vec<String> = state(None)
-            .bar
+            .menus
             .iter()
             .map(|menu| menu.name.as_str().to_owned())
             .collect();
@@ -1511,27 +1628,67 @@ mod tests {
     #[test]
     fn with_nothing_open_only_open_preferences_and_the_window_menu_work() {
         let state = state(None);
-        let enabled: Vec<&str> = items(&state.bar)
+        let enabled: Vec<&str> = items(&state.menus)
             .into_iter()
             .filter(|item| item.enabled)
             .map(|item| item.id.as_str())
             .filter(|id| !id.starts_with("panel-"))
             .collect();
-        assert_eq!(enabled, ["open", "preferences", "reset-workspace"]);
+        assert_eq!(
+            enabled,
+            ["open", "quit", "preferences", "reset-workspace", "about"]
+        );
         let asks = |id: &str| {
-            items(&state.bar)
+            items(&state.menus)
                 .into_iter()
                 .find(|item| item.id == id)
                 .and_then(|item| item.ask)
         };
-        assert_eq!(asks("open"), Some(Ask::FileToOpen));
+        assert_eq!(asks("open"), Some(Ask::FilesToOpen));
+        assert_eq!(asks("quit"), Some(Ask::Quit));
         assert_eq!(asks("preferences"), Some(Ask::Preferences));
+        assert_eq!(asks("about"), Some(Ask::About));
+    }
+
+    /// The letters that choose the entries of a menu, in lower case.
+    fn letters<'a>(entries: impl Iterator<Item = (&'a Text, Option<usize>)>) -> Vec<char> {
+        let letter = |(name, access): (&Text, Option<usize>)| {
+            let letter = name.as_str().chars().nth(access?)?;
+            letter.to_lowercase().next()
+        };
+        entries.filter_map(letter).collect()
+    }
+
+    #[test]
+    fn every_entry_has_a_letter_of_its_own_in_its_menu() {
+        let state = state(Some(DocumentId(1)));
+        let menus_letters = letters(state.menus.iter().map(|menu| (&menu.name, menu.access)));
+        // as in the leading image editors
+        assert_eq!(menus_letters.iter().collect::<String>(), "feilystvwh");
+        let mut menus: Vec<&MenuEntry> = state.menus.iter().collect();
+        while let Some(menu) = menus.pop() {
+            let nodes: Vec<&MenuNode> = menu.sections.iter().flatten().collect();
+            let entries = nodes.iter().map(|node| match node {
+                MenuNode::Item(item) => (&item.name, item.access),
+                MenuNode::Menu(menu) => (&menu.name, menu.access),
+            });
+            let mut found = letters(entries);
+            assert!(found.len() >= nodes.len().min(12), "{}", menu.id);
+            let all = found.len();
+            found.sort_unstable();
+            found.dedup();
+            assert_eq!(found.len(), all, "{}", menu.id);
+            menus.extend(nodes.iter().filter_map(|node| match node {
+                MenuNode::Menu(menu) => Some(menu),
+                MenuNode::Item(_) => None,
+            }));
+        }
     }
 
     #[test]
     fn reset_workspace_stands_in_the_window_menu_itself() {
         let state = state(None);
-        let window = state.bar.iter().find(|menu| menu.id == "window").unwrap();
+        let window = state.menus.iter().find(|menu| menu.id == "window").unwrap();
         let reset = window
             .sections
             .iter()
@@ -1549,7 +1706,7 @@ mod tests {
     #[test]
     fn items_carry_the_command_for_the_document_shown() {
         let state = state(Some(DocumentId(4)));
-        let zoom_in = items(&state.bar)
+        let zoom_in = items(&state.menus)
             .into_iter()
             .find(|item| item.id == "zoom-in")
             .unwrap();
@@ -1568,29 +1725,30 @@ mod tests {
     #[test]
     fn the_keypad_zooms_as_the_main_row_does() {
         let state = state(None);
-        let all = items(&state.bar);
+        let all = items(&state.menus);
         let shortcuts = |id: &str| {
             let item = all.iter().find(|item| item.id == id).unwrap();
             item.shortcuts.clone()
         };
-        let ctrl = |key: &str| Chord {
+        let held = |key| Chord {
             primary: true,
             shift: false,
             alt: false,
-            key: key.to_owned(),
+            key,
         };
+        let typed = |key| held(Key::Typed(key));
+        let keypad = |key| held(Key::Keypad(key));
         // the main row's first, as menus show the first
-        let zoom_in = [ctrl("plus"), ctrl("equal"), ctrl("KP_Add")];
-        assert_eq!(shortcuts("zoom-in"), zoom_in);
-        assert_eq!(shortcuts("zoom-out"), [ctrl("minus"), ctrl("KP_Subtract")]);
-        assert_eq!(shortcuts("fit"), [ctrl("0"), ctrl("KP_0")]);
-        assert_eq!(shortcuts("actual-size"), [ctrl("1"), ctrl("KP_1")]);
+        assert_eq!(shortcuts("zoom-in"), [typed('+'), typed('='), keypad('+')]);
+        assert_eq!(shortcuts("zoom-out"), [typed('-'), keypad('-')]);
+        assert_eq!(shortcuts("fit"), [typed('0'), keypad('0')]);
+        assert_eq!(shortcuts("actual-size"), [typed('1'), keypad('1')]);
     }
 
     #[test]
     fn no_two_items_share_a_shortcut_or_an_id() {
         let state = state(None);
-        let all = items(&state.bar);
+        let all = items(&state.menus);
         let ids: HashSet<&str> = all.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(ids.len(), all.len());
         let chords: Vec<String> = all
@@ -1616,7 +1774,7 @@ mod tests {
                 }
             }
         }
-        for (_, _, sections) in &BAR {
+        for (_, _, sections) in &MENUS {
             check(sections);
         }
         for (_, keys) in &PANEL_KEYS {
@@ -1628,7 +1786,7 @@ mod tests {
     #[test]
     fn the_window_menu_lists_every_panel_checked_when_docked() {
         let state = state(None);
-        let window = state.bar.iter().find(|menu| menu.id == "window").unwrap();
+        let window = state.menus.iter().find(|menu| menu.id == "window").unwrap();
         let panels: Vec<&MenuItem> = items(std::slice::from_ref(window))
             .into_iter()
             .filter(|item| item.id.starts_with("panel-"))
@@ -1673,10 +1831,10 @@ mod tests {
     }
 
     #[test]
-    fn the_apps_own_items_are_in_the_bar() {
+    fn the_apps_own_items_are_in_the_menus() {
         let state = state(None);
         let mut found = Vec::new();
-        for menu in &state.bar {
+        for menu in &state.menus {
             ids(&menu.sections, &mut found);
         }
         for own in ["preferences", "keyboard-shortcuts", "about"] {

@@ -7,7 +7,7 @@ pub(crate) mod file;
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{DOCK, Fold, Panel, Resizable, SizeChange};
+use crate::layout::{Fold, Panel};
 use crate::topics::Rejection;
 
 /// Runtime handle for a docked panel group.
@@ -20,7 +20,7 @@ pub struct GroupId(pub u64);
 #[serde(transparent)]
 pub struct ColumnId(pub u64);
 
-/// Logical side of the document stage (`Start`/`End` mirror with text direction; `Top`/`Bottom`
+/// Logical side of the documents (`Start`/`End` mirror with text direction; `Top`/`Bottom`
 /// hold horizontal rows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -29,9 +29,9 @@ pub enum Edge {
     Start,
     /// Trailing edge (right in LTR, left in RTL).
     End,
-    /// Above the document stage.
+    /// Above the documents.
     Top,
-    /// Below the document stage.
+    /// Below the documents.
     Bottom,
 }
 
@@ -43,24 +43,19 @@ impl Edge {
         self as usize
     }
 
-    /// Whether a column on this edge runs down the window, as at the sides, rather than across.
-    pub(crate) const fn runs_down(self) -> bool {
-        !matches!(self, Self::Top | Self::Bottom)
-    }
-
     /// Whether the columns on this edge come before the documents in reading order.
     pub(crate) const fn leads(self) -> bool {
         matches!(self, Self::Start | Self::Top)
     }
 }
 
-/// Tool strip button column count.
+/// How many lanes the tools lie in: columns at the documents' sides, rows above and below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Lanes {
-    /// Single vertical column.
+    /// One after another.
     One,
-    /// Two columns side by side.
+    /// Two side by side.
     Two,
 }
 
@@ -105,7 +100,7 @@ pub enum DockPlace {
     },
     /// Column position along `edge`, counted outward from the documents (clamped to end).
     Column {
-        /// Target stage edge.
+        /// Target edge.
         edge: Edge,
         /// Target column index.
         index: usize,
@@ -140,7 +135,7 @@ const DEFAULT_PANELS: [(Fold, &[&[Panel]]); 2] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Workspace {
-    /// Columns per edge (indexed by `Edge::slot`), ordered stage-outward.
+    /// Columns per edge (indexed by `Edge::slot`), ordered outward from the documents.
     edges: [Vec<Column>; 4],
     next_id: u64,
 }
@@ -158,7 +153,7 @@ pub(crate) enum Holding {
     },
     Panels {
         fold: Fold,
-        size: Option<u32>,
+        size: Option<u16>,
         groups: Vec<Group>,
     },
 }
@@ -169,7 +164,7 @@ pub(crate) struct Group {
     pub(crate) panels: Vec<Panel>,
     pub(crate) front: Panel,
     pub(crate) collapsed: bool,
-    pub(crate) size: Option<u32>,
+    pub(crate) size: Option<u16>,
 }
 
 enum Taken {
@@ -258,28 +253,13 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn resize_column(
-        &mut self,
-        column: ColumnId,
-        change: SizeChange,
-    ) -> Result<(), Rejection> {
-        let found = Edge::ALL
-            .into_iter()
-            .zip(&mut self.edges)
-            .find_map(|(edge, columns)| {
-                let found = columns.iter_mut().find(|found| found.id == column)?;
-                Some((edge, found))
-            });
-        match found {
-            Some((
-                edge,
-                Column {
-                    holds: Holding::Panels { size: given, .. },
-                    ..
-                },
-            )) => {
-                let held = given.unwrap_or(DOCK.column_start(edge));
-                *given = Some(DOCK.changed(Resizable::Column, held, change));
+    pub(crate) fn resize_column(&mut self, column: ColumnId, size: u16) -> Result<(), Rejection> {
+        match self.column_mut(column) {
+            Some(Column {
+                holds: Holding::Panels { size: given, .. },
+                ..
+            }) => {
+                *given = Some(size);
                 Ok(())
             }
             Some(_) => Err(Rejection::NotPanelColumn { column }),
@@ -287,16 +267,10 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn resize_group(
-        &mut self,
-        group: GroupId,
-        change: SizeChange,
-    ) -> Result<(), Rejection> {
-        let group = self
-            .group_mut(group)
-            .ok_or(Rejection::UnknownGroup { group })?;
-        let held = group.size.unwrap_or(DOCK.group.start);
-        group.size = Some(DOCK.changed(Resizable::Group, held, change));
+    pub(crate) fn resize_group(&mut self, group: GroupId, size: u16) -> Result<(), Rejection> {
+        self.group_mut(group)
+            .ok_or(Rejection::UnknownGroup { group })?
+            .size = Some(size);
         Ok(())
     }
 
@@ -670,7 +644,6 @@ mod tests {
     use super::{
         ColumnId, DockItem, DockPlace, Edge, Fold, GroupId, Holding, Lanes, Panel, Workspace,
     };
-    use crate::layout::{DOCK, SizeChange};
     use crate::topics::Rejection;
 
     fn shape(workspace: &Workspace, edge: Edge) -> Vec<Vec<Vec<Panel>>> {
@@ -1099,27 +1072,23 @@ mod tests {
     }
 
     #[test]
-    fn sizes_are_kept_within_their_range() {
+    fn a_column_of_panels_and_a_group_take_a_size_and_the_tools_none() {
         let mut workspace = Workspace::default();
         let open = column_at(&workspace, Edge::End, 1);
         let layers = group_of(&workspace, Panel::Layers);
-        workspace
-            .resize_column(open, SizeChange::To { size: 1 })
-            .unwrap();
-        workspace
-            .resize_group(layers, SizeChange::To { size: u32::MAX })
-            .unwrap();
+        workspace.resize_column(open, 300).unwrap();
+        workspace.resize_group(layers, 200).unwrap();
         assert!(matches!(
             workspace.column_ref(open).unwrap().holds,
-            Holding::Panels { size: Some(size), .. } if size == DOCK.column.least
+            Holding::Panels {
+                size: Some(300),
+                ..
+            }
         ));
-        assert_eq!(
-            workspace.group_ref(layers).unwrap().size,
-            Some(DOCK.group.most)
-        );
+        assert_eq!(workspace.group_ref(layers).unwrap().size, Some(200));
         let tools = column_at(&workspace, Edge::Start, 0);
         assert_eq!(
-            workspace.resize_column(tools, SizeChange::To { size: 300 }),
+            workspace.resize_column(tools, 300),
             Err(Rejection::NotPanelColumn { column: tools })
         );
     }

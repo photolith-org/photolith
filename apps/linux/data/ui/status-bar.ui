@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<interface>
+  <template class="PhotolithStatusBar" parent="GtkBox">
+    <property name="accessible-role">toolbar</property>
+    <style>
+      <class name="toolbar"/>
+    </style>
+    <child>
+      <object class="GtkMenuButton" id="zoom">
+        <property name="direction">up</property>
+        <property name="focus-on-click">false</property>
+        <property name="popover">
+          <!-- in a GtkPopoverMenu an item takes the keyboard from the field as the pointer passes -->
+          <object class="GtkPopover" id="menu">
+            <property name="child">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <child>
+                  <object class="GtkEntry" id="field">
+                    <property name="input-purpose">number</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkBox" id="presets">
+                    <property name="orientation">vertical</property>
+                  </object>
+                </child>
+                <style>
+                  <class name="menu-list"/>
+                </style>
+              </object>
+            </property>
+            <style>
+              <class name="menu"/>
+            </style>
+          </object>
+        </property>
+        <property name="child">
+          <object class="GtkLabel" id="percent">
+            <!-- the longest of most zooms, "12.66%", so that what follows stands still -->
+            <property name="width-chars">6</property>
+            <style>
+              <class name="caption"/>
+              <class name="numeric"/>
+            </style>
+          </object>
+        </property>
+        <style>
+          <class name="flat"/>
+        </style>
+      </object>
+    </child>
+    <child>
+      <object class="GtkLabel" id="size">
+        <style>
+          <class name="caption"/>
+          <class name="numeric"/>
+        </style>
+      </object>
+    </child>
+  </template>
+</interface>

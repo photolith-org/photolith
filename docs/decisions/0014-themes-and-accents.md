@@ -8,7 +8,7 @@ All colors live in one file, `design/tokens/tokens.toml`. Every color is a tone 
 
 The accent is the system's by default (`appearance.accent`: `system`). The user can pick one of a fixed palette instead, the same on every platform: the nine hues at tone 48 with white text, yellow at tone 80 with dark text, and white, which shows as black on light themes. Accent text stands at tone 84 on dark themes and 40 on light ones. Status colors (success, warning, error, which also marks destructive actions) work the same way. Layer label colors are tone 70 on dark themes and 48 on light ones. Canvas overlays are fixed under every theme: guides cyan, smart guides magenta, grids, quick mask, crop shade, handles, and the selection's two tones.
 
-A theme's or an accent's tone may be adjusted for one toolkit so it sits with that platform's surfaces, as long as every contrast promise still holds there. These adjustments are per-toolkit overrides of single values in the token file, tested like the rest. Black and Gray are exact everywhere, because their values are their point.
+A theme names ten surfaces and texts: the canvas's surround, the window, its header and sidebars, views, cards, dialogs, popovers, text, and the shade behind a dialog and at a surface's edge. Header and sidebar share one tone (decision 0013). Every other color a toolkit has is made from these in that interface's folder, so no part of a window keeps the toolkit's own tint. On GTK that is `apps/linux/data/theme.css`.
 
 ## Why
 
@@ -16,6 +16,6 @@ A fixed neutral surround keeps the eye's color balance and the working environme
 
 ## Consequences
 
-- Themes set surface and text colors only. Lines and shadows are each toolkit's own for its mode (decision 0009).
+- A theme covers every color of the app on every platform. How strong a line or a shadow is stays each toolkit's own (decision 0009).
 - Tests recompute every promise: each tone's name, the order of the themes, AA contrast for text, dimmed, accent and status text on every surface of every theme, AA for text on accents and statuses, and 3:1 for labels on panels.
-- Dimmed text follows the theme only when the desktop's high contrast is off.
+- Dimmed text has two strengths in every theme, the second for a desktop that asks for more contrast.

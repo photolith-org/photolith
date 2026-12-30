@@ -109,11 +109,17 @@ fn shortcut_letter(letter: char) -> Option<char> {
 }
 
 /// Unit of [`Scroll`] deltas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScrollUnit {
-    /// Discrete mouse wheel detents.
-    Wheel,
+    /// Discrete mouse wheel detents, with how far the platform scrolls for one along each axis,
+    /// in device pixels.
+    Wheel {
+        /// Sideways.
+        across: f64,
+        /// Up or down.
+        down: f64,
+    },
     /// Continuous touchpad or smooth-wheel device pixels.
     Surface,
 }
@@ -185,7 +191,14 @@ impl InputEvent {
         match self {
             Self::Drag { at, .. } => position(at),
             Self::Scroll(scroll) => {
-                scroll.dx.is_finite() && scroll.dy.is_finite() && position(&scroll.at)
+                let detent = match scroll.unit {
+                    ScrollUnit::Wheel { across, down } => {
+                        let step = |length: f64| length.is_finite() && length >= 0.0;
+                        step(across) && step(down)
+                    }
+                    ScrollUnit::Surface => true,
+                };
+                detent && scroll.dx.is_finite() && scroll.dy.is_finite() && position(&scroll.at)
             }
             Self::Pinch(Pinch::Update { scale, center }) => {
                 scale.is_finite() && *scale > 0.0 && position(center)

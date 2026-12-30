@@ -1,64 +1,47 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! GTK 4 and libadwaita frontend for Photolith.
+//! Photolith on Linux, with GTK 4 and libadwaita.
 
-mod backdrop;
-mod bridge;
+mod application;
 mod canvas;
-mod colors;
-mod context;
+mod color;
 #[cfg(feature = "devtools")]
 mod devtools;
 mod dock;
-mod groups;
-mod header;
+mod documents;
 mod icon;
+mod keys;
 mod menu;
-mod metrics;
-mod options;
 mod preferences;
 mod services;
-mod stage;
 mod status;
-mod style;
-mod tabs;
-mod toolstrip;
+mod strip;
+mod theme;
+mod tools;
 mod window;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
 
-/// Matches the desktop entry and Flatpak manifest.
-const APP_ID: &str = "org.photolith.editor";
+use crate::application::Application;
 
 fn main() -> glib::ExitCode {
-    // Register before GTK starts; the icon theme may read resource paths once.
-    let icons = gio::resources_register_include!("icons.gresource");
-    let app = adw::Application::builder()
-        .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_OPEN)
-        .build();
-    app.connect_startup(move |app| {
-        // Explicit fallback for uninstalled runs without a desktop entry.
-        gtk::Window::set_default_icon_name(APP_ID);
-        bridge::start(app);
-        if let Err(error) = &icons {
-            log::error!("the app's icons could not be loaded: {error}");
+    // Before GTK starts, as its icon theme may read the resource paths only once.
+    let resources = [
+        gio::resources_register_include!("icons.gresource"),
+        gio::resources_register_include!("ui.gresource"),
+    ];
+    let app = Application::new();
+    app.connect_startup(move |_| {
+        for error in resources.iter().filter_map(|loaded| loaded.as_ref().err()) {
+            log::error!("the app's resources could not be loaded: {error}");
         }
     });
-    app.connect_activate(bridge::activate);
-    app.connect_open(|app, files, _| {
-        bridge::activate(app);
-        for file in files {
-            bridge::open(file);
-        }
-    });
-    app.connect_shutdown(|_| bridge::stop());
     #[cfg(feature = "devtools")]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        if let Some(code) = devtools::run(&app, &args) {
+        if let Some(code) = devtools::run(app.upcast_ref(), &args) {
             return code;
         }
     }
@@ -69,24 +52,31 @@ fn main() -> glib::ExitCode {
 mod tests {
     use gtk::gio;
 
+    use crate::application::APP_ID;
+
     #[test]
-    fn the_icons_are_bundled_where_gtk_looks_for_them() {
+    fn the_resources_are_bundled_where_the_toolkit_looks_for_them() {
         gio::resources_register_include!("icons.gresource").unwrap();
-        // GTK automatically adds `<app-id-path>/icons` to the icon theme.
-        let icon = gio::resources_lookup_data(
-            "/org/photolith/editor/icons/scalable/actions/photolith-history-symbolic.svg",
-            gio::ResourceLookupFlags::NONE,
-        )
-        .unwrap();
-        assert!(String::from_utf8_lossy(&icon).contains("<path d=\"M"));
-        let app = gio::resources_lookup_data(
-            &format!(
-                "/org/photolith/editor/icons/scalable/apps/{}.svg",
-                super::APP_ID
-            ),
-            gio::ResourceLookupFlags::NONE,
-        )
-        .unwrap();
-        assert!(String::from_utf8_lossy(&app).contains("<clipPath id=\"body\">"));
+        gio::resources_register_include!("ui.gresource").unwrap();
+        let read = |path: &str| {
+            let path = format!("/org/photolith/editor/{path}");
+            let data = gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE).unwrap();
+            String::from_utf8_lossy(&data).into_owned()
+        };
+        let icon = "icons/scalable/actions/photolith-history-symbolic.svg";
+        assert!(read(icon).contains("<path d=\"M"));
+        let app = format!("icons/scalable/apps/{APP_ID}.svg");
+        assert!(read(&app).contains("<clipPath id=\"body\">"));
+        assert!(read("style.css").contains("canvas"));
+        for template in [
+            "window",
+            "dock-column",
+            "dock-group",
+            "documents",
+            "status-bar",
+            "preferences",
+        ] {
+            assert!(read(&format!("ui/{template}.ui")).contains("<template class="));
+        }
     }
 }

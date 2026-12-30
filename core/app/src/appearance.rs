@@ -10,9 +10,10 @@ use photolith_render::Checker;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::command::Environment;
 use crate::preferences::Choice;
 use crate::text::Message;
-use crate::topics::ColorLook;
+use crate::topics::{ColorLook, WindowColors};
 
 /// Embedded at compile time so the core performs no filesystem I/O.
 const TOKEN_FILE: &str = include_str!("../../../design/tokens/tokens.toml");
@@ -61,26 +62,13 @@ impl Colors {
 
 const SYSTEM_ICON: &str = "monitor";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Transparency {
-    Off,
-    On,
-}
-
 const SURFACES: [&str; 10] = [
-    "surround",
-    "window",
-    "header",
-    "sidebar",
-    "view",
-    "card",
-    "dialog",
-    "popover",
-    "thumbnail",
-    "text",
+    "surround", "window", "header", "sidebar", "view", "card", "dialog", "popover", "text", "shade",
 ];
 
 const DIM: &str = "dim";
+/// Dimmed text when the desktop asks for more contrast.
+const DIM_LESS: &str = "dim-less";
 const MODED: [&str; 3] = ["background", "foreground", "text"];
 const STATUSES: [&str; 3] = ["success", "warning", "error"];
 const TAGS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "violet", "gray"];
@@ -108,6 +96,24 @@ pub enum Mode {
     Dark,
     /// Light color scheme.
     Light,
+}
+
+/// How much contrast the desktop asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Contrast {
+    Usual,
+    /// More than usual: text is dimmed less.
+    More,
+}
+
+impl From<&Environment> for Contrast {
+    fn from(environment: &Environment) -> Self {
+        if environment.high_contrast {
+            Self::More
+        } else {
+            Self::Usual
+        }
+    }
 }
 
 impl Mode {
@@ -140,7 +146,7 @@ pub struct TokenEntry {
     pub value: TokenValue,
 }
 
-/// Published appearance state for the active theme, accent, and transparency preference.
+/// Published appearance state for the active theme and accent.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceState {
     /// Active theme ID (a palette name or `"system"`).
@@ -148,7 +154,7 @@ pub struct AppearanceState {
     /// Active toolkit color-scheme mode; `None` when following `"system"`.
     pub mode: Option<Mode>,
     /// Active tokens (`canvas.*` and `tag.*` always; `surface.*`/`status.*` for non-system themes;
-    /// `accent.*` for non-system accents; `transparency.*` when transparency is enabled).
+    /// `accent.*` for non-system accents).
     pub tokens: Vec<TokenEntry>,
 }
 
@@ -157,6 +163,26 @@ struct Palette {
     id: String,
     mode: Mode,
     surfaces: Vec<TokenEntry>,
+    dim: TokenEntry,
+    dim_less: TokenEntry,
+}
+
+impl Palette {
+    fn window(&self) -> WindowColors {
+        let color = |key| solid(&self.surfaces, key).unwrap_or_default();
+        WindowColors {
+            frame: color("surface.sidebar"),
+            document: color("surface.surround"),
+        }
+    }
+}
+
+fn solid(tokens: &[TokenEntry], key: &str) -> Option<[u8; 3]> {
+    let token = tokens.iter().find(|token| token.key == key)?;
+    match token.value {
+        TokenValue::Color([red, green, blue, _]) => Some([red, green, blue]),
+        TokenValue::Percent(_) | TokenValue::Length(_) => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -182,7 +208,6 @@ pub(crate) struct Tokens {
     accents: Vec<Moded>,
     statuses: Vec<Moded>,
     tags: Moded,
-    transparency: Vec<TokenEntry>,
 }
 
 /// Color families indexed by CIELAB L* tone (0..=100).
@@ -354,12 +379,6 @@ fn read(file: &str) -> Result<Tokens, String> {
     }
     always.push(canvas.length("checker-square", "canvas.checker-square".to_owned())?);
     canvas.finish()?;
-    let mut effects = group("transparency")?;
-    let transparency = vec![
-        effects.percent("base", "transparency.base".to_owned())?,
-        effects.percent("surface", "transparency.surface".to_owned())?,
-    ];
-    effects.finish()?;
 
     let mut palettes = Vec::new();
     for theme in THEMES.iter().filter(|theme| theme.id != SYSTEM) {
@@ -370,16 +389,19 @@ fn read(file: &str) -> Result<Tokens, String> {
             Some("light") => Mode::Light,
             _ => return Err(format!("`{name}.mode` is neither dark nor light")),
         };
-        let mut surfaces = SURFACES
+        let surfaces = SURFACES
             .iter()
             .map(|role| palette.color(role, format!("surface.{role}")))
             .collect::<Result<Vec<_>, _>>()?;
-        surfaces.push(palette.percent(DIM, format!("surface.{DIM}"))?);
+        let mut dims = |key| palette.percent(key, format!("surface.{DIM}"));
+        let (dim, dim_less) = (dims(DIM)?, dims(DIM_LESS)?);
         palette.finish()?;
         palettes.push(Palette {
             id: theme.id.to_owned(),
             mode,
             surfaces,
+            dim,
+            dim_less,
         });
     }
 
@@ -411,8 +433,16 @@ fn read(file: &str) -> Result<Tokens, String> {
         accents,
         statuses,
         tags,
-        transparency,
     })
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a small length times a display's scale, and a cast saturates"
+)]
+fn device_pixels(length: u32, scale: f64) -> u32 {
+    (f64::from(length) * scale).round() as u32
 }
 
 impl Tokens {
@@ -429,7 +459,6 @@ impl Tokens {
                     dark: Vec::new(),
                     light: Vec::new(),
                 },
-                transparency: Vec::new(),
             }
         })
     }
@@ -441,8 +470,8 @@ impl Tokens {
             .map(|token| token.value)
     }
 
-    /// Square size uses device pixels until display scale is plumbed into the core.
-    pub(crate) fn checker(&self) -> Checker {
+    /// The checkerboard on a display of this `scale`.
+    pub(crate) fn checker(&self, scale: f64) -> Checker {
         let color = |key| match self.always(key) {
             Some(TokenValue::Color([red, green, blue, _])) => [red, green, blue],
             _ => [128; 3],
@@ -454,7 +483,7 @@ impl Tokens {
         Checker {
             light: color("canvas.checker-light"),
             dark: color("canvas.checker-dark"),
-            square: NonZeroU32::new(square).unwrap_or(NonZeroU32::MIN),
+            square: NonZeroU32::new(device_pixels(square, scale)).unwrap_or(NonZeroU32::MIN),
         }
     }
 
@@ -471,25 +500,21 @@ impl Tokens {
     }
 
     pub(crate) fn look(&self, colors: Colors, id: &str, mode: Mode) -> ColorLook {
-        let (tokens, key) = match colors {
-            Colors::Themes => {
-                let palette = self.palette(id);
-                (palette.map(|palette| &*palette.surfaces), "surface.window")
-            }
+        match colors {
+            Colors::Themes => ColorLook::Windows(match self.palette(id) {
+                Some(palette) => vec![palette.window()],
+                None => ["light", "dark"]
+                    .iter()
+                    .filter_map(|id| Some(self.palette(id)?.window()))
+                    .collect(),
+            }),
             Colors::Accents => {
-                let accent = self.accent(id);
-                (
-                    accent.map(|accent| accent.shades(mode)),
-                    "accent.background",
-                )
+                let shades = self.accent(id).map(|accent| accent.shades(mode));
+                match shades.and_then(|shades| solid(shades, "accent.background")) {
+                    Some(color) => ColorLook::Swatch(color),
+                    None => ColorLook::Icon(SYSTEM_ICON.to_owned()),
+                }
             }
-        };
-        let color = tokens
-            .and_then(|tokens| tokens.iter().find(|token| token.key == key))
-            .map(|token| token.value);
-        match color {
-            Some(TokenValue::Color([red, green, blue, _])) => ColorLook::Swatch([red, green, blue]),
-            _ => ColorLook::Icon(SYSTEM_ICON.to_owned()),
         }
     }
 
@@ -497,8 +522,8 @@ impl Tokens {
         &self,
         theme: &str,
         accent: &str,
-        transparency: Transparency,
         platform: Mode,
+        contrast: Contrast,
     ) -> AppearanceState {
         let mode = self.mode(theme, platform);
         let mut tokens = self.always.clone();
@@ -506,15 +531,16 @@ impl Tokens {
         let palette = self.palette(theme);
         if let Some(palette) = palette {
             tokens.extend(palette.surfaces.iter().cloned());
+            tokens.push(match contrast {
+                Contrast::Usual => palette.dim.clone(),
+                Contrast::More => palette.dim_less.clone(),
+            });
             for status in &self.statuses {
                 tokens.extend(status.shades(mode).iter().cloned());
             }
         }
         if let Some(accent) = self.accent(accent) {
             tokens.extend(accent.shades(mode).iter().cloned());
-        }
-        if transparency == Transparency::On {
-            tokens.extend(self.transparency.iter().cloned());
         }
         AppearanceState {
             theme: theme.to_owned(),
@@ -527,8 +553,8 @@ impl Tokens {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACCENTS, ColorLook, Colors, MODED, Mode, SURFACES, SYSTEM_ICON, THEMES, TOKEN_FILE,
-        TokenValue, Tokens, Transparency, color, hex, read,
+        ACCENTS, ColorLook, Colors, Contrast, MODED, Mode, SURFACES, SYSTEM_ICON, THEMES,
+        TOKEN_FILE, TokenValue, Tokens, WindowColors, color, hex, read,
     };
 
     fn value(state: &super::AppearanceState, key: &str) -> Option<TokenValue> {
@@ -632,7 +658,7 @@ mod tests {
                 let states = ACCENTS
                     .iter()
                     .filter(|accent| accent.id != "system")
-                    .map(|accent| tokens.state(theme.id, accent.id, Transparency::On, Mode::Dark))
+                    .map(|accent| tokens.state(theme.id, accent.id, Mode::Dark, Contrast::Usual))
                     .collect();
                 (theme.id, states)
             })
@@ -662,20 +688,33 @@ mod tests {
         assert_eq!(tokens.palettes.len(), 4);
         assert_eq!(tokens.accents.len(), 10);
         assert_eq!(tokens.statuses.len(), 3);
-        assert_eq!(tokens.checker().square.get(), 8);
+        for (scale, square) in [(1.0, 8), (1.25, 10), (1.5, 12), (2.0, 16), (0.01, 1)] {
+            assert_eq!(tokens.checker(scale).square.get(), square);
+        }
     }
 
     #[test]
-    fn transparency_effects_get_their_tokens_and_none_without_them() {
+    fn every_surface_is_a_neutral_gray() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let opaque = tokens.state("dark", "system", Transparency::Off, Mode::Dark);
-        assert_eq!(value(&opaque, "transparency.base"), None);
-        let translucent = tokens.state("dark", "system", Transparency::On, Mode::Dark);
-        for key in ["transparency.base", "transparency.surface"] {
-            assert!(matches!(
-                value(&translucent, key),
-                Some(TokenValue::Percent(share)) if share <= 100
-            ));
+        for theme in THEMES.iter().filter(|theme| theme.id != "system") {
+            let state = tokens.state(theme.id, "system", Mode::Dark, Contrast::Usual);
+            for role in SURFACES {
+                let [red, green, blue, alpha] = color_of(&state, &format!("surface.{role}"));
+                assert_eq!((red, green), (green, blue), "{}: {role}", theme.id);
+                assert!(alpha > 0, "{}: {role}", theme.id);
+            }
+        }
+    }
+
+    #[test]
+    fn with_more_contrast_every_theme_dims_text_less() {
+        let tokens = read(TOKEN_FILE).unwrap();
+        for theme in THEMES.iter().filter(|theme| theme.id != "system") {
+            let dim = |contrast| {
+                let state = tokens.state(theme.id, "system", Mode::Dark, contrast);
+                share(&state, "surface.dim")
+            };
+            assert!(dim(Contrast::More) > dim(Contrast::Usual), "{}", theme.id);
         }
     }
 
@@ -708,7 +747,6 @@ mod tests {
             .contains("theme-dark.glow")
         );
         assert!(broken("[canvas]", "[later]\nkey = 1\n\n[canvas]").contains("`later`"));
-        assert!(broken("base = 88", "base = 188").contains("transparency.base"));
         assert!(broken("13 = \"#222222\"", "13 = \"#222\"").contains("tones.gray.13"));
     }
 
@@ -774,7 +812,7 @@ mod tests {
             .iter()
             .filter(|theme| theme.id != "system")
             .map(|theme| {
-                let state = tokens.state(theme.id, "system", Transparency::Off, Mode::Dark);
+                let state = tokens.state(theme.id, "system", Mode::Dark, Contrast::Usual);
                 luminance(opaque(color_of(&state, "surface.window")))
             })
             .collect();
@@ -790,18 +828,11 @@ mod tests {
         for (theme, states) in palettes() {
             for state in states {
                 let surface = |role: &str| opaque(color_of(&state, &format!("surface.{role}")));
-                let mut surfaces: Vec<(String, [f64; 3])> = [
-                    "window",
-                    "header",
-                    "sidebar",
-                    "view",
-                    "dialog",
-                    "popover",
-                    "thumbnail",
-                ]
-                .iter()
-                .map(|role| ((*role).to_owned(), surface(role)))
-                .collect();
+                let mut surfaces: Vec<(String, [f64; 3])> =
+                    ["window", "header", "sidebar", "view", "dialog", "popover"]
+                        .iter()
+                        .map(|role| ((*role).to_owned(), surface(role)))
+                        .collect();
                 for under in ["window", "sidebar", "view"] {
                     let card = over(color_of(&state, "surface.card"), surface(under));
                     surfaces.push((format!("a card on {under}"), card));
@@ -812,6 +843,10 @@ mod tests {
                         assert!(ratio >= 4.5, "{theme}: {what} on {name}: {ratio:.2}");
                     }
                 }
+                // the page without a document
+                let (surround, text) = (surface("surround"), color_of(&state, "surface.text"));
+                let ratio = contrast(over(text, surround), surround);
+                assert!(ratio >= 4.5, "{theme}: text around the canvas: {ratio:.2}");
                 for prefix in ["accent", "status.success", "status.warning", "status.error"] {
                     let ground = opaque(color_of(&state, &format!("{prefix}.background")));
                     let text = over(color_of(&state, &format!("{prefix}.foreground")), ground);
@@ -823,48 +858,10 @@ mod tests {
     }
 
     #[test]
-    fn text_on_the_translucent_chrome_reaches_wcag_aa_over_any_image() {
-        for (theme, states) in palettes() {
-            for state in states {
-                let (base, surface) = (
-                    share(&state, "transparency.base"),
-                    share(&state, "transparency.surface"),
-                );
-                // ground covers its share; header and panels theirs of what it leaves
-                let ground_cover = f64::from(base) / 100.0;
-                let surface_cover =
-                    ground_cover + f64::from(surface) / 100.0 * (1.0 - ground_cover);
-                let covering = |key: &str, cover: f64, image: [f64; 3]| {
-                    let color = opaque(color_of(&state, key));
-                    std::array::from_fn(|channel| {
-                        cover * color[channel] + (1.0 - cover) * image[channel]
-                    })
-                };
-                for image in [[0.0; 3], [1.0; 3], [0.5; 3]] {
-                    let chrome = [
-                        ("ground", covering("surface.window", ground_cover, image)),
-                        ("header", covering("surface.header", surface_cover, image)),
-                        ("sidebar", covering("surface.sidebar", surface_cover, image)),
-                    ];
-                    for (role, under) in chrome {
-                        for (what, text) in texts(&state) {
-                            let ratio = contrast(over(text, under), under);
-                            assert!(
-                                ratio >= 4.5,
-                                "{theme}: {what} on {role} over {image:?}: {ratio:.2}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn layer_labels_stand_out_from_every_panel() {
         let tokens = read(TOKEN_FILE).unwrap();
         for theme in THEMES.iter().filter(|theme| theme.id != "system") {
-            let state = tokens.state(theme.id, "system", Transparency::Off, Mode::Dark);
+            let state = tokens.state(theme.id, "system", Mode::Dark, Contrast::Usual);
             for tag in super::TAGS {
                 let label = opaque(color_of(&state, &format!("tag.{tag}")));
                 for role in ["sidebar", "view", "card"] {
@@ -882,7 +879,7 @@ mod tests {
     #[test]
     fn a_palette_sets_the_surfaces_the_statuses_and_the_mode() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let dark = tokens.state("dark", "system", Transparency::Off, Mode::Light);
+        let dark = tokens.state("dark", "system", Mode::Light, Contrast::Usual);
         assert_eq!(dark.mode, Some(Mode::Dark));
         assert_eq!(
             value(&dark, "surface.window"),
@@ -906,7 +903,7 @@ mod tests {
     #[test]
     fn the_system_theme_leaves_surfaces_statuses_and_mode_to_the_platform() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let system = tokens.state("system", "system", Transparency::Off, Mode::Dark);
+        let system = tokens.state("system", "system", Mode::Dark, Contrast::Usual);
         assert_eq!(system.mode, None);
         assert!(
             system.tokens.iter().all(
@@ -924,7 +921,7 @@ mod tests {
         let tokens = read(TOKEN_FILE).unwrap();
         let text = |theme, platform| {
             value(
-                &tokens.state(theme, "blue", Transparency::Off, platform),
+                &tokens.state(theme, "blue", platform, Contrast::Usual),
                 "accent.text",
             )
         };
@@ -939,30 +936,33 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_is_shown_as_its_windows_tone_and_an_accent_in_the_shade_in_use() {
+    fn a_theme_is_shown_as_a_window_in_it_and_an_accent_in_the_shade_in_use() {
         let tokens = read(TOKEN_FILE).unwrap();
-        let theme = |id| tokens.look(Colors::Themes, id, Mode::Dark);
-        assert_eq!(theme("black"), ColorLook::Swatch([0; 3]));
-        assert_eq!(theme("dark"), ColorLook::Swatch([0x22; 3]));
-        assert_eq!(theme("light"), ColorLook::Swatch([0xf9; 3]));
+        let windows = |id| match tokens.look(Colors::Themes, id, Mode::Dark) {
+            ColorLook::Windows(windows) => windows,
+            look => panic!("{look:?}"),
+        };
+        let light = WindowColors {
+            frame: [0xeb; 3],
+            document: [0xda; 3],
+        };
+        assert_eq!(windows("light"), [light]);
+        assert_eq!(
+            windows("system"),
+            [windows("light"), windows("dark")].concat()
+        );
         let white = |mode| tokens.look(Colors::Accents, "white", mode);
         assert_eq!(white(Mode::Dark), ColorLook::Swatch([0xff; 3]));
         assert_eq!(white(Mode::Light), ColorLook::Swatch([0; 3]));
     }
 
     #[test]
-    fn only_the_systems_own_color_is_shown_as_an_icon() {
+    fn only_the_systems_own_accent_is_shown_as_an_icon() {
         let tokens = read(TOKEN_FILE).unwrap();
-        for colors in [Colors::Themes, Colors::Accents] {
-            let icons: Vec<&str> = colors
-                .choices()
-                .iter()
-                .map(|choice| choice.id)
-                .filter(|id| {
-                    tokens.look(colors, id, Mode::Dark) == ColorLook::Icon(SYSTEM_ICON.to_owned())
-                })
-                .collect();
-            assert_eq!(icons, ["system"], "{colors:?}");
+        let icon = ColorLook::Icon(SYSTEM_ICON.to_owned());
+        for accent in Colors::Accents.choices() {
+            let look = tokens.look(Colors::Accents, accent.id, Mode::Dark);
+            assert_eq!(look == icon, accent.id == "system", "{}", accent.id);
         }
         let manifest: toml::Table = include_str!("../../../design/icons/manifest.toml")
             .parse()
@@ -975,7 +975,7 @@ mod tests {
         let tokens = read(TOKEN_FILE).unwrap();
         let background = |theme| {
             value(
-                &tokens.state(theme, "white", Transparency::Off, Mode::Dark),
+                &tokens.state(theme, "white", Mode::Dark, Contrast::Usual),
                 "accent.background",
             )
         };

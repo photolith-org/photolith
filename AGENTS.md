@@ -22,7 +22,7 @@ This file holds the project's rules and engineering standards; they apply to eve
 ## Product principles
 
 - **Industry-standard workflow.** Tools, panels, shortcuts and behavior follow what the leading professional image editors have made standard, so habits carry over. Before choosing a default, look up their documented defaults and preferences: they come before the conventions of open-source editors and of the platform, and a departure says why. The implementation is the project's own.
-- **Two designs, chosen by window size.** Desktop: tools at the left, options bar on top, panels at the right, status bar at the bottom; mobile comes later. Within a design the layout is identical on every platform: the core defines it once as data, and no interface rearranges it.
+- **Two designs, chosen by window size.** Desktop: a dock of tools and panels around the document; mobile comes later. How the dock is arranged is the user's, and the same on every platform. Where everything else stands is each platform's own.
 - **Native materials.** Each platform's toolkit supplies controls, typography, spacing, lines, shadows and corners, in the newest design language of its stable releases: libadwaita, WinUI, Material 3 Expressive. Use a stock control wherever one exists, follow the toolkit's own practices unprompted, and never imitate one toolkit on another.
 - **Appearance is data.** Themes and accents are token sets, the same on every platform; interface code hard-codes no color, font or size. The app starts dark on neutral gray surfaces with the system's accent.
 - **One icon set** on every platform, for every icon the project chooses. Icons a stock control draws stay the platform's.
@@ -36,7 +36,7 @@ This file holds the project's rules and engineering standards; they apply to eve
 
 - One Rust core does all the work: pixels, the file format, the document, history, tools, commands and view state.
 - Thin native interfaces: Rust with GTK 4 and libadwaita on Linux, C# with WinUI 3 on Windows, Kotlin with Jetpack Compose on Android. An interface holds no document state: it sends commands and shows what the core publishes, in its toolkit's own way.
-- **The core holds the skeleton, each interface gives it form** ([0009](docs/decisions/0009-shared-layout-native-materials.md)). The core says what must be true for the user, and each interface decides how its platform makes it true. What people must find the same everywhere is the core's: what exists, where it stands, what a command, a key or a gesture does, how the dock moves. How a platform normally shows a thing or behaves is the interface's, even where it is plain arithmetic.
+- **The core holds the skeleton, each interface gives it form** ([0009](docs/decisions/0009-shared-layout-native-materials.md)). The core says what must be true for the user, and each interface decides how its platform makes it true. What people must find the same everywhere is the core's: what exists, what a command, a key or a gesture does, how the dock is arranged and moves. How a platform normally places a thing, shows it or behaves is the interface's, even where it is plain arithmetic.
 - The core delivers the canvas as display-ready tiles, overlay shapes and ruler ticks; all viewport math, scaling and color conversion happen in the core.
 - Everything that crosses the facade is plain serializable data: no callbacks that carry logic, no shared mutable objects.
 - Nothing that can take longer than about 100 ms runs on an interface thread or in a command handler: the handler changes state and starts a job, which runs on the worker pool from an immutable snapshot, reports its progress and can be cancelled. Cost follows what is on screen, not the document's size.
@@ -74,7 +74,7 @@ Do not write:
 
 ### Interfaces
 
-- Follow the platform's guidelines (`docs/standards.md`) and use its stock widgets and style classes.
+- Match the platform's official pattern: build as its maker builds its own apps, with their guidelines and sources (`docs/standards.md`) as the reference and the toolkit's own widgets, structure and features first.
 - **Measure, then ask.** Where something the core decides depends on a size or a position, the interface measures it and calls the core's rule ([0002](docs/decisions/0002-interfaces-measure-core-decides.md)).
 - Colors come from the design tokens and sizes from the toolkit; `cargo xtask literals` rejects literal colors, fonts and sizes in interface code.
 - Change widgets in place; rebuild only when what they are built from changed, so focus and open menus survive.

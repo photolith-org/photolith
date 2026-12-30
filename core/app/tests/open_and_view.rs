@@ -5,13 +5,13 @@
 
 #![expect(clippy::unwrap_used, reason = "a panic fails the test")]
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
     App, Change, Command, DocumentId, Environment, FileToken, Filter, Frame, FrameState, JobState,
-    LayerTile, Position, Setup, Step, Stepper, SystemClock, Topic, TypedZoom, ZoomChange,
+    LayerTile, MenuNode, Position, Setup, Step, Stepper, SystemClock, Topic, TypedZoom, ZoomChange,
 };
 
 /// Longer than a view takes to settle: a zoom step after this comes on its own.
@@ -164,8 +164,8 @@ fn an_opened_image_becomes_the_active_document_and_fills_its_view() {
     assert_eq!(documents.documents.len(), 1);
     let entry = &documents.documents[0];
     assert_eq!(
-        (entry.name.as_str(), entry.width, entry.height),
-        ("wide.png", 700, 300)
+        (entry.name.as_str(), entry.size, entry.work.clone()),
+        ("wide.png", Some((700, 300)), None)
     );
     assert_eq!(documents.active, Some(entry.id));
     assert_eq!(scenario.last_job(), JobState::Done);
@@ -174,6 +174,7 @@ fn an_opened_image_becomes_the_active_document_and_fills_its_view() {
         document: entry.id,
         width: 500,
         height: 400,
+        scale: 1.0,
     });
     scenario.settle();
     // 700 pixels fit into 500 at five sevenths; the view needs two tiles
@@ -186,6 +187,55 @@ fn an_opened_image_becomes_the_active_document_and_fills_its_view() {
     let changes = scenario.changes.lock().unwrap();
     assert!(changes.contains(&Change::Topic(Topic::Documents)));
     assert!(changes.contains(&Change::Frame(entry.id)));
+}
+
+#[test]
+fn the_checkerboards_squares_follow_the_displays_scale() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let document = scenario.active();
+    for (scale, square) in [(1.0, 8), (2.0, 16), (1.25, 10)] {
+        scenario.send(Command::ViewResize {
+            document,
+            width: 500,
+            height: 400,
+            scale,
+        });
+        scenario.settle();
+        let frame = scenario.app.board().frame(document).unwrap();
+        assert_eq!(frame.checker.square.get(), square, "{scale}");
+    }
+}
+
+#[test]
+fn each_document_keeps_the_scale_of_its_own_view() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/wide.png");
+    let first = scenario.active();
+    let resize = |document, scale| Command::ViewResize {
+        document,
+        width: 500,
+        height: 400,
+        scale,
+    };
+    scenario.send(resize(first, 2.0));
+    scenario.settle();
+    // one that no document has leaves no trace, in the next document either
+    scenario.send(resize(photolith_app::DocumentId(9999), 3.0));
+    scenario.settle();
+    scenario.open("/pictures/small.png");
+    let second = scenario.active();
+    let square = |scenario: &Scenario, document| {
+        let frame = scenario.app.board().frame(document).unwrap();
+        frame.checker.square.get()
+    };
+    assert_eq!(square(&scenario, second), 16);
+    scenario.send(resize(second, 1.0));
+    scenario.settle();
+    assert_eq!(square(&scenario, second), 8);
+    scenario.send(Command::DocumentActivate { document: first });
+    scenario.settle();
+    assert_eq!(square(&scenario, first), 16);
 }
 
 #[test]
@@ -257,6 +307,20 @@ fn a_cancelled_open_leaves_no_trace() {
 }
 
 #[test]
+fn a_file_asked_for_again_while_its_opening_is_cancelled_opens() {
+    let mut scenario = Scenario::new();
+    let wide = ask_for(&mut scenario, "/pictures/wide.png");
+    let job = scenario.app.board().jobs().state.jobs[0].id;
+    scenario.send(Command::JobCancel { job });
+    scenario.send(Command::DocumentOpen {
+        file: FileToken("/pictures/wide.png".to_owned()),
+    });
+    scenario.settle();
+    assert_eq!(names(&scenario), ["wide.png"]);
+    assert_ne!(scenario.active(), wide);
+}
+
+#[test]
 fn opening_an_open_file_again_switches_to_its_tab() {
     let mut scenario = Scenario::new();
     scenario.open("/pictures/small.png");
@@ -277,6 +341,7 @@ fn a_zoom_step_shows_the_earlier_grid_stretched_until_the_new_one_is_made() {
         document,
         width: 500,
         height: 400,
+        scale: 1.0,
     });
     scenario.settle();
     let before = scenario.frame();
@@ -308,52 +373,6 @@ fn a_zoom_step_shows_the_earlier_grid_stretched_until_the_new_one_is_made() {
     assert!(!shown(&after).is_empty());
     assert!(scenario.zoom() > 5.0 / 7.0);
     assert_eq!(after.layers.len(), 2);
-}
-
-#[test]
-fn the_glass_lies_over_the_canvas_and_its_margin_and_moves_with_the_view() {
-    let mut scenario = Scenario::new();
-    scenario.open("/pictures/wide.png");
-    let document = scenario.active();
-    scenario.send(Command::ViewResize {
-        document,
-        width: 500,
-        height: 400,
-    });
-    scenario.settle();
-    let frame = scenario.app.board().frame(document).unwrap();
-    let glass = frame.glass.clone().expect("a glass once the image is open");
-    let edges = |frame: &Frame| {
-        let canvas = frame.canvas;
-        [canvas.left(), canvas.top(), canvas.right(), canvas.bottom()].map(f64::from)
-    };
-    let [canvas_left, canvas_top, canvas_right, canvas_bottom] = edges(&frame);
-    // beyond the canvas on every side, as far on one side as on the other
-    let (left, right) = (
-        canvas_left - glass.area.x,
-        glass.area.x + glass.area.width - canvas_right,
-    );
-    let (top, bottom) = (
-        canvas_top - glass.area.y,
-        glass.area.y + glass.area.height - canvas_bottom,
-    );
-    assert!(left > 0.0 && top > 0.0, "{glass:?} {:?}", frame.canvas);
-    assert!((left - right).abs() < 1e-9 && (top - bottom).abs() < 1e-9);
-    // as far across as down, up to the rounding of the glass's size
-    assert!((left - top).abs() / left < 0.02, "{left} {top}");
-
-    // panned, it moves with the canvas
-    scenario.send(Command::ViewPan {
-        document,
-        right: 40.0,
-        down: 10.0,
-    });
-    scenario.settle();
-    let panned = scenario.app.board().frame(document).unwrap();
-    let moved = panned.glass.clone().unwrap();
-    let [panned_left, panned_top, ..] = edges(&panned);
-    assert!((moved.area.x - glass.area.x - (panned_left - canvas_left)).abs() < 1e-9);
-    assert!((moved.area.y - glass.area.y - (panned_top - canvas_top)).abs() < 1e-9);
 }
 
 /// Whether every canvas pixel in a `width` by `height` view lies in some tile's clip.
@@ -390,6 +409,7 @@ fn zooming_out_quickly_from_far_in_leaves_no_part_of_the_canvas_empty() {
         document,
         width: 500,
         height: 400,
+        scale: 1.0,
     });
     scenario.settle();
     let center = Some(Position { x: 250.0, y: 200.0 });
@@ -443,6 +463,7 @@ fn fit_and_actual_size_set_the_zoom() {
         document,
         width: 400,
         height: 400,
+        scale: 1.0,
     });
     scenario.send(Command::ViewFit { document });
     scenario.settle();
@@ -495,9 +516,7 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
     let deadline = std::time::Duration::from_secs(10);
     loop {
         let change = received.recv_timeout(deadline).unwrap();
-        if change == Change::Topic(Topic::Documents)
-            && app.board().documents().state.active.is_some()
-        {
+        if change == Change::Topic(Topic::Status) && app.board().status().state.zoom.is_some() {
             break;
         }
     }
@@ -506,6 +525,7 @@ fn on_its_own_threads_the_core_opens_a_file_and_signals_each_change() {
         document,
         width: 100,
         height: 100,
+        scale: 1.0,
     })
     .unwrap();
     loop {
@@ -530,6 +550,7 @@ fn pans_that_wait_together_move_the_view_once_by_their_sum() {
         document,
         width: 300,
         height: 300,
+        scale: 1.0,
     });
     scenario.send(Command::ViewActualSize { document });
     scenario.settle();
@@ -588,17 +609,22 @@ fn a_change_of_language_says_the_published_texts_again() {
 }
 
 #[test]
-fn the_dock_keeps_its_order_and_turns_its_arrows_when_text_runs_from_right_to_left() {
+fn the_docks_sides_are_the_screens_when_the_reading_direction_changes() {
     let mut scenario = Scenario::new();
-    // the tools stand first, and their button points toward the documents
-    let arrow = |scenario: &Scenario| {
+    let left = |scenario: &Scenario| {
         let layout = scenario.app.board().layout().state;
-        let tools = layout.start[0].clone();
-        assert!(matches!(tools.holds, photolith_app::Holds::Tools { .. }));
-        tools.toggle.icon
+        let MenuNode::Menu(moves) = &layout.start[0].menu[1][0] else {
+            panic!("the tools' second section moves them");
+        };
+        let mut items = moves.sections.iter().flatten();
+        items.find_map(|node| match node {
+            MenuNode::Item(item) if item.id == "column-left" => Some(item.enabled),
+            _ => None,
+        })
     };
     scenario.settle();
-    assert_eq!(arrow(&scenario), "chevrons-right");
+    // the tools stand at the start: at the left, then at the right
+    assert_eq!(left(&scenario), Some(false));
     scenario.send(Command::EnvironmentChange {
         environment: Environment {
             direction: photolith_app::Direction::RightToLeft,
@@ -606,7 +632,7 @@ fn the_dock_keeps_its_order_and_turns_its_arrows_when_text_runs_from_right_to_le
         },
     });
     scenario.settle();
-    assert_eq!(arrow(&scenario), "chevrons-left");
+    assert_eq!(left(&scenario), Some(true));
 }
 
 #[test]
@@ -769,6 +795,23 @@ fn a_higher_limit_lets_a_refused_image_open() {
 }
 
 #[test]
+fn a_tabs_menu_closes_its_own_document_in_front_or_not() {
+    let mut scenario = Scenario::new();
+    for name in ["/pictures/small.png", "/pictures/wide.png"] {
+        scenario.open(name);
+    }
+    let documents = scenario.app.board().documents().state;
+    assert_eq!(documents.documents.len(), 2);
+    for entry in &documents.documents {
+        let commands = entry.menu.iter().map(|item| item.command.clone());
+        assert_eq!(
+            commands.collect::<Vec<_>>(),
+            [Some(Command::DocumentClose { document: entry.id }), None]
+        );
+    }
+}
+
+#[test]
 fn the_window_title_names_the_document_shown() {
     let mut scenario = Scenario::new();
     scenario.settle();
@@ -776,6 +819,8 @@ fn the_window_title_names_the_document_shown() {
     let documents = scenario.app.board().documents().state;
     assert_eq!(plain(&documents.title), "Photolith");
     assert_eq!(documents.empty.title.id(), "empty-title");
+    let start = &documents.empty.actions[0];
+    assert_eq!((start.id.as_str(), start.enabled), ("open", true));
     let manifest: toml::Table = include_str!("../../../design/icons/manifest.toml")
         .parse()
         .unwrap();
@@ -794,12 +839,15 @@ mod input {
 
     use super::{Command, Scenario, ZoomChange};
 
-    /// How far a notch scrolls the 500 x 400 view (0030): a page to the power 2/3, so 63.00
-    /// device pixels of its 500 across and 54.29 of its 400 down.
-    const NOTCH_ACROSS: f64 = 62.996;
-    const NOTCH_DOWN: f64 = 54.288;
+    /// How far the platform scrolls for a notch, in device pixels.
+    const NOTCH_ACROSS: f64 = 60.0;
+    const NOTCH_DOWN: f64 = 50.0;
+    const WHEEL: ScrollUnit = ScrollUnit::Wheel {
+        across: NOTCH_ACROSS,
+        down: NOTCH_DOWN,
+    };
 
-    /// How far Shift and a notch scroll the same view: a screenful less 16 device pixels.
+    /// How far Shift and a notch scroll the 500 x 400 view: a screenful less 16 pixels.
     const SCREENFUL_ACROSS: f64 = 484.0;
     const SCREENFUL_DOWN: f64 = 384.0;
 
@@ -838,6 +886,7 @@ mod input {
             document,
             width: 500,
             height: 400,
+            scale: 1.0,
         });
         scenario.send(Command::ViewActualSize { document });
         scenario.settle();
@@ -906,7 +955,7 @@ mod input {
 
     fn wheel(dy: f64, modifiers: Modifiers) -> InputEvent {
         InputEvent::Scroll(Scroll {
-            unit: ScrollUnit::Wheel,
+            unit: WHEEL,
             dx: 0.0,
             dy,
             at: POINTER,
@@ -916,7 +965,7 @@ mod input {
 
     fn tilt(dx: f64, modifiers: Modifiers) -> InputEvent {
         InputEvent::Scroll(Scroll {
-            unit: ScrollUnit::Wheel,
+            unit: WHEEL,
             dx,
             dy: 0.0,
             at: POINTER,
@@ -1002,6 +1051,34 @@ mod input {
         assert_near(moved(&mut scenario, quarters), (0.0, NOTCH_DOWN));
         input(&mut scenario, vec![wheel(-0.25, ALT); 4]);
         assert_zoom(&scenario, 1.1);
+    }
+
+    #[test]
+    fn at_scale_2_the_same_motion_goes_twice_as_many_device_pixels() {
+        let (mut scenario, document) = actual_size();
+        let resize = |width, height, scale| Command::ViewResize {
+            document,
+            width,
+            height,
+            scale,
+        };
+        scenario.send(resize(1000, 800, 2.0));
+        scenario.settle();
+        // the fingers move 100 pixels of the desktop's, 200 of the display's: half a doubling
+        input(&mut scenario, vec![swipe(0.0, -200.0, ALT)]);
+        assert_zoom(&scenario, 2.0_f64.sqrt());
+
+        let mut scenario = zoomed_in();
+        let document = scenario.active();
+        scenario.send(Command::ViewResize {
+            document,
+            width: 500,
+            height: 400,
+            scale: 2.0,
+        });
+        scenario.settle();
+        let down = moved(&mut scenario, vec![wheel(1.0, SHIFT)]);
+        assert_near(down, (0.0, 400.0 - 32.0));
     }
 
     #[test]
@@ -1308,6 +1385,7 @@ mod input {
                 document,
                 width,
                 height,
+                scale: 1.0,
             };
             scenario.send(resize(611, 433));
             scenario.settle();
@@ -1322,23 +1400,35 @@ mod input {
     fn input_with_a_bad_number_is_left_out() {
         let (mut scenario, document) = actual_size();
         let before = scenario.app.board().view().version;
-        let bad = InputEvent::Drag {
+        let notch = |across, down| {
+            InputEvent::Scroll(Scroll {
+                unit: ScrollUnit::Wheel { across, down },
+                dx: 0.0,
+                dy: 1.0,
+                at: POINTER,
+                modifiers: Modifiers::default(),
+            })
+        };
+        let drag = InputEvent::Drag {
             phase: Phase::Update,
             at: at(f64::NAN, 0.0),
         };
-        scenario.app.input(document, vec![bad]).unwrap();
-        scenario.settle();
-        assert_eq!(scenario.app.board().view().version, before);
+        for bad in [drag, notch(80.0, -80.0), notch(f64::INFINITY, 80.0)] {
+            scenario.app.input(document, vec![bad]).unwrap();
+            scenario.settle();
+            assert_eq!(scenario.app.board().view().version, before);
+        }
         assert!((scenario.zoom() - 1.0).abs() < 1e-9);
     }
 }
 
 #[test]
-fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
+fn the_zoom_and_size_shown_are_those_of_the_document_in_front() {
     let mut scenario = Scenario::new();
     scenario.settle();
     let plain = |text: &photolith_app::Text| text.as_str().replace(['\u{2068}', '\u{2069}'], "");
-    assert!(scenario.app.board().status().state.is_empty());
+    let status = scenario.app.board().status().state;
+    assert_eq!((&status.zoom, &status.size), (&None, &None));
 
     scenario.open("/pictures/wide.png");
     let document = scenario.active();
@@ -1346,6 +1436,7 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
         document,
         width: 500,
         height: 400,
+        scale: 1.0,
     });
     scenario.send(Command::ViewActualSize { document });
     scenario.settle();
@@ -1358,7 +1449,7 @@ fn the_status_bar_says_the_zoom_and_size_of_the_document_shown() {
     // document
     let menu = scenario.app.board().menu().state;
     let fit = zoom.items.iter().find(|item| item.id == "fit").unwrap();
-    let view = menu.bar.iter().find(|menu| menu.id == "view").unwrap();
+    let view = menu.menus.iter().find(|menu| menu.id == "view").unwrap();
     let in_view = photolith_app::MenuNode::Item(fit.clone());
     assert!(view.sections.iter().flatten().any(|node| *node == in_view));
     assert_eq!(fit.command, Some(Command::ViewFit { document }));
@@ -1416,6 +1507,7 @@ fn in_right_to_left_text_the_zoom_keeps_its_sign_and_types_back_as_shown() {
         document,
         width: 500,
         height: 400,
+        scale: 1.0,
     });
     scenario.send(Command::ViewFit { document });
     scenario.settle();
@@ -1439,70 +1531,185 @@ fn in_right_to_left_text_the_zoom_keeps_its_sign_and_types_back_as_shown() {
     assert_eq!(shown(&scenario), "71.43%");
 }
 
-#[test]
-fn the_status_bar_shows_a_job_until_it_ends() {
-    let mut scenario = Scenario::new();
+/// Asks for `path` and stops before a worker starts on it.
+fn ask_for(scenario: &mut Scenario, path: &str) -> DocumentId {
     scenario.send(Command::DocumentOpen {
-        file: FileToken("/pictures/wide.png".to_owned()),
+        file: FileToken(path.to_owned()),
     });
-    // the command alone: the open waits for a worker
     scenario.stepper.step();
-    let status = scenario.app.board().status().state;
-    assert!(!status.is_empty());
-    let work = status.work[0].clone();
-    assert_eq!(work.label.id(), "job-open");
-    assert_eq!(work.stage.id(), "job-stage-waiting");
-    assert_eq!(
-        work.cancel.as_ref().map(photolith_app::Text::id),
-        Some("command-job-cancel")
-    );
+    scenario.active()
+}
 
-    scenario.send(Command::JobCancel { job: work.job });
-    scenario.stepper.step();
-    let work = scenario.app.board().status().state.work[0].clone();
-    assert_eq!(work.stage.id(), "job-stage-stopping");
-    assert_eq!(work.cancel, None);
-
-    scenario.settle();
-    assert!(scenario.app.board().status().state.is_empty());
+fn names(scenario: &Scenario) -> Vec<String> {
+    let documents = scenario.app.board().documents().state;
+    let names = documents.documents.iter().map(|entry| entry.name.clone());
+    names.collect()
 }
 
 #[test]
-fn a_fitted_view_keeps_clear_of_what_floating_bars_cover() {
+fn a_document_has_its_tab_while_it_opens() {
     let mut scenario = Scenario::new();
-    scenario.open("/pictures/wide.png");
-    let document = scenario.active();
+    let document = ask_for(&mut scenario, "/pictures/wide.png");
+    let documents = scenario.app.board().documents().state;
+    let entry = documents.documents[0].clone();
+    assert_eq!((entry.id, entry.name.as_str()), (document, "wide.png"));
+    assert_eq!((entry.size, entry.work), (None, None));
+    // what takes no longer than a moment shows no work; this waits for a worker
+    scenario.clock.advance(Duration::from_secs(1));
+    let shows = |scenario: &Scenario| {
+        let documents = scenario.app.board().documents().state;
+        documents.documents[0].work.clone()
+    };
+    while shows(&scenario).is_none() {
+        assert_eq!(scenario.stepper.step(), Step::Worked);
+    }
+    let work = shows(&scenario).unwrap();
+    assert_eq!(work.label.id(), "job-open");
+    assert_eq!(work.stage.id(), "job-stage-waiting");
+    // it can be closed, and has no view yet
+    let enabled = |scenario: &Scenario, id: &str| {
+        let commands = scenario.app.board().commands().state;
+        let mut commands = commands.commands.iter();
+        commands.any(|command| command.id == id && command.enabled)
+    };
+    assert!(enabled(&scenario, "document.close"));
+    assert!(!enabled(&scenario, "view.fit"));
+    assert!(enabled(&scenario, "view.resize"));
+    assert!(scenario.app.board().status().state.zoom.is_none());
+
+    // it opens to the size the interface has given it meanwhile
     scenario.send(Command::ViewResize {
         document,
-        width: 700,
-        height: 500,
+        width: 350,
+        height: 900,
+        scale: 1.0,
     });
     scenario.settle();
-    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
-    // bars over 100 rows at the top and 100 at the foot leave 300 clear
-    scenario.send(Command::ViewCover {
-        document,
-        covered: photolith_app::Covered {
-            top: 100,
-            bottom: 100,
-            left: 0,
-            right: 0,
-        },
-    });
-    scenario.settle();
-    assert!((scenario.zoom() - 1.0).abs() < 1e-9);
-    scenario.send(Command::ViewCover {
-        document,
-        covered: photolith_app::Covered {
-            top: 200,
-            bottom: 150,
-            left: 0,
-            right: 0,
-        },
-    });
-    scenario.settle();
-    // 150 rows clear for 300: half size
+    let documents = scenario.app.board().documents().state;
+    assert_eq!(documents.documents[0].id, document);
+    assert_eq!(documents.documents[0].size, Some((700, 300)));
+    assert_eq!(documents.documents[0].work, None);
+    assert!(enabled(&scenario, "view.fit"));
     assert!((scenario.zoom() - 0.5).abs() < 1e-9);
+}
+
+#[test]
+fn documents_stand_in_the_order_they_were_asked_for() {
+    let mut scenario = Scenario::new();
+    let wide = ask_for(&mut scenario, "/pictures/wide.png");
+    let small = ask_for(&mut scenario, "/pictures/small.png");
+    // one asked for again while it opens stays one
+    assert_eq!(ask_for(&mut scenario, "/pictures/wide.png"), wide);
+    assert_eq!(names(&scenario), ["wide.png", "small.png"]);
+    scenario.settle();
+    assert_eq!(names(&scenario), ["wide.png", "small.png"]);
+    // what finishes later does not come to the front
+    assert_eq!(scenario.active(), wide);
+    assert_ne!(small, wide);
+}
+
+#[test]
+fn closing_a_tab_that_opens_cancels_it() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let small = scenario.active();
+    let wide = ask_for(&mut scenario, "/pictures/wide.png");
+    scenario.send(Command::DocumentClose { document: wide });
+    scenario.stepper.step();
+    assert_eq!(names(&scenario), ["small.png"]);
+    assert_eq!(scenario.active(), small);
+    scenario.settle();
+    assert_eq!(scenario.last_job(), JobState::Cancelled);
+    assert_eq!(names(&scenario), ["small.png"]);
+    assert!(scenario.notice_ids().is_empty());
+}
+
+/// A reader whose file cannot be read, and whose user gives up while it tries.
+#[derive(Default)]
+struct GivenUp(OnceLock<Weak<App>>);
+
+impl photolith_app::Files for GivenUp {
+    fn read(&self, _: &FileToken) -> Result<Vec<u8>, String> {
+        let app = self.0.get().and_then(Weak::upgrade).unwrap();
+        let job = app.board().jobs().state.jobs[0].id;
+        app.send(Command::JobCancel { job }).unwrap();
+        Err("the disk is gone".to_owned())
+    }
+
+    fn name(&self, file: &FileToken) -> String {
+        file.0.clone()
+    }
+}
+
+#[test]
+fn an_open_that_fails_after_it_was_cancelled_leaves_no_trace_either() {
+    let files = Arc::new(GivenUp::default());
+    let (app, mut stepper) = App::stepped(Setup {
+        files: Arc::clone(&files) as _,
+        store: Arc::new(MemoryStore::default()),
+        clock: Arc::new(ManualClock::default()),
+        memory: 8 << 30,
+        environment: Environment::default(),
+        log: "/logs/photolith.log".to_owned(),
+        signal: Arc::new(|_| {}),
+    });
+    let app = Arc::new(app);
+    files.0.set(Arc::downgrade(&app)).unwrap();
+    app.send(Command::DocumentOpen {
+        file: FileToken("any.png".to_owned()),
+    })
+    .unwrap();
+    while stepper.step() == Step::Worked {}
+    assert_eq!(app.board().jobs().state.jobs[0].state, JobState::Cancelled);
+    assert!(app.board().documents().state.documents.is_empty());
+    assert!(app.board().notices().state.notices.is_empty());
+}
+
+/// A reader that fails in a way its writer did not foresee.
+struct Broken;
+
+impl photolith_app::Files for Broken {
+    fn read(&self, _: &FileToken) -> Result<Vec<u8>, String> {
+        panic!("a mistake in the reader")
+    }
+
+    fn name(&self, file: &FileToken) -> String {
+        file.0.clone()
+    }
+}
+
+#[test]
+fn a_crash_while_opening_ends_with_a_notice_and_no_tab() {
+    let (app, mut stepper) = App::stepped(Setup {
+        files: Arc::new(Broken),
+        store: Arc::new(MemoryStore::default()),
+        clock: Arc::new(ManualClock::default()),
+        memory: 8 << 30,
+        environment: Environment::default(),
+        log: "/logs/photolith.log".to_owned(),
+        signal: Arc::new(|_| {}),
+    });
+    app.send(Command::DocumentOpen {
+        file: FileToken("any.png".to_owned()),
+    })
+    .unwrap();
+    while stepper.step() == Step::Worked {}
+    assert!(app.board().documents().state.documents.is_empty());
+    let notices = app.board().notices().state;
+    assert_eq!(notices.notices[0].text.id(), "error-defect");
+}
+
+#[test]
+fn a_document_that_does_not_open_gives_way_to_the_one_before_it() {
+    let mut scenario = Scenario::new();
+    scenario.open("/pictures/small.png");
+    let first = scenario.active();
+    scenario.open("/pictures/wide.png");
+    scenario.send(Command::DocumentActivate { document: first });
+    scenario.open("/pictures/damaged.png");
+    assert_eq!(names(&scenario), ["small.png", "wide.png"]);
+    assert_eq!(scenario.active(), first);
+    assert_eq!(scenario.notice_ids(), ["error-damaged"]);
 }
 
 #[test]
@@ -1516,6 +1723,7 @@ fn a_view_stays_fitted_as_it_resizes_until_the_user_moves_it() {
             document,
             width,
             height,
+            scale: 1.0,
         });
     }
     scenario.settle();
@@ -1530,6 +1738,7 @@ fn a_view_stays_fitted_as_it_resizes_until_the_user_moves_it() {
         document,
         width: 350,
         height: 150,
+        scale: 1.0,
     });
     scenario.settle();
     assert!((scenario.zoom() - 1.0).abs() < 1e-9);
@@ -1539,13 +1748,14 @@ fn a_view_stays_fitted_as_it_resizes_until_the_user_moves_it() {
         document,
         width: 1400,
         height: 600,
+        scale: 1.0,
     });
     scenario.settle();
     assert!((scenario.zoom() - 2.0).abs() < 1e-9);
 }
 
 #[test]
-fn waiting_scrolls_and_covers_keep_only_the_latest() {
+fn waiting_scrolls_and_resizes_keep_only_the_latest() {
     let mut scenario = Scenario::new();
     scenario.open("/pictures/wide.png");
     let document = scenario.active();
@@ -1553,6 +1763,7 @@ fn waiting_scrolls_and_covers_keep_only_the_latest() {
         document,
         width: 200,
         height: 200,
+        scale: 1.0,
     });
     scenario.send(Command::ViewActualSize { document });
     scenario.settle();
@@ -1574,21 +1785,18 @@ fn waiting_scrolls_and_covers_keep_only_the_latest() {
     scenario.send(Command::ViewFit { document });
     scenario.settle();
     let before = scenario.app.board().view().version;
-    for top in [20, 40, 100] {
-        scenario.send(Command::ViewCover {
+    for height in [180, 160, 100] {
+        scenario.send(Command::ViewResize {
             document,
-            covered: photolith_app::Covered {
-                top,
-                bottom: 0,
-                left: 0,
-                right: 0,
-            },
+            width: 300,
+            height,
+            scale: 1.0,
         });
     }
     scenario.settle();
     let views = scenario.app.board().view();
     assert_eq!(views.version, before + 1);
-    assert!((views.state.views[0].zoom - 200.0 / 700.0).abs() < 1e-9);
+    assert!((views.state.views[0].zoom - 1.0 / 3.0).abs() < 1e-9);
 }
 
 /// Moving and still views.
@@ -1597,8 +1805,8 @@ mod motion {
     use std::time::Duration;
 
     use photolith_app::{
-        Covered, DocumentId, Filter, Frame, FrameState, InputEvent, Modifiers, Pinch, Position,
-        Scroll, ScrollUnit,
+        DocumentId, Filter, Frame, FrameState, InputEvent, Modifiers, Pinch, Position, Scroll,
+        ScrollUnit,
     };
 
     use super::{APART, Command, Scenario, ZoomChange, sharp};
@@ -1626,6 +1834,7 @@ mod motion {
             document,
             width: 500,
             height: 400,
+            scale: 1.0,
         });
         scenario.settle();
         scenario.advance(APART);
@@ -1650,7 +1859,10 @@ mod motion {
     /// `dy` wheel notches with Alt, which zoom.
     fn notch(dy: f64) -> InputEvent {
         InputEvent::Scroll(Scroll {
-            unit: ScrollUnit::Wheel,
+            unit: ScrollUnit::Wheel {
+                across: 60.0,
+                down: 60.0,
+            },
             dx: 0.0,
             dy,
             at: center(),
@@ -1759,27 +1971,6 @@ mod motion {
     }
 
     #[test]
-    fn covering_and_resizing_together_leave_the_view_still() {
-        let (mut scenario, document) = fitted();
-        // the picture fits by its width, so a cover at the side changes the zoom
-        let covered = Covered {
-            top: 0,
-            bottom: 0,
-            left: 40,
-            right: 0,
-        };
-        // both change a fitted view's zoom, as a layout change does
-        scenario.send(Command::ViewCover { document, covered });
-        scenario.send(Command::ViewResize {
-            document,
-            width: 600,
-            height: 400,
-        });
-        scenario.settle();
-        assert!(sharp(&scenario.frame()));
-    }
-
-    #[test]
     fn the_end_of_a_scroll_on_a_still_view_makes_no_new_frame() {
         let (mut scenario, _) = fitted();
         let before = scenario.frame();
@@ -1880,6 +2071,7 @@ mod motion {
             document,
             width: 500,
             height: 400,
+            scale: 1.0,
         });
         scenario.settle();
         scenario.advance(APART);

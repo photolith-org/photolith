@@ -18,3 +18,7 @@ locale = "en-us"
 [default.extend-words]
 Alph = "Alph"
 levl = "levl"
+
+# A name of GTK's.
+[default.extend-identifiers]
+LabelledBy = "LabelledBy"

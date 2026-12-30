@@ -13,12 +13,6 @@
     <file compressed="true">photolith-brush-symbolic.svg</file>
     <file compressed="true">photolith-brush-cleaning-symbolic.svg</file>
     <file compressed="true">photolith-chart-column-symbolic.svg</file>
-    <file compressed="true">photolith-check-symbolic.svg</file>
-    <file compressed="true">photolith-chevron-down-symbolic.svg</file>
-    <file compressed="true">photolith-chevrons-down-symbolic.svg</file>
-    <file compressed="true">photolith-chevrons-left-symbolic.svg</file>
-    <file compressed="true">photolith-chevrons-right-symbolic.svg</file>
-    <file compressed="true">photolith-chevrons-up-symbolic.svg</file>
     <file compressed="true">photolith-circle-symbolic.svg</file>
     <file compressed="true">photolith-circle-dashed-symbolic.svg</file>
     <file compressed="true">photolith-cloud-symbolic.svg</file>
@@ -45,8 +39,6 @@
     <file compressed="true">photolith-gallery-vertical-end-symbolic.svg</file>
     <file compressed="true">photolith-gradient-symbolic.svg</file>
     <file compressed="true">photolith-grid-3x3-symbolic.svg</file>
-    <file compressed="true">photolith-grip-horizontal-symbolic.svg</file>
-    <file compressed="true">photolith-grip-vertical-symbolic.svg</file>
     <file compressed="true">photolith-hand-symbolic.svg</file>
     <file compressed="true">photolith-hash-symbolic.svg</file>
     <file compressed="true">photolith-heart-pulse-symbolic.svg</file>
@@ -65,7 +57,6 @@
     <file compressed="true">photolith-marquee-column-symbolic.svg</file>
     <file compressed="true">photolith-marquee-row-symbolic.svg</file>
     <file compressed="true">photolith-memory-stick-symbolic.svg</file>
-    <file compressed="true">photolith-menu-symbolic.svg</file>
     <file compressed="true">photolith-monitor-symbolic.svg</file>
     <file compressed="true">photolith-mouse-pointer-symbolic.svg</file>
     <file compressed="true">photolith-mouse-pointer-2-symbolic.svg</file>
@@ -89,6 +80,7 @@
     <file compressed="true">photolith-ruler-symbolic.svg</file>
     <file compressed="true">photolith-scan-line-symbolic.svg</file>
     <file compressed="true">photolith-scissors-symbolic.svg</file>
+    <file compressed="true">photolith-search-symbolic.svg</file>
     <file compressed="true">photolith-shapes-symbolic.svg</file>
     <file compressed="true">photolith-slash-symbolic.svg</file>
     <file compressed="true">photolith-slice-symbolic.svg</file>

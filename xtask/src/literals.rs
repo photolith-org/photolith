@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Static check rejecting literal colors, fonts, and pixel sizes in `apps/` Rust UI code.
+//! Static check rejecting literal colors, fonts, and pixel sizes in the UI code of `apps/`: Rust
+//! source, interface templates, and style sheets, which may set lengths.
 
 use std::io;
 use std::path::Path;
@@ -24,6 +25,11 @@ const NO_COLORS: [&str; 6] = [
     "none",
     "transparent",
     "unset",
+];
+/// The names that turn up in practice, of the 148 that CSS has.
+const NAMED_COLORS: [&str; 20] = [
+    "black", "blue", "brown", "cyan", "gold", "gray", "green", "grey", "lime", "magenta", "maroon",
+    "navy", "olive", "orange", "pink", "purple", "red", "silver", "white", "yellow",
 ];
 const FONT_PROPERTIES: [&str; 3] = ["font:", "font-family:", "font-size:"];
 const COLOR_CODE: [&str; 6] = [
@@ -107,12 +113,15 @@ pub(crate) fn check() -> Result<()> {
     let root = workspace::root()?;
     let mut files = 0_usize;
     let mut places = Vec::new();
-    for path in listing.split('\0').filter(|path| is_rust(path)) {
+    for path in listing.split('\0') {
+        let Some(find) = reader(path) else {
+            continue;
+        };
         match std::fs::read_to_string(root.join(path)) {
             Ok(source) => {
                 files += 1;
                 places.extend(
-                    literals(&source)
+                    find(&source)
                         .into_iter()
                         .map(|(line, literal)| format!("{path}:{line}: a {}", literal.name())),
                 );
@@ -123,7 +132,7 @@ pub(crate) fn check() -> Result<()> {
         }
     }
     if files == 0 {
-        return Err(Failure(format!("no Rust source in `{INTERFACES}`")));
+        return Err(Failure(format!("no UI code in `{INTERFACES}`")));
     }
     for place in &places {
         println!("    {place}");
@@ -138,13 +147,50 @@ pub(crate) fn check() -> Result<()> {
     )))
 }
 
-fn is_rust(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .is_some_and(|ending| ending == "rs")
+/// A literal and the line it is on.
+type Found = (usize, Literal);
+
+/// What finds the literals in a file, or `None` where there is no UI code.
+fn reader(path: &str) -> Option<fn(&str) -> Vec<Found>> {
+    match Path::new(path).extension()?.to_str()? {
+        "rs" => Some(literals),
+        "css" => Some(in_style_sheet),
+        "ui" => Some(in_template),
+        _ => None,
+    }
 }
 
-fn literals(source: &str) -> Vec<(usize, Literal)> {
+fn in_style_sheet(source: &str) -> Vec<Found> {
+    let sheet = without_comments(source);
+    let named = |text: &str| names_color(text).then_some(Literal::Color);
+    let lines = (1..).zip(sheet.lines());
+    lines
+        .flat_map(|(line, text)| {
+            let mut found: Vec<Literal> = in_string(text).collect();
+            if !found.contains(&Literal::Color) {
+                found.extend(named(text));
+            }
+            found.into_iter().map(move |literal| (line, literal))
+        })
+        .filter(|(_, literal)| *literal != Literal::Size)
+        .collect()
+}
+
+fn in_template(source: &str) -> Vec<Found> {
+    let size = |text: &str| {
+        let (_, property) = text.split_once("<property name=\"")?;
+        let (name, value) = property.split_once("\">")?;
+        let value = value.split('<').next()?;
+        let sizes = SIZE_CALLS.contains(&name.replace('-', "_").as_str());
+        (sizes && is_size(value)).then_some(Literal::Size)
+    };
+    let lines = (1..).zip(source.lines());
+    lines
+        .filter_map(|(line, text)| Some((line, size(text)?)))
+        .collect()
+}
+
+fn literals(source: &str) -> Vec<Found> {
     let source = source.split(TESTS).next().unwrap_or_default();
     let Parts { code, strings } = Parts::of(source);
     let mut found = in_calls(&code);
@@ -268,7 +314,7 @@ fn in_code(line: &str) -> impl Iterator<Item = Literal> {
     color.into_iter().chain(font)
 }
 
-fn in_calls(code: &str) -> Vec<(usize, Literal)> {
+fn in_calls(code: &str) -> Vec<Found> {
     let mut found = Vec::new();
     for (open, _) in code.match_indices('(') {
         let (before, after) = (&code[..open], &code[open + 1..]);
@@ -344,9 +390,53 @@ fn has_hex_color(text: &str) -> bool {
     })
 }
 
+/// A style sheet without its comments, each line where it was. Unlike in Rust, `//` starts none.
+fn without_comments(source: &str) -> String {
+    let mut sheet = String::new();
+    let mut chars = source.chars().peekable();
+    let mut quote = None;
+    while let Some(char) = chars.next() {
+        if char == '\\' {
+            sheet.push(char);
+            sheet.extend(chars.next());
+            continue;
+        }
+        if quote.is_none() && char == '/' && chars.next_if_eq(&'*').is_some() {
+            sheet.push(' ');
+            let mut last = ' ';
+            for inside in chars.by_ref() {
+                if inside == '\n' {
+                    sheet.push(inside);
+                }
+                if (last, inside) == ('*', '/') {
+                    break;
+                }
+                last = inside;
+            }
+            continue;
+        }
+        if quote == Some(char) {
+            quote = None;
+        } else if quote.is_none() && matches!(char, '"' | '\'') {
+            quote = Some(char);
+        }
+        sheet.push(char);
+    }
+    sheet
+}
+
+/// Whether a line of a style sheet has a named color in any of its values.
+fn names_color(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    let word = |char: char| is_word(char) || ".-#".contains(char);
+    let mut words = line.split(|char| !word(char));
+    words.any(|word| NAMED_COLORS.contains(&word))
+}
+
 fn has_color_function(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
     COLOR_FUNCTIONS.iter().any(|function| {
-        values(text, function)
+        values(&text, function)
             .any(|value| value.starts_with(|char: char| char.is_ascii_digit() || char == '.'))
     })
 }
@@ -361,6 +451,7 @@ fn has_named_color(text: &str) -> bool {
 }
 
 fn has_font(text: &str) -> bool {
+    let text = &text.to_ascii_lowercase();
     let chosen = FONT_PROPERTIES.iter().any(|property| {
         values(text, property)
             .any(|value| !value.is_empty() && !value.starts_with('{') && !value.starts_with("var("))
@@ -400,7 +491,7 @@ fn is_word(char: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Literal::{Color, Font, Size};
-    use super::{Literal, Parts, literals};
+    use super::{Literal, Parts, in_style_sheet, in_template, literals};
 
     fn kinds(source: &str) -> Vec<Literal> {
         let found = literals(source);
@@ -475,6 +566,42 @@ mod tests {
         ] {
             assert_eq!(kinds(source), [], "{source}");
         }
+    }
+
+    #[test]
+    fn a_style_sheet_may_set_lengths_but_no_color_or_font() {
+        let source = "\
+/* color: #fff; */
+.a { padding: 3px; color: var(--accent-color); }
+.b { background-color: #fff; }
+.c { font-size: small; }
+";
+        assert_eq!(in_style_sheet(source), [(3, Color), (4, Font)]);
+        for color in [
+            "background: red;",
+            "background:red;",
+            "border: 1px solid/* a */red;",
+            "background: url(\"a/*b\"); color: red;",
+            "background: url(\"a\\\"/*b\"); color: red;",
+            "background: url(\"resource://a\"), red;",
+            "border: 1px solid Black;",
+            "color: RGB(255 0 0);",
+            "background: color-mix(in srgb, white 5%, transparent);",
+        ] {
+            assert_eq!(in_style_sheet(color), [(1, Color)], "{color}");
+        }
+        assert_eq!(in_style_sheet("font-family: \"Some Sans\";"), [(1, Font)]);
+        assert_eq!(in_style_sheet(".white-red > red-x { top: 0; }"), []);
+    }
+
+    #[test]
+    fn a_template_sets_no_size() {
+        let source = "\
+<property name=\"margin-top\">6</property>
+<property name=\"spacing\">0</property>
+<property name=\"width-chars\">9</property>
+";
+        assert_eq!(in_template(source), [(1, Size)]);
     }
 
     #[test]

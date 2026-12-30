@@ -12,7 +12,7 @@ use std::time::Duration;
 use photolith_app::memory::MemoryStore;
 use photolith_app::{
     App, Change, Command, DocumentId, Environment, FileToken, Files, Frame, FrameState, LayerTile,
-    Setup, SystemClock, Topic,
+    Setup, SystemClock,
 };
 
 /// Blocks `read("slow.png")` until released by the test.
@@ -88,12 +88,13 @@ fn panning_goes_on_while_a_file_is_opening() {
         file: FileToken("quick.png".to_owned()),
     })
     .unwrap();
-    wait_until(&received, || board.documents().state.active.is_some());
+    wait_until(&received, || board.status().state.zoom.is_some());
     let document: DocumentId = board.documents().state.active.unwrap();
     app.send(Command::ViewResize {
         document,
         width: 300,
         height: 300,
+        scale: 1.0,
     })
     .unwrap();
     app.send(Command::ViewActualSize { document }).unwrap();
@@ -109,6 +110,7 @@ fn panning_goes_on_while_a_file_is_opening() {
     })
     .unwrap();
     wait_until(&received, || board.jobs().state.jobs.len() == 2);
+    app.send(Command::DocumentActivate { document }).unwrap();
 
     // Pan far enough that new tiles are needed, and see them arrive while
     // the open is still running.
@@ -134,7 +136,7 @@ fn panning_goes_on_while_a_file_is_opening() {
     assert!(!opening.state.ended(), "{:?}", opening.state);
 
     release.send(()).unwrap();
-    wait_until(&received, || board.documents().state.documents.len() == 2);
-    let last = received.try_iter().last();
-    assert!(last.is_none_or(|change| change != Change::Topic(Topic::Notices)));
+    wait_until(&received, || board.jobs().state.jobs[1].state.ended());
+    assert_eq!(board.documents().state.documents.len(), 2);
+    assert_eq!(board.notices().state.notices, []);
 }

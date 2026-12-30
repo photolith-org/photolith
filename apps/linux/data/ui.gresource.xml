@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<gresources>
+  <gresource prefix="/org/photolith/editor">
+    <!-- AdwApplication loads it by this name -->
+    <file compressed="true">style.css</file>
+    <file compressed="true" preprocess="xml-stripblanks">ui/dock-column.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">ui/dock-group.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">ui/documents.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">ui/status-bar.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">ui/window.ui</file>
+    <file compressed="true" preprocess="xml-stripblanks">ui/preferences.ui</file>
+  </gresource>
+</gresources>

@@ -14,8 +14,8 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use photolith::{Command, DocumentId, InputEvent, Pinch, Position};
 
-use super::{LOOK, PATIENCE, QUIET};
-use crate::bridge;
+use super::{LOOK, PATIENCE, QUIET, jobs, settled};
+use crate::application::{input, open, read, send};
 use crate::canvas::Canvas;
 
 /// Time each run pans or pinches. Chosen: hundreds of frames on any display.
@@ -70,25 +70,28 @@ async fn measure(
 ) -> Result<(), String> {
     let window = app.active_window().ok_or("there is no window")?;
     window.maximize();
-    bridge::open(image);
-    until("the image", || bridge::jobs() > 0).await?;
+    open(image);
+    until("the image", || jobs() > 0).await?;
     settle().await?;
     let document = active().ok_or("the image did not open")?;
-    bridge::send(Command::ViewActualSize { document });
+    send(Command::ViewActualSize { document });
     settle().await?;
 
     let end = Instant::now() + LENGTH;
     let alone = pan(&window, document, || Instant::now() < end).await;
-    let before = bridge::jobs();
-    bridge::open(other);
-    until("the other image", || bridge::jobs() > before).await?;
-    let opening = pan(&window, document, || active() == Some(document)).await;
-    if active() == Some(document) {
+    let before = jobs();
+    open(other);
+    until("the other image", || jobs() > before).await?;
+    let second = active().ok_or("the other image has no tab")?;
+    // back to the image that is open
+    send(Command::DocumentActivate { document });
+    let end = Instant::now() + PATIENCE;
+    let opening = pan(&window, document, || busy() && Instant::now() < end).await;
+    if busy() {
         return Err(format!("the other image did not open within {PATIENCE:?}"));
     }
-
+    send(Command::DocumentActivate { document: second });
     settle().await?;
-    let second = active().ok_or("no image is shown")?;
     let canvas = canvas_of(window.upcast_ref(), second).ok_or("no canvas shows the image")?;
     let surface = window.surface().ok_or("the window has no surface")?;
     let scale = surface.scale();
@@ -142,7 +145,7 @@ fn swept(elapsed: Duration) -> f64 {
 
 /// Sends one pinch step.
 fn pinched(document: DocumentId, step: Pinch) {
-    bridge::input(document, vec![InputEvent::Pinch(step)]);
+    input(document, InputEvent::Pinch(step));
 }
 
 /// The frames of a pinch swept in and out for `LENGTH`.
@@ -168,7 +171,7 @@ async fn ends(document: DocumentId, canvas: &Canvas, center: Position) -> Result
     let mut times = Vec::new();
     for _ in 0..ENDS {
         // from fit, so each ends below 100%, with an exact grid to make
-        bridge::send(Command::ViewFit { document });
+        send(Command::ViewFit { document });
         settle().await?;
         pinched(document, Pinch::Begin);
         let started = Instant::now();
@@ -197,8 +200,17 @@ fn spread(mut times: Vec<f64>) -> String {
     format!("{} | {median:.1} | {worst:.1}", times.len())
 }
 
+/// Whether a job runs.
+fn busy() -> bool {
+    let running = read(|board| {
+        let jobs = board.jobs().state;
+        jobs.jobs.iter().any(|job| !job.state.ended())
+    });
+    running == Some(true)
+}
+
 fn active() -> Option<DocumentId> {
-    bridge::read(|board| board.documents().state.active).flatten()
+    read(|board| board.documents().state.active).flatten()
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) -> Result<(), String> {
@@ -220,7 +232,7 @@ async fn settle() -> Result<(), String> {
             return Err(format!("the window did not settle within {PATIENCE:?}"));
         }
         glib::timeout_future(LOOK).await;
-        if !bridge::settled() {
+        if !settled() {
             quiet_since = Instant::now();
         }
     }
@@ -230,7 +242,7 @@ async fn settle() -> Result<(), String> {
 async fn pan(window: &gtk::Window, document: DocumentId, going: impl Fn() -> bool) -> Frames {
     let step = |index: usize| {
         let there = (index + TURN / 2) % (2 * TURN) < TURN;
-        bridge::send(Command::ViewPan {
+        send(Command::ViewPan {
             document,
             right: if there { -STEP } else { STEP },
             down: 0.0,
@@ -277,11 +289,11 @@ async fn drive(
 }
 
 /// `read` of `document`'s published view.
-fn view_reading(document: DocumentId, read: fn(&photolith::ViewEntry) -> f64) -> Option<f64> {
-    bridge::read(|board| {
+fn view_reading(document: DocumentId, value: fn(&photolith::ViewEntry) -> f64) -> Option<f64> {
+    read(|board| {
         let views = board.view().state;
         let view = views.views.iter().find(|view| view.document == document)?;
-        Some(read(view))
+        Some(value(view))
     })?
 }
 

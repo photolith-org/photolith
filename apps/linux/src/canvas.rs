@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Document canvas widget: renders core frames at device pixels and exposes
-//! core scroll spans via `gtk::Scrollable`.
+//! The canvas: draws the core's frames on the display's own pixels, and forwards what the pointer
+//! does.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -14,13 +14,16 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 use photolith::{
-    CheckerPattern, Command, Covered, DocumentId, Filter, Frame, FrameState, GridId, InputEvent,
-    Layer, Modifiers, Phase, Pinch, Position, ScreenTile, Scroll, ScrollSpan, ScrollUnit, TileKey,
+    CheckerPattern, Command, DocumentId, Filter, Frame, FrameState, GridId, InputEvent, Layer,
+    Phase, Pinch, Position, ScreenTile, Scroll, ScrollSpan, ScrollUnit, TileKey,
 };
 
-use crate::bridge;
-use crate::stage::Covers;
-use crate::style::class;
+use crate::application::{input, read, send};
+use crate::keys::modifiers;
+
+/// While the canvas has the keyboard because Tab brought it there. `:focus-visible` would also come
+/// at a bare Alt, which zooms with the wheel, and with every document that a key opens.
+const KEYBOARD_FOCUS: &str = "keyboard-focus";
 
 /// New texture bytes a draw makes while a frame is incomplete, pacing first-draw GPU uploads.
 /// Chosen: 24 tiles of 256 px.
@@ -33,8 +36,8 @@ const SQUARES_EDGE: u32 = 512;
 mod imp {
     use std::sync::OnceLock;
 
-    use super::{Cell, Covered, Covers, HashMap, RefCell, ScrollSpan, Squares, TileKey};
-    use super::{DocumentId, GridId, gdk, glib, gsk};
+    use super::{Cell, HashMap, KEYBOARD_FOCUS, RefCell, ScrollSpan, Squares, TileKey};
+    use super::{DocumentId, GridId, gdk, glib};
     use adw::prelude::*;
     use adw::subclass::prelude::*;
 
@@ -46,21 +49,12 @@ mod imp {
         pub(super) drawn: RefCell<Vec<GridId>>,
         /// The checkerboard texture, remade when its colors or size change.
         pub(super) checker: RefCell<Option<Squares>>,
-        pub(super) reported: Cell<Option<(u32, u32)>>,
-        /// Chrome insets in logical pixels.
-        pub(super) covered: Cell<Covers>,
-        pub(super) reported_covered: Cell<Option<Covered>>,
+        /// Width and height in device pixels and the display's scale, as last reported.
+        pub(super) reported: Cell<Option<(u32, u32, f64)>>,
         pub(super) adjustments: [RefCell<Option<(gtk::Adjustment, glib::SignalHandlerId)>>; 2],
         pub(super) spans: Cell<Option<[ScrollSpan; 2]>>,
         /// Keeps core-driven adjustment updates from echoing back as `ViewScroll`.
         pub(super) following: Cell<bool>,
-        /// Pre-blurred canvas node for translucent chrome.
-        pub(super) glass: RefCell<Option<gsk::RenderNode>>,
-        /// The widget the focus ring is drawn on, as the chrome covers the canvas's own edges.
-        pub(super) ring: RefCell<Option<gtk::Widget>>,
-        /// Whether a key was down when the focus came, with no press on the canvas since and no
-        /// fading of the visible focus.
-        pub(super) keyed: Cell<bool>,
         /// Since when every draw has shown the grid the view wants whole.
         #[cfg(feature = "devtools")]
         pub(super) sharp_since: Cell<Option<std::time::Instant>>,
@@ -74,6 +68,7 @@ mod imp {
         type Interfaces = (gtk::Scrollable,);
 
         fn class_init(class: &mut Self::Class) {
+            class.set_css_name("canvas");
             class.set_accessible_role(gtk::AccessibleRole::Img);
         }
     }
@@ -136,29 +131,21 @@ mod imp {
             self.drawn.borrow_mut().clear();
         }
 
-        fn state_flags_changed(&self, previous: &gtk::StateFlags) {
-            self.parent_state_flags_changed(previous);
-            let now = self.obj().state_flags();
-            let faded = previous.contains(gtk::StateFlags::FOCUS_VISIBLE)
-                && !now.contains(gtk::StateFlags::FOCUS_VISIBLE)
-                && now.contains(gtk::StateFlags::FOCUSED);
-            if faded {
-                // GTK's timer hid the focus; a bare Alt or a shortcut would show it again.
-                self.keyed.set(false);
-            }
-            self.obj().show_ring();
-        }
-
-        /// Keeps the arrow keys for the document: only Tab and Shift+Tab move the focus out.
+        /// Tab and Shift+Tab bring the keyboard here and take it away; the arrow keys are the
+        /// document's.
         fn focus(&self, direction: gtk::DirectionType) -> bool {
-            let leaving = matches!(
+            let tab = matches!(
                 direction,
                 gtk::DirectionType::TabForward | gtk::DirectionType::TabBackward
             );
-            if self.obj().is_focus() && !leaving {
+            if self.obj().is_focus() && !tab {
                 return true;
             }
-            self.parent_focus(direction)
+            let taken = self.parent_focus(direction);
+            if taken && tab {
+                self.obj().add_css_class(KEYBOARD_FOCUS);
+            }
+            taken
         }
     }
 
@@ -176,9 +163,18 @@ glib::wrapper! {
     clippy::cast_sign_loss,
     reason = "rounded, positive, and a widget is far smaller than u32's range"
 )]
-pub(crate) fn device(logical: i32, scale: f64) -> u32 {
-    let device = (f64::from(logical) * scale).round();
-    if device > 0.0 { device as u32 } else { 0 }
+pub(crate) fn whole(length: f64) -> u32 {
+    if length > 0.0 {
+        length.round() as u32
+    } else {
+        0
+    }
+}
+
+/// How far one notch of the wheel scrolls a view `length` long: GTK's step for its own views
+/// (`get_wheel_detent_scroll_step` in `gtkscrolledwindow.c`).
+pub(crate) fn notch(length: i32) -> f64 {
+    f64::from(length).powf(2.0 / 3.0)
 }
 
 #[expect(
@@ -296,7 +292,6 @@ impl Canvas {
             .property("vexpand", true)
             .property("focusable", true)
             .build();
-        canvas.add_css_class(class::CANVAS);
         // Clip tiles that extend past the viewport while panning.
         canvas.set_overflow(gtk::Overflow::Hidden);
         canvas.imp().document.set(Some(document));
@@ -305,17 +300,23 @@ impl Canvas {
     }
 
     fn listen(&self) {
-        let pointer = Rc::new(Cell::new(Position { x: 0.0, y: 0.0 }));
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(glib::clone!(
+            #[weak(rename_to = canvas)]
+            self,
+            move |_| canvas.hide_focus()
+        ));
+        self.add_controller(focus);
+        self.listen_to_drags();
+        self.listen_to_scrolling();
+        self.listen_to_pinches();
+    }
 
-        let motion = gtk::EventControllerMotion::new();
-        let (canvas, last) = (self.downgrade(), Rc::clone(&pointer));
-        motion.connect_motion(move |_, x, y| {
-            if let Some(canvas) = canvas.upgrade() {
-                last.set(canvas.device_position(x, y));
-            }
-        });
-        self.add_controller(motion);
+    pub(crate) fn hide_focus(&self) {
+        self.remove_css_class(KEYBOARD_FOCUS);
+    }
 
+    fn listen_to_drags(&self) {
         let drag = gtk::GestureDrag::new();
         // Accept all buttons; tools claim primary input later.
         drag.set_button(0);
@@ -325,7 +326,7 @@ impl Canvas {
             from.set((x, y));
             if let Some(canvas) = canvas.upgrade() {
                 canvas.grab_focus();
-                canvas.set_keyed(false);
+                canvas.hide_focus();
                 canvas.forward(InputEvent::Drag {
                     phase: Phase::Begin,
                     at: canvas.device_position(x, y),
@@ -349,6 +350,18 @@ impl Canvas {
             };
         }
         self.add_controller(drag);
+    }
+
+    fn listen_to_scrolling(&self) {
+        let pointer = Rc::new(Cell::new(Position { x: 0.0, y: 0.0 }));
+        let motion = gtk::EventControllerMotion::new();
+        let (canvas, last) = (self.downgrade(), Rc::clone(&pointer));
+        motion.connect_motion(move |_, x, y| {
+            if let Some(canvas) = canvas.upgrade() {
+                last.set(canvas.device_position(x, y));
+            }
+        });
+        self.add_controller(motion);
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         let canvas = self.downgrade();
@@ -356,21 +369,21 @@ impl Canvas {
             let Some(canvas) = canvas.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            let scale = canvas.scale();
             let (unit, factor) = match controller.unit() {
-                gdk::ScrollUnit::Wheel => (ScrollUnit::Wheel, 1.0),
-                _ => (ScrollUnit::Surface, canvas.scale()),
+                gdk::ScrollUnit::Wheel => {
+                    let across = notch(canvas.width()) * scale;
+                    let down = notch(canvas.height()) * scale;
+                    (ScrollUnit::Wheel { across, down }, 1.0)
+                }
+                _ => (ScrollUnit::Surface, scale),
             };
-            let state = controller.current_event_state();
             canvas.forward(InputEvent::Scroll(Scroll {
                 unit,
                 dx: dx * factor,
                 dy: dy * factor,
                 at: pointer.get(),
-                modifiers: Modifiers {
-                    primary: state.contains(gdk::ModifierType::CONTROL_MASK),
-                    shift: state.contains(gdk::ModifierType::SHIFT_MASK),
-                    alt: state.contains(gdk::ModifierType::ALT_MASK),
-                },
+                modifiers: modifiers(controller.current_event_state()),
             }));
             glib::Propagation::Stop
         });
@@ -382,7 +395,9 @@ impl Canvas {
             }
         });
         self.add_controller(scroll);
+    }
 
+    fn listen_to_pinches(&self) {
         let pinch = gtk::GestureZoom::new();
         let canvas = self.downgrade();
         pinch.connect_scale_changed(move |gesture, scale| {
@@ -408,45 +423,37 @@ impl Canvas {
         self.add_controller(pinch);
     }
 
-    /// Draws the focus ring on `around` from now on, or nowhere.
-    pub(crate) fn ring_on(&self, around: Option<&gtk::Widget>) {
-        if let Some(old) = self.imp().ring.replace(around.cloned()) {
-            old.remove_css_class(class::FOCUSED);
-        }
-        self.show_ring();
-    }
-
-    /// Records whether a key brought the focus here: the ring is for moves from the keyboard.
-    pub(crate) fn set_keyed(&self, keyed: bool) {
-        self.imp().keyed.set(keyed);
-        self.show_ring();
-    }
-
-    /// Rings the canvas while it has visible focus that a key brought. GTK also shows the focus
-    /// for a bare Alt and when keys pressed together are let go, which here is work on the document.
-    fn show_ring(&self) {
-        let Some(around) = self.imp().ring.borrow().clone() else {
-            return;
-        };
-        let visible = gtk::StateFlags::FOCUSED | gtk::StateFlags::FOCUS_VISIBLE;
-        if self.imp().keyed.get() && self.state_flags().contains(visible) {
-            around.add_css_class(class::FOCUSED);
-        } else {
-            around.remove_css_class(class::FOCUSED);
-        }
-    }
-
     fn device_position(&self, x: f64, y: f64) -> Position {
         let scale = self.scale();
+        let past = self.past_a_pixel();
         Position {
-            x: x * scale,
-            y: y * scale,
+            x: x * scale + past.x,
+            y: y * scale + past.y,
+        }
+    }
+
+    /// How far the canvas's corner lies past the nearest device pixel, in device pixels: at a
+    /// fractional scale a widget can start between two.
+    fn past_a_pixel(&self) -> Position {
+        let corner = self.native().and_then(|native| {
+            let corner = self.compute_point(&native, &graphene::Point::zero())?;
+            let (x, y) = native.surface_transform();
+            Some((x + f64::from(corner.x()), y + f64::from(corner.y())))
+        });
+        let (x, y) = corner.unwrap_or_default();
+        let past = |at: f64| {
+            let device = at * self.scale();
+            device - device.round()
+        };
+        Position {
+            x: past(x),
+            y: past(y),
         }
     }
 
     fn forward(&self, event: InputEvent) {
         if let Some(document) = self.imp().document.get() {
-            bridge::input(document, vec![event]);
+            input(document, event);
         }
     }
 
@@ -480,20 +487,7 @@ impl Canvas {
         scrolled
     }
 
-    pub(crate) fn inside(scrolled: &gtk::Widget) -> Option<Self> {
-        scrolled
-            .downcast_ref::<gtk::ScrolledWindow>()?
-            .child()?
-            .downcast()
-            .ok()
-    }
-
-    pub(crate) fn glass(&self) -> Option<gsk::RenderNode> {
-        self.imp().glass.borrow().clone()
-    }
-
     /// The document the canvas shows.
-    #[cfg(feature = "devtools")]
     pub(crate) fn document(&self) -> Option<DocumentId> {
         self.imp().document.get()
     }
@@ -560,7 +554,7 @@ impl Canvas {
         };
         if let (Some(document), Some(across), Some(down)) = (imp.document.get(), value(0), value(1))
         {
-            bridge::send(Command::ViewScroll {
+            send(Command::ViewScroll {
                 document,
                 across,
                 down,
@@ -568,32 +562,21 @@ impl Canvas {
         }
     }
 
-    pub(crate) fn set_covered(&self, covers: Covers) {
-        self.imp().covered.set(covers);
-        self.report_size();
-    }
-
     fn report_size(&self) {
         let Some(document) = self.imp().document.get() else {
             return;
         };
-        let scale = self.scale();
-        let covers = self.imp().covered.get();
-        let covered = Covered {
-            top: device(covers.top, scale),
-            bottom: device(covers.bottom, scale),
-            left: device(covers.left, scale),
-            right: device(covers.right, scale),
-        };
-        if self.imp().reported_covered.replace(Some(covered)) != Some(covered) {
-            bridge::send(Command::ViewCover { document, covered });
-        }
-        let size = (device(self.width(), scale), device(self.height(), scale));
-        if self.imp().reported.replace(Some(size)) != Some(size) {
-            bridge::send(Command::ViewResize {
+        let (scale, past) = (self.scale(), self.past_a_pixel());
+        // to the last device pixel the canvas reaches into
+        let reach = |logical: i32, past: f64| whole((f64::from(logical) * scale + past).ceil());
+        let (width, height) = (reach(self.width(), past.x), reach(self.height(), past.y));
+        let size = Some((width, height, scale));
+        if self.imp().reported.replace(size) != size {
+            send(Command::ViewResize {
                 document,
-                width: size.0,
-                height: size.1,
+                width,
+                height,
+                scale,
             });
         }
     }
@@ -605,42 +588,29 @@ impl Canvas {
         let Some(document) = imp.document.get() else {
             return;
         };
-        let Some(Some(frame)) = bridge::read(|board| board.frame(document)) else {
+        let Some(Some(frame)) = read(|board| board.frame(document)) else {
             return;
         };
         // a complete grid shows whole in one swap, which uploads it all anyway
         let budget = (frame.state != FrameState::Complete).then_some(DRAW_BYTES);
         let last = imp.drawn.take();
         let mut textures = imp.textures.borrow_mut();
-        // small, and behind the chrome in every refresh: outside the budget, so the base never
-        // waits for it
-        if let Some(glass) = &frame.glass {
-            textures
-                .entry(glass.key)
-                .or_insert_with(|| texture(&glass.tile));
-        }
         let order = frame.order(&last, |key| textures.contains_key(key));
         let waiting = make_textures(&mut textures, &order, budget);
         let shown = frame.shown(&last, |key| textures.contains_key(key));
 
-        // Undo GTK's logical scale so tiles land on exact device pixels.
-        let scale = narrow(self.scale());
+        // Undo GTK's logical scale, and start on a whole device pixel, so tiles land on them.
+        let (scale, past) = (self.scale(), self.past_a_pixel());
         snapshot.save();
-        snapshot.scale(1.0 / scale, 1.0 / scale);
+        snapshot.translate(&graphene::Point::new(
+            narrow(-past.x / scale),
+            narrow(-past.y / scale),
+        ));
+        snapshot.scale(narrow(1.0 / scale), narrow(1.0 / scale));
         let drawn = self.lay(snapshot, &frame, shown, &textures);
         snapshot.restore();
         imp.drawn.replace(drawn);
 
-        // Built for the backdrop's glass effect; not drawn on the canvas itself.
-        let glass = frame.glass.as_ref().and_then(|glass| {
-            let texture = textures.get(&glass.key)?;
-            let backdrop = gtk::Snapshot::new();
-            backdrop.scale(1.0 / scale, 1.0 / scale);
-            let area = &glass.area;
-            backdrop.append_texture(texture, &rect(area.x, area.y, area.width, area.height));
-            backdrop.to_node()
-        });
-        imp.glass.replace(glass);
         #[cfg(feature = "devtools")]
         {
             let sharp = frame.whole(|key| textures.contains_key(key));
@@ -653,7 +623,6 @@ impl Canvas {
             .iter()
             .flat_map(|layer| layer.tiles.iter().map(|tile| tile.key))
             .chain(frame.keep.iter().copied())
-            .chain(frame.glass.as_ref().map(|glass| glass.key))
             .collect();
         textures.retain(|key, _| listed.contains(key));
         if waiting {
@@ -675,9 +644,8 @@ impl Canvas {
         layers: &[Layer],
         textures: &HashMap<TileKey, gdk::Texture>,
     ) -> Vec<GridId> {
-        let scale = self.scale();
-        let size = |logical: i32| i32::try_from(device(logical, scale)).unwrap_or(i32::MAX);
-        let (width, height) = (size(self.width()), size(self.height()));
+        let (width, height, _) = self.imp().reported.get().unwrap_or_default();
+        let [width, height] = [width, height].map(|side| i32::try_from(side).unwrap_or(i32::MAX));
         let origin = (frame.checker.origin.x, frame.checker.origin.y);
         let mut checker = self.imp().checker.borrow_mut();
         let mut drawn = Vec::new();
@@ -747,14 +715,12 @@ fn make_textures(
 
 #[cfg(test)]
 mod tests {
-    use super::device;
+    use super::whole;
 
     #[test]
-    fn device_size_rounds_to_whole_pixels() {
-        assert_eq!(device(800, 1.0), 800);
-        assert_eq!(device(801, 1.25), 1001);
-        assert_eq!(device(3, 1.5), 5);
-        assert_eq!(device(0, 2.0), 0);
-        assert_eq!(device(-4, 1.0), 0);
+    fn a_length_is_rounded_to_whole_pixels_and_never_negative() {
+        for (length, pixels) in [(800.0, 800), (1001.25, 1001), (4.5, 5), (-4.0, 0)] {
+            assert_eq!(whole(length), pixels, "{length}");
+        }
     }
 }

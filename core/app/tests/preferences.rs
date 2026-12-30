@@ -78,7 +78,7 @@ fn a_changed_preference_is_published_and_written() {
 
     let state = app.board().preferences().state;
     let entry = state.entries().find(|entry| entry.key == "memory.limit");
-    assert_eq!(entry.unwrap().label.as_str(), "Memory limit");
+    assert_eq!(entry.unwrap().label.as_str(), "Memory Limit");
 }
 
 #[test]
@@ -106,6 +106,31 @@ fn the_accents_offered_are_in_the_shades_for_the_mode_in_use() {
         settle(&mut stepper);
         assert_eq!(accent(&app, "white"), look, "dark: {dark}");
     }
+}
+
+#[test]
+fn text_is_dimmed_less_while_the_desktop_asks_for_more_contrast() {
+    let store = Arc::new(MemoryStore::default());
+    let (app, mut stepper) = start(&store);
+    settle(&mut stepper);
+    let dim = |app: &App| {
+        let state = app.board().appearance().state;
+        let token = state.tokens.iter().find(|token| token.key == "surface.dim");
+        token.unwrap().value
+    };
+    let (usual, listed) = (dim(&app), app.board().preferences().version);
+    for (high_contrast, less) in [(true, true), (false, false)] {
+        app.send(Command::EnvironmentChange {
+            environment: Environment {
+                high_contrast,
+                ..Environment::default()
+            },
+        })
+        .unwrap();
+        settle(&mut stepper);
+        assert_eq!(dim(&app) != usual, less, "{high_contrast}");
+    }
+    assert_eq!(app.board().preferences().version, listed);
 }
 
 #[test]

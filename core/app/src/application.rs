@@ -10,19 +10,19 @@ mod views;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use photolith_document::Document;
 use photolith_render::{
-    GridId, Margins, Pyramid, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, Spot, View,
+    GridId, Pyramid, RenderError, ScreenGrid, ScreenTile, ScreenTileCoord, Spot, View,
     ViewportSize, Zoom,
 };
 use toml::Table;
 
 use crate::actor::{Flow, Machine, Mailbox};
 use crate::app::Setup;
-use crate::appearance::Tokens;
+use crate::appearance::{Contrast, Tokens};
 use crate::board::Board;
 use crate::budget::{self, Budget, Reservation};
 use crate::catalog::Catalog;
@@ -40,8 +40,9 @@ use crate::settings::{self, Found, PREFERENCES_FILE, STATE_FILE, Save, Saver, WO
 use crate::text::Message;
 use crate::toolbox::Toolbox;
 use crate::topics::{
-    CommandEntry, CommandsState, JobEntry, NoticeEntry, NoticeId, NoticesState, Rejection,
-    RejectionEntry, RejectionsState,
+    AboutInfo, CommandEntry, CommandsState, FilesToOpen, JobEntry, NoticeEntry, NoticeId,
+    NoticesState, OpenedType, Rejection, RejectionEntry, RejectionsState, WindowGeometry,
+    WindowState,
 };
 use crate::workspace::{self, Workspace};
 use views::Pace;
@@ -78,6 +79,13 @@ pub(crate) enum Input {
         detail: String,
     },
     Stop,
+}
+
+fn opened_type(file: photolith_codecs::FileType) -> OpenedType {
+    OpenedType {
+        media: file.media.to_owned(),
+        extensions: file.extensions.iter().map(|&it| it.to_owned()).collect(),
+    }
 }
 
 fn bad(field: &str) -> Rejection {
@@ -138,6 +146,23 @@ enum Motion {
     },
 }
 
+/// A document in their order, from the moment it starts to open.
+struct Listed {
+    id: DocumentId,
+    file: FileToken,
+    name: String,
+    /// Until it is open.
+    opening: Option<Opening>,
+}
+
+#[derive(Clone, Copy)]
+struct Opening {
+    job: JobId,
+    /// The document that was in front, which comes back if this one does not open.
+    from: Option<DocumentId>,
+}
+
+/// An open document: its pixels, and how its view shows them.
 struct Open {
     /// Generation of the tiles wanted now; workers skip tasks of an earlier one.
     generation: Arc<AtomicU64>,
@@ -146,11 +171,11 @@ struct Open {
     /// Releases memory budget on drop.
     _memory: Reservation,
     id: DocumentId,
-    file: FileToken,
-    name: String,
     document: Document,
     pyramid: Arc<Pyramid>,
     view: View,
+    /// Device pixels per device-independent pixel where the view shows.
+    scale: f64,
     /// Drawn under every other layer, made once.
     base: Screen,
     levels: Levels,
@@ -158,8 +183,6 @@ struct Open {
     exact: Option<Screen>,
     /// The previous exact grid, standing in while a new one is made.
     earlier: Option<Screen>,
-    /// Pre-blurred small texture for translucent chrome.
-    glass: Screen,
     motion: Motion,
     hold: Hold,
     dragged: Option<Position>,
@@ -178,7 +201,9 @@ struct Job {
     /// Retained message keys so live jobs can be re-localized on language change.
     label: Message,
     said: Option<Message>,
-    file: FileToken,
+    started: Duration,
+    /// Whether it has run long enough to show.
+    shown: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -207,19 +232,31 @@ pub(crate) struct Application {
     places_saver: Saver,
     state: Table,
     state_saver: Saver,
+    window: WindowGeometry,
     toolbox: Toolbox,
     platform_dark: bool,
+    contrast: Contrast,
     log: String,
     next_id: u64,
+    /// The documents in their order.
+    listed: Vec<Listed>,
+    /// Those of them that are open.
     documents: Vec<Open>,
+    /// The one in front.
     active: Option<DocumentId>,
     jobs: Vec<Job>,
     notices: VecDeque<(NoticeEntry, Message)>,
     rejections: VecDeque<RejectionEntry>,
+    /// The last size and scale a view had, for one that has not said its own.
     viewport: ViewportSize,
-    covered: Margins,
+    scale: f64,
     /// Clock time of the input or wake being handled.
     now: Duration,
+}
+
+/// Whether `scale` is one a display can have.
+fn usable(scale: f64) -> bool {
+    scale.is_finite() && scale > 0.0
 }
 
 impl Application {
@@ -227,6 +264,7 @@ impl Application {
     pub(crate) fn new(wiring: Wiring, setup: Setup) -> Self {
         let direction = setup.environment.direction;
         let platform_dark = setup.environment.dark;
+        let contrast = Contrast::from(&setup.environment);
         let languages = setup.environment.languages;
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let catalog = Catalog::new(&tags);
@@ -240,6 +278,7 @@ impl Application {
             Workspace::default()
         });
         workspace::file::read_sizes(&mut workspace, &state);
+        let window = settings::read_window(&state);
         let budget = Budget::new(budget::share(setup.memory, preferences.memory_limit()));
         let mut application = Self {
             board: wiring.board,
@@ -260,10 +299,13 @@ impl Application {
             places,
             state_saver: Saver::new(&STATE_FILE, &state, &state_found),
             state,
+            window,
             toolbox: Toolbox::default(),
             platform_dark,
+            contrast,
             log: setup.log,
             next_id: 1,
+            listed: Vec::new(),
             documents: Vec::new(),
             active: None,
             jobs: Vec::new(),
@@ -273,7 +315,7 @@ impl Application {
                 width: 0,
                 height: 0,
             },
-            covered: Margins::NONE,
+            scale: 1.0,
             now: Duration::ZERO,
         };
         application.publish_documents();
@@ -282,6 +324,7 @@ impl Application {
         application.publish_layout();
         application.publish_tools();
         application.publish_appearance();
+        application.publish_window();
         for found in [found, places_found, state_found] {
             if let Found::Damaged { kept } = found {
                 application.notify(&Error::SettingsDamaged { kept });
@@ -314,6 +357,7 @@ impl Application {
         id
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm for each command")]
     fn command(&mut self, command: Command) -> Result<(), Rejection> {
         match command {
             Command::DocumentOpen { file } => {
@@ -322,10 +366,11 @@ impl Application {
             }
             Command::DocumentClose { document } => self.close(document),
             Command::DocumentActivate { document } => {
-                self.find(document)?;
+                self.place(document)?;
                 self.activate(document);
                 Ok(())
             }
+            Command::DocumentMove { document, index } => self.move_document(document, index),
             Command::ViewZoom {
                 document,
                 change,
@@ -349,8 +394,7 @@ impl Application {
             Command::ViewCorner { document, corner } => self.corner(document, corner),
             Command::ViewFit { document } => {
                 let open = self.find(document)?;
-                let fitted =
-                    View::fit_clear_of(open.document.canvas(), open.view.viewport(), self.covered);
+                let fitted = View::fit(open.document.canvas(), open.view.viewport());
                 self.change_view(document, fitted, Hold::Fit, Some(Pace::Jump))
             }
             Command::ViewActualSize { document } => {
@@ -366,16 +410,27 @@ impl Application {
                 document,
                 width,
                 height,
-            } => self.resize(document, ViewportSize { width, height }),
-            Command::ViewCover { document, covered } => self.cover(document, covered),
+                scale,
+            } => {
+                if !usable(scale) {
+                    return Err(bad("scale"));
+                }
+                self.resize(document, ViewportSize { width, height }, scale)
+            }
             Command::JobCancel { job } => self.cancel(job),
             Command::PreferenceSet { key, value } => self.set_preference(&key, value),
             Command::EnvironmentChange { environment } => {
-                let scale = environment.text_scale;
-                if !(scale.is_finite() && scale > 0.0) {
-                    return Err(bad("text_scale"));
-                }
                 self.environment(&environment);
+                Ok(())
+            }
+            Command::WindowGeometry {
+                width,
+                height,
+                maximized,
+            } => self.set_window_geometry(width, height, maximized),
+            Command::ToolSelect { tool } => {
+                self.toolbox.select(tool)?;
+                self.publish_tools();
                 Ok(())
             }
             Command::DockSelect { panel } => self.arrange(|dock| dock.select(panel)),
@@ -387,11 +442,13 @@ impl Application {
                 dock.arrange_tools(lanes);
                 Ok(())
             }),
-            Command::DockResizeColumn { column, change } => {
-                self.arrange(|dock| dock.resize_column(column, change))
+            Command::DockResizeColumn { size: 0, .. }
+            | Command::DockResizeGroup { size: 0, .. } => Err(bad("size")),
+            Command::DockResizeColumn { column, size } => {
+                self.arrange(|dock| dock.resize_column(column, size))
             }
-            Command::DockResizeGroup { group, change } => {
-                self.arrange(|dock| dock.resize_group(group, change))
+            Command::DockResizeGroup { group, size } => {
+                self.arrange(|dock| dock.resize_group(group, size))
             }
             Command::DockMove { item, to } => self.arrange(|dock| dock.place(item, to)),
             Command::DockClose { panel } => self.change_dock(|dock| dock.close(panel)),
@@ -404,23 +461,65 @@ impl Application {
                 *dock = Workspace::default();
                 Ok(())
             }),
-            Command::ToolSelect { tool } => {
-                self.toolbox.select(tool)?;
-                self.publish_tools();
-                Ok(())
-            }
         }
     }
 
     fn notify(&mut self, error: &Error) {
         let id = NoticeId(self.new_id());
+        let kind = error.kind();
         let message = error.message(&self.log);
         let text = self.catalog.text(&message);
-        self.notices.push_back((NoticeEntry { id, text }, message));
+        self.notices
+            .push_back((NoticeEntry { id, kind, text }, message));
         while self.notices.len() > NOTICES_KEPT {
             self.notices.pop_front();
         }
         self.publish_notices();
+    }
+
+    fn set_window_geometry(
+        &mut self,
+        width: u16,
+        height: u16,
+        maximized: bool,
+    ) -> Result<(), Rejection> {
+        if width == 0 || height == 0 {
+            return Err(bad("width, height"));
+        }
+        let geometry = WindowGeometry {
+            width,
+            height,
+            maximized,
+        };
+        if self.window != geometry {
+            self.window = geometry;
+            settings::write_window(geometry, &mut self.state);
+            let save = self.state_saver.save(&self.state, &self.store);
+            self.write(save);
+            self.publish_window();
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_window(&self) {
+        self.board.publish_window(WindowState {
+            geometry: self.window,
+            about: AboutInfo {
+                name: self.catalog.text(&Message::AppTitle {}),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                developer: self.catalog.text(&Message::AboutDeveloper {}),
+                website: env!("CARGO_PKG_REPOSITORY").to_owned(),
+                issues: concat!(env!("CARGO_PKG_REPOSITORY"), "/issues").to_owned(),
+                copyright: self.catalog.text(&Message::AboutCopyright {}),
+            },
+            opening: FilesToOpen {
+                title: self.catalog.text(&Message::OpenTitle {}),
+                supported: self.catalog.text(&Message::OpenSupported {}),
+                all: self.catalog.text(&Message::OpenAll {}),
+                drop: self.catalog.text(&Message::OpenDrop {}),
+                types: photolith_codecs::file_types().map(opened_type).collect(),
+            },
+        });
     }
 
     fn reject(&mut self, ticket: Ticket, command: &str, rejection: Rejection) {
@@ -449,7 +548,7 @@ impl Application {
 
     fn publish_menu(&self) {
         self.board
-            .publish_menu(menu::menu(self.active, &self.workspace, &self.catalog));
+            .publish_menu(menu::menu(self.front(), &self.workspace, &self.catalog));
     }
 
     fn publish_commands(&self) {
@@ -462,6 +561,7 @@ impl Application {
                 enabled: match needs {
                     Needs::Nothing => true,
                     Needs::Document => self.active.is_some(),
+                    Needs::View => self.shown().is_some(),
                     Needs::CancellableJob => cancellable,
                 },
             })
@@ -498,18 +598,26 @@ impl Machine for Application {
                 tile,
             } => self.tile_made(document, grid, coord, tile),
             Input::NotSaved { detail } => self.not_saved(detail),
-            Input::Stop => return Flow::Stop,
+            Input::Stop => {
+                // so that quitting does not wait for what they read
+                for job in &self.jobs {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
+                return Flow::Stop;
+            }
         }
         Flow::Continue
     }
 
     fn due(&self) -> Option<Duration> {
-        self.documents.iter().filter_map(Open::due).min()
+        let views = self.documents.iter().filter_map(Open::due);
+        views.chain(self.jobs.iter().filter_map(Job::due)).min()
     }
 
     fn wake(&mut self, now: Duration) -> Flow {
         self.now = now;
         self.settle_due();
+        self.show_due();
         Flow::Continue
     }
 
@@ -551,87 +659,10 @@ impl Machine for Application {
         else {
             return Some(later);
         };
-        let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
-        match (first, second) {
-            (
-                Command::ViewPan {
-                    document,
-                    right,
-                    down,
-                },
-                Command::ViewPan {
-                    document: same,
-                    right: more_right,
-                    down: more_down,
-                },
-            ) if document == same && finite(&[*right, *down, *more_right, *more_down]) => {
-                *right += more_right;
-                *down += more_down;
-                None
-            }
-            (
-                Command::ViewScroll {
-                    document,
-                    across,
-                    down,
-                },
-                Command::ViewScroll {
-                    document: same,
-                    across: new_across,
-                    down: new_down,
-                },
-            ) if document == same && finite(&[*across, *down, *new_across, *new_down]) => {
-                *across = *new_across;
-                *down = *new_down;
-                None
-            }
-            (
-                Command::ViewResize {
-                    document,
-                    width,
-                    height,
-                },
-                Command::ViewResize {
-                    document: same,
-                    width: new_width,
-                    height: new_height,
-                },
-            ) if document == same => {
-                *width = *new_width;
-                *height = *new_height;
-                None
-            }
-            (
-                Command::ViewCover { document, covered },
-                Command::ViewCover {
-                    document: same,
-                    covered: new_covered,
-                },
-            ) if document == same => {
-                *covered = *new_covered;
-                None
-            }
-            (
-                Command::ViewZoom {
-                    document,
-                    change: ZoomChange::Scale { factor },
-                    anchor,
-                },
-                Command::ViewZoom {
-                    document: same,
-                    change: ZoomChange::Scale { factor: more },
-                    anchor: same_anchor,
-                },
-            ) if document == same
-                && anchor == same_anchor
-                && finite(&[*factor, *more])
-                && *factor > 0.0
-                && *more > 0.0 =>
-            {
-                *factor *= more;
-                None
-            }
-            _ => Some(later),
+        if merge_command(first, second) {
+            None
+        } else {
+            Some(later)
         }
     }
 
@@ -639,5 +670,100 @@ impl Machine for Application {
         self.notify(&Error::Defect {
             detail: panic.to_owned(),
         });
+    }
+}
+
+fn merge_command(first: &mut Command, second: &Command) -> bool {
+    let finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
+    match (first, second) {
+        (
+            Command::ViewPan {
+                document,
+                right,
+                down,
+            },
+            Command::ViewPan {
+                document: same,
+                right: more_right,
+                down: more_down,
+            },
+        ) if document == same && finite(&[*right, *down, *more_right, *more_down]) => {
+            *right += more_right;
+            *down += more_down;
+            true
+        }
+        (
+            Command::ViewScroll {
+                document,
+                across,
+                down,
+            },
+            Command::ViewScroll {
+                document: same,
+                across: new_across,
+                down: new_down,
+            },
+        ) if document == same && finite(&[*across, *down, *new_across, *new_down]) => {
+            *across = *new_across;
+            *down = *new_down;
+            true
+        }
+        (
+            Command::ViewResize {
+                document,
+                width,
+                height,
+                scale,
+            },
+            Command::ViewResize {
+                document: same,
+                width: new_width,
+                height: new_height,
+                scale: new_scale,
+            },
+        ) if document == same && usable(*scale) && usable(*new_scale) => {
+            *width = *new_width;
+            *height = *new_height;
+            *scale = *new_scale;
+            true
+        }
+        (
+            Command::ViewZoom {
+                document,
+                change: ZoomChange::Scale { factor },
+                anchor,
+            },
+            Command::ViewZoom {
+                document: same,
+                change: ZoomChange::Scale { factor: more },
+                anchor: same_anchor,
+            },
+        ) if document == same
+            && anchor == same_anchor
+            && finite(&[*factor, *more])
+            && *factor > 0.0
+            && *more > 0.0 =>
+        {
+            *factor *= more;
+            true
+        }
+        (
+            Command::WindowGeometry {
+                width,
+                height,
+                maximized,
+            },
+            Command::WindowGeometry {
+                width: new_width,
+                height: new_height,
+                maximized: new_maximized,
+            },
+        ) if *width > 0 && *height > 0 && *new_width > 0 && *new_height > 0 => {
+            *width = *new_width;
+            *height = *new_height;
+            *maximized = *new_maximized;
+            true
+        }
+        _ => false,
     }
 }

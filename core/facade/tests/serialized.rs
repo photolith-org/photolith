@@ -62,6 +62,7 @@ fn busy_core() -> (App, Stepper, DocumentId) {
         document,
         width: 400,
         height: 300,
+        scale: 1.0,
     })
     .unwrap();
     settle(&mut stepper);

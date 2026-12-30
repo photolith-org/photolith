@@ -80,17 +80,6 @@ pub struct CheckerPattern {
     pub origin: Point<Viewport>,
 }
 
-/// The blurred glass texture, stretched behind translucent chrome.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GlassTile {
-    /// Names the glass's pixels.
-    pub key: TileKey,
-    /// Where it lies in viewport device pixels, its blur margin included.
-    pub area: Area,
-    /// Display pixels.
-    pub tile: ScreenTile,
-}
-
 /// Whether the view's zoom moves, and how far the grid the view wants is made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameState {
@@ -116,8 +105,6 @@ pub struct Frame {
     pub checker: CheckerPattern,
     /// Tiles not listed now whose textures a presenter keeps, for the next zoom or pan.
     pub keep: Vec<TileKey>,
-    /// Small blurred canvas texture for translucent chrome; `None` until built.
-    pub glass: Option<GlassTile>,
     /// Whether the zoom moves, and how far the wanted grid is made.
     pub state: FrameState,
 }
@@ -248,7 +235,6 @@ mod tests {
                 origin: Point::new(0, 0),
             },
             keep: Vec::new(),
-            glass: None,
             state,
         }
     }
