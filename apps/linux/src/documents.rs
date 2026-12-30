@@ -253,6 +253,8 @@ impl Documents {
     pub(crate) fn take_keyboard(&self) {
         if let Some(canvas) = self.canvas() {
             canvas.grab_focus();
+            // libadwaita gives a new page the focus as Tab would.
+            canvas.hide_focus();
         } else if let Some(window) = self.root().and_downcast::<gtk::Window>() {
             GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
         }
