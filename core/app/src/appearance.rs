@@ -173,7 +173,6 @@ impl Palette {
         WindowColors {
             frame: color("surface.sidebar"),
             document: color("surface.surround"),
-            text: color("surface.text"),
         }
     }
 }
@@ -946,7 +945,6 @@ mod tests {
         let light = WindowColors {
             frame: [0xeb; 3],
             document: [0xda; 3],
-            text: [0; 3],
         };
         assert_eq!(windows("light"), [light]);
         assert_eq!(

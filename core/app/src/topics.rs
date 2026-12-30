@@ -396,8 +396,6 @@ pub struct WindowColors {
     pub frame: [u8; 3],
     /// Around the image.
     pub document: [u8; 3],
-    /// Text on either.
-    pub text: [u8; 3],
 }
 
 /// Single preference entry with schema and current value.
