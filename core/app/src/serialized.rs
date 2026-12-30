@@ -20,7 +20,7 @@ use crate::menu::MenuState;
 use crate::toolbox::ToolsState;
 use crate::topics::{
     CommandsState, DocumentsState, JobsState, NoticesState, PreferencesState, RejectionsState,
-    StatusState, Topic, ViewState,
+    StatusState, Topic, ViewState, WindowState,
 };
 
 /// Versioned serialized snapshot of a single board topic.
@@ -60,6 +60,8 @@ pub enum TopicState {
     Status(StatusState),
     /// [`Topic::Tools`] payload.
     Tools(Box<ToolsState>),
+    /// [`Topic::Window`] payload.
+    Window(WindowState),
 }
 
 /// Opaque reference to a cached screen tile's pixel buffer on [`Board`].
@@ -88,8 +90,6 @@ pub struct FrameData {
     pub checker: CheckerData,
     /// Tiles not listed now whose textures are kept.
     pub keep: Vec<TileHandle>,
-    /// Optional blurred glass texture for translucent chrome backdrops.
-    pub glass: Option<GlassData>,
     /// Whether the zoom moves, and how far the wanted grid is made.
     pub state: FrameStateData,
 }
@@ -233,19 +233,6 @@ pub struct CheckerData {
     pub top: i32,
 }
 
-/// The stretched glass texture behind translucent chrome.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GlassData {
-    /// Pixel buffer handle.
-    pub tile: TileHandle,
-    /// Texture width in pixels.
-    pub width: u32,
-    /// Texture height in pixels.
-    pub height: u32,
-    /// Where it lies, its blur margin included.
-    pub area: AreaData,
-}
-
 /// The handle of `document`'s tile `key`.
 fn handle(document: DocumentId, key: TileKey) -> TileHandle {
     TileHandle {
@@ -283,6 +270,7 @@ impl Board {
             Topic::Menu => snapshot!(Menu, menu),
             Topic::Status => snapshot!(Status, status),
             Topic::Tools => snapshot!(Tools, tools),
+            Topic::Window => snapshot!(Window, window),
         }
     }
 
@@ -323,12 +311,6 @@ impl Board {
                 top: checker.origin.y,
             },
             keep: frame.keep.iter().copied().map(named).collect(),
-            glass: frame.glass.as_ref().map(|glass| GlassData {
-                tile: named(glass.key),
-                width: glass.tile.width,
-                height: glass.tile.height,
-                area: glass.area.into(),
-            }),
             state: frame.state.into(),
         })
     }
@@ -337,13 +319,11 @@ impl Board {
     #[must_use]
     pub fn pixels(&self, tile: &TileHandle) -> Option<Pixels> {
         let frame = self.frame(tile.document)?;
-        let listed = frame
+        let mut listed = frame
             .layers
             .iter()
             .flat_map(|layer| layer.tiles.iter().map(|listed| (listed.key, &listed.tile)));
-        let glass = frame.glass.iter().map(|glass| (glass.key, &glass.tile));
         listed
-            .chain(glass)
             .find(|&(key, _)| handle(tile.document, key) == *tile)
             .map(|(_, found)| found.pixels.clone())
     }

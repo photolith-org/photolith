@@ -158,8 +158,15 @@ impl Bench {
         Ok(())
     }
 
+    /// The document in front, once it is open.
     fn active(&self) -> Option<DocumentId> {
-        self.app.board().documents().state.active
+        let status = self.app.board().status().state;
+        status.zoom.as_ref().map(|zoom| zoom.document)
+    }
+
+    fn opening(&self) -> bool {
+        let jobs = self.app.board().jobs().state;
+        jobs.jobs.iter().any(|job| !job.state.ended())
     }
 
     /// Whether `document`'s frame is no longer `before`.
@@ -187,6 +194,7 @@ impl Bench {
             document,
             width,
             height,
+            scale: 1.0,
         })?;
         self.wait("the first image", || self.sharp(document))?;
         Ok(document)
@@ -205,7 +213,10 @@ impl Bench {
     }
 
     fn close_beside(&self, kept: DocumentId) -> Result<()> {
-        let document = self.active().ok_or("no document is shown")?;
+        let documents = self.app.board().documents().state;
+        let mut others = documents.documents.iter().map(|entry| entry.id);
+        let document = others.find(|other| *other != kept);
+        let document = document.ok_or("no other document is open")?;
         self.send(Command::DocumentClose { document })?;
         self.wait("the document kept", || {
             self.active() == Some(kept) && self.sharp(kept)
@@ -228,7 +239,7 @@ impl Bench {
         Ok(Shown { first, sharp })
     }
 
-    fn pan(&self, document: DocumentId, index: usize) -> Result<Option<Shown>> {
+    fn pan(&self, document: DocumentId, index: usize) -> Result<Shown> {
         let board = self.app.board();
         let before = board.frame(document).ok_or("nothing is shown")?;
         // Detect the frame produced by this pan via Arc identity rather than View state.
@@ -236,7 +247,6 @@ impl Bench {
             let frame = board.frame(document);
             frame.filter(|frame| !Arc::ptr_eq(frame, &before))
         };
-        let replaced = || self.active() != Some(document);
         let there = (index + TURN / 2) % (2 * TURN) < TURN;
         let start = Instant::now();
         self.send(Command::ViewPan {
@@ -244,21 +254,25 @@ impl Bench {
             right: if there { -STEP } else { STEP },
             down: 0.0,
         })?;
-        self.wait("a pan", || frame().is_some() || replaced())?;
+        self.wait("a pan", || frame().is_some())?;
         let first = start.elapsed();
         self.wait("a pan's tiles", || {
-            frame().is_some_and(|frame| frame.state == FrameState::Complete) || replaced()
+            frame().is_some_and(|frame| frame.state == FrameState::Complete)
         })?;
         let sharp = start.elapsed();
-        Ok((!replaced()).then_some(Shown { first, sharp }))
+        Ok(Shown { first, sharp })
     }
 
     fn pan_while_opening(&mut self, document: DocumentId) -> Result<Vec<Shown>> {
         let started = Instant::now();
         self.ask_to_open()?;
+        self.wait("the other's tab", || self.opening())?;
+        // back to the document that is open
+        self.send(Command::DocumentActivate { document })?;
+        self.wait("the document again", || self.sharp(document))?;
         let mut shown = Vec::new();
-        while let Some(pan) = self.pan(document, shown.len())? {
-            shown.push(pan);
+        while self.opening() {
+            shown.push(self.pan(document, shown.len())?);
             if started.elapsed() > PATIENCE {
                 return Err(format!("nothing opened within {PATIENCE:?}").into());
             }
@@ -359,7 +373,10 @@ impl Bench {
 /// A notch of the wheel with Alt, which zooms about `at`: in for a `dy` of -1, out for 1.
 fn zoom_notch(at: Position, dy: f64) -> InputEvent {
     InputEvent::Scroll(Scroll {
-        unit: ScrollUnit::Wheel,
+        unit: ScrollUnit::Wheel {
+            across: 0.0,
+            down: 0.0,
+        },
         dx: 0.0,
         dy,
         at,
@@ -391,7 +408,7 @@ fn measure(files: Arc<dyn Files>, plan: &Plan) -> Result<Vec<Line>> {
     bench.zoom(document, 100.0)?;
     let mut pans = Vec::new();
     for index in 0..plan.pans {
-        pans.extend(bench.pan(document, index)?);
+        pans.push(bench.pan(document, index)?);
         thread::sleep(PACE);
     }
     lines.extend(both("Pan at 100%", &pans));

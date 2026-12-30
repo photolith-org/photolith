@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::layout::{Fold, Panel, SizeChange};
+use crate::layout::{Fold, Panel};
 use crate::preferences::PreferenceValue;
 use crate::text::Message;
 use crate::toolbox::Tool;
@@ -38,19 +38,6 @@ pub struct Position {
     pub x: f64,
     /// Vertical offset in device pixels.
     pub y: f64,
-}
-
-/// Viewport edge insets occluded by floating chrome, in device pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Covered {
-    /// Top inset in device pixels.
-    pub top: u32,
-    /// Bottom inset in device pixels.
-    pub bottom: u32,
-    /// Left inset in device pixels.
-    pub left: u32,
-    /// Right inset in device pixels.
-    pub right: u32,
 }
 
 /// Requested zoom adjustment.
@@ -127,7 +114,7 @@ pub enum Toward {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StepSize {
-    /// The uncovered viewport's length along the step, less a small overlap.
+    /// The viewport's length along the step, less a small overlap.
     Screenful,
     /// Ten document pixels, in whole device pixels and at least one.
     Small,
@@ -154,7 +141,10 @@ fn steers_direction(c: char) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Needs {
     Nothing,
+    /// A document in front, open or opening.
     Document,
+    /// An open one.
+    View,
     CancellableJob,
 }
 
@@ -201,7 +191,7 @@ macro_rules! commands {
 }
 
 commands! {
-    /// Opens a file in a new tab, or activates its existing tab.
+    /// Opens a file, or brings it to the front if it is open.
     DocumentOpen {
         /// File token to open.
         file: FileToken,
@@ -211,11 +201,18 @@ commands! {
         /// Target document.
         document: DocumentId,
     } => ("document.close", CommandDocumentClose, Document),
-    /// Activates a document tab.
+    /// Brings a document to the front.
     DocumentActivate {
         /// Target document.
         document: DocumentId,
     } => ("document.activate", CommandDocumentActivate, Document),
+    /// Moves a document to a zero-based index in their order (clamped to the end).
+    DocumentMove {
+        /// Target document.
+        document: DocumentId,
+        /// Destination index.
+        index: usize,
+    } => ("document.move", CommandDocumentMove, Document),
     /// Zooms a document view.
     ViewZoom {
         /// Target document.
@@ -224,7 +221,7 @@ commands! {
         change: ZoomChange,
         /// Stationary anchor in viewport device pixels; defaults to viewport center.
         anchor: Option<Position>,
-    } => ("view.zoom", CommandViewZoom, Document),
+    } => ("view.zoom", CommandViewZoom, View),
     /// Pans a document view by device-pixel deltas.
     ViewPan {
         /// Target document.
@@ -233,7 +230,7 @@ commands! {
         right: f64,
         /// Vertical delta in device pixels (+down).
         down: f64,
-    } => ("view.pan", CommandViewPan, Document),
+    } => ("view.pan", CommandViewPan, View),
     /// Scrolls a document view to absolute span offsets.
     ViewScroll {
         /// Target document.
@@ -242,7 +239,7 @@ commands! {
         across: f64,
         /// Vertical offset in view-span device pixels.
         down: f64,
-    } => ("view.scroll", CommandViewScroll, Document),
+    } => ("view.scroll", CommandViewScroll, View),
     /// Scrolls a document view a step toward a side of the canvas.
     ViewStep {
         /// Target document.
@@ -251,26 +248,26 @@ commands! {
         toward: Toward,
         /// How far the step goes.
         size: StepSize,
-    } => ("view.step", CommandViewStep, Document),
+    } => ("view.step", CommandViewStep, View),
     /// Scrolls a document view to show a corner of the canvas in its own, along each axis on
-    /// which the canvas is longer than the uncovered viewport.
+    /// which the canvas is longer than the viewport.
     ViewCorner {
         /// Target document.
         document: DocumentId,
         /// The corner to show.
         corner: Corner,
-    } => ("view.corner", CommandViewCorner, Document),
-    /// Fits the canvas within the uncovered viewport.
+    } => ("view.corner", CommandViewCorner, View),
+    /// Fits the canvas within the viewport.
     ViewFit {
         /// Target document.
         document: DocumentId,
-    } => ("view.fit", CommandViewFit, Document),
+    } => ("view.fit", CommandViewFit, View),
     /// Sets zoom to 100% (1:1 device pixels).
     ViewActualSize {
         /// Target document.
         document: DocumentId,
-    } => ("view.actual-size", CommandViewActualSize, Document),
-    /// Updates a document's viewport size in device pixels.
+    } => ("view.actual-size", CommandViewActualSize, View),
+    /// Updates a document's viewport size and the scale of the display it is on.
     ViewResize {
         /// Target document.
         document: DocumentId,
@@ -278,14 +275,9 @@ commands! {
         width: u32,
         /// Height in device pixels.
         height: u32,
+        /// Device pixels per device-independent pixel, above 0.
+        scale: f64,
     } => ("view.resize", CommandViewResize, Document),
-    /// Updates occluded viewport edge margins.
-    ViewCover {
-        /// Target document.
-        document: DocumentId,
-        /// Occluded edge insets in device pixels.
-        covered: Covered,
-    } => ("view.cover", CommandViewCover, Document),
     /// Cancels a running job.
     JobCancel {
         /// Target job.
@@ -331,15 +323,15 @@ commands! {
     DockResizeColumn {
         /// Target column.
         column: ColumnId,
-        /// An exact size or one step, in device-independent pixels.
-        change: SizeChange,
+        /// The new size in device-independent pixels.
+        size: u16,
     } => ("dock.resize-column", CommandDockResizeColumn, Nothing),
     /// Resizes a panel group along its column axis.
     DockResizeGroup {
         /// Target group.
         group: GroupId,
-        /// An exact size or one step, in device-independent pixels.
-        change: SizeChange,
+        /// The new size in device-independent pixels.
+        size: u16,
     } => ("dock.resize-group", CommandDockResizeGroup, Nothing),
     /// Moves a panel, group, or column to a new dock destination.
     DockMove {
@@ -365,6 +357,15 @@ commands! {
     } => ("dock.show", CommandDockShow, Nothing),
     /// Resets the dock layout to defaults.
     DockReset => ("dock.reset", CommandDockReset, Nothing),
+    /// Records the window's logical size and maximized state in machine state.
+    WindowGeometry {
+        /// Unmaximized window width in device-independent pixels, above 0.
+        width: u16,
+        /// Unmaximized window height in device-independent pixels, above 0.
+        height: u16,
+        /// Whether the window is maximized.
+        maximized: bool,
+    } => ("window.geometry", CommandWindowGeometry, Nothing),
     /// Activates a tool.
     ToolSelect {
         /// Tool to activate.
@@ -384,7 +385,7 @@ pub enum Direction {
 }
 
 /// Platform environment settings observed by the UI.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     /// Preferred BCP-47 language tags in priority order.
     pub languages: Vec<String>,
@@ -394,33 +395,14 @@ pub struct Environment {
     pub dark: bool,
     /// System high-contrast preference.
     pub high_contrast: bool,
-    /// System reduced-motion preference.
-    pub reduced_motion: bool,
-    /// System font scale factor (`1.0` = default).
-    pub text_scale: f64,
-}
-
-impl Default for Environment {
-    fn default() -> Self {
-        Self {
-            languages: Vec::new(),
-            direction: Direction::LeftToRight,
-            dark: false,
-            high_contrast: false,
-            reduced_motion: false,
-            text_scale: 1.0,
-        }
-    }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
         COMMANDS, ColumnId, Command, Corner, DockItem, DockPlace, DocumentId, FileToken, Fold,
-        GroupId, JobId, Lanes, Panel, Position, SizeChange, StepSize, Toward, TypedZoom,
-        ZoomChange,
+        GroupId, JobId, Lanes, Panel, Position, StepSize, Toward, TypedZoom, ZoomChange,
     };
-    use crate::layout::Way;
 
     pub(crate) fn every() -> Vec<Command> {
         let document = DocumentId(3);
@@ -430,6 +412,7 @@ pub(crate) mod tests {
             },
             Command::DocumentClose { document },
             Command::DocumentActivate { document },
+            Command::DocumentMove { document, index: 1 },
             Command::ViewZoom {
                 document,
                 change: ZoomChange::Scale { factor: 1.5 },
@@ -460,15 +443,7 @@ pub(crate) mod tests {
                 document,
                 width: 800,
                 height: 600,
-            },
-            Command::ViewCover {
-                document,
-                covered: super::Covered {
-                    top: 60,
-                    bottom: 50,
-                    left: 0,
-                    right: 0,
-                },
+                scale: 1.25,
             },
             Command::JobCancel { job: JobId(9) },
             Command::PreferenceSet {
@@ -492,14 +467,11 @@ pub(crate) mod tests {
             Command::DockLanes { lanes: Lanes::Two },
             Command::DockResizeColumn {
                 column: ColumnId(1),
-                change: SizeChange::To { size: 320 },
+                size: 320,
             },
             Command::DockResizeGroup {
                 group: GroupId(2),
-                change: SizeChange::Step {
-                    way: Way::Larger,
-                    most: 600,
-                },
+                size: 180,
             },
             Command::DockMove {
                 item: DockItem::Panel { panel: Panel::Info },
@@ -514,6 +486,11 @@ pub(crate) mod tests {
             Command::DockCloseGroup { group: GroupId(2) },
             Command::DockShow { panel: Panel::Info },
             Command::DockReset,
+            Command::WindowGeometry {
+                width: 1280,
+                height: 800,
+                maximized: false,
+            },
             Command::ToolSelect {
                 tool: crate::toolbox::Tool::Brush,
             },

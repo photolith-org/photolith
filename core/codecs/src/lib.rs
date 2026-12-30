@@ -100,7 +100,17 @@ pub trait Decode {
 
 type Opened<'a> = Result<Box<dyn Decode + 'a>, DecodeError>;
 
+/// How systems name files of a format, for the choice of files. What is opened is told by content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileType {
+    /// Its media type.
+    pub media: &'static str,
+    /// The usual endings of its files' names, without the dot.
+    pub extensions: &'static [&'static str],
+}
+
 struct Format {
+    file: FileType,
     recognizes: fn(&[u8]) -> bool,
     open: for<'a> fn(&'a [u8]) -> Opened<'a>,
 }
@@ -109,6 +119,11 @@ const FORMATS: &[Format] = &[
     #[cfg(feature = "png")]
     png::FORMAT,
 ];
+
+/// The types of the files that [`open`] reads.
+pub fn file_types() -> impl Iterator<Item = FileType> {
+    FORMATS.iter().map(|format| format.file)
+}
 
 /// Sniffs `bytes` and parses the matching format's header.
 ///

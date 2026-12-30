@@ -10,7 +10,7 @@ use std::sync::Arc;
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
     App, ColumnEntry, ColumnId, Command, DockItem, DockPlace, Edge, Environment, Fold, GroupEntry,
-    GroupId, Holds, Lanes, Panel, Place, Setup, SizeChange, Step, Stepper, Store, Way,
+    Holds, Lanes, Panel, Place, Setup, Step, Stepper, Store,
 };
 
 fn start(store: &Arc<MemoryStore>) -> (App, Stepper) {
@@ -93,13 +93,10 @@ fn rearrange(app: &App, stepper: &mut Stepper) {
         Command::DockSelect {
             panel: Panel::Patterns,
         },
-        Command::DockResizeColumn {
-            column,
-            change: SizeChange::To { size: 400 },
-        },
+        Command::DockResizeColumn { column, size: 400 },
         Command::DockResizeGroup {
             group: group.id,
-            change: SizeChange::To { size: 180 },
+            size: 180,
         },
     ] {
         app.send(command).unwrap();
@@ -158,105 +155,6 @@ fn the_restored_dock_can_be_rearranged() {
     let left = shape(&app);
     drop(app);
     assert_eq!(shape(&start(&store).0), left);
-}
-
-/// The sizes the layout publishes for column `id` and for `group` in it.
-fn sizes_of(app: &App, id: ColumnId, group: GroupId) -> (u32, u32) {
-    let layout = app.board().layout().state;
-    let column = [&layout.start, &layout.end, &layout.top, &layout.bottom]
-        .into_iter()
-        .flatten()
-        .find(|column| column.id == id)
-        .unwrap();
-    let Holds::Panels { size, groups, .. } = &column.holds else {
-        panic!("column {id:?} holds no panels");
-    };
-    let group = groups.iter().find(|entry| entry.id == group).unwrap();
-    (*size, group.size)
-}
-
-#[test]
-fn every_step_of_a_held_key_lands_however_late_the_window_lays_out() {
-    let store = Arc::new(MemoryStore::default());
-    let (app, mut stepper) = start(&store);
-    let (column, group) = open_column(&app);
-    let group = group.id;
-    let limits = app.board().layout().state.sizes;
-    let (width, height) = sizes_of(&app, column, group);
-    let widen = |most| {
-        let change = SizeChange::Step {
-            way: Way::Larger,
-            most,
-        };
-        app.send(Command::DockResizeColumn { column, change })
-            .unwrap();
-    };
-    let shorten = || {
-        let change = SizeChange::Step {
-            way: Way::Smaller,
-            most: 1000,
-        };
-        app.send(Command::DockResizeGroup { group, change })
-            .unwrap();
-    };
-
-    // A held key's repeats wait in line while the window is busy, and each carries the room
-    // the window last measured.
-    for _ in 0..5 {
-        widen(1000);
-        shorten();
-    }
-    settle(&mut stepper);
-    let five = 5 * limits.step;
-    assert_eq!(sizes_of(&app, column, group), (width + five, height - five));
-
-    // steps stop at the room measured, and at the least size
-    let most = width + five + 20;
-    for _ in 0..3 {
-        widen(most);
-    }
-    for _ in 0..40 {
-        shorten();
-    }
-    settle(&mut stepper);
-    assert_eq!(sizes_of(&app, column, group), (most, limits.group.least));
-    assert_eq!(app.board().rejections().version, 0);
-}
-
-#[test]
-fn a_column_below_the_documents_steps_from_the_height_it_shows() {
-    let store = Arc::new(MemoryStore::default());
-    let (app, mut stepper) = start(&store);
-    app.send(Command::DockMove {
-        item: DockItem::Panel {
-            panel: Panel::Layers,
-        },
-        to: DockPlace::Column {
-            edge: Edge::Bottom,
-            index: 0,
-        },
-    })
-    .unwrap();
-    settle(&mut stepper);
-    let layout = app.board().layout().state;
-    let below = &layout.bottom[0];
-    let Holds::Panels { size, groups, .. } = &below.holds else {
-        panic!("the column below holds no panels");
-    };
-    let (column, group, shown) = (below.id, groups[0].id, *size);
-    let step = |way| {
-        let change = SizeChange::Step { way, most: 1000 };
-        app.send(Command::DockResizeColumn { column, change })
-            .unwrap();
-    };
-
-    step(Way::Smaller);
-    settle(&mut stepper);
-    assert_eq!(sizes_of(&app, column, group).0, shown - layout.sizes.step);
-    step(Way::Larger);
-    step(Way::Larger);
-    settle(&mut stepper);
-    assert_eq!(sizes_of(&app, column, group).0, shown + layout.sizes.step);
 }
 
 #[test]
@@ -330,4 +228,45 @@ fn an_arrangement_from_a_newer_build_is_never_written() {
     );
     // the sizes are a file of their own
     assert!(stored(&store, Place::State, "state.toml").is_some());
+}
+
+#[test]
+fn window_geometry_survives_a_restart_and_stays_separate_from_dock_reset() {
+    use photolith_app::WindowGeometry;
+
+    let store = Arc::new(MemoryStore::default());
+    let (app, mut stepper) = start(&store);
+    assert_eq!(
+        app.board().window().state.geometry,
+        WindowGeometry::default()
+    );
+
+    app.send(Command::WindowGeometry {
+        width: 1400,
+        height: 860,
+        maximized: true,
+    })
+    .unwrap();
+    settle(&mut stepper);
+    assert_eq!(
+        app.board().window().state.geometry,
+        WindowGeometry {
+            width: 1400,
+            height: 860,
+            maximized: true,
+        }
+    );
+    app.send(Command::DockReset).unwrap();
+    settle(&mut stepper);
+    drop(app);
+
+    let (app, _stepper) = start(&store);
+    assert_eq!(
+        app.board().window().state.geometry,
+        WindowGeometry {
+            width: 1400,
+            height: 860,
+            maximized: true,
+        }
+    );
 }

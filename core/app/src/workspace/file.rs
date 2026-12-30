@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::{Column, ColumnId, Edge, Group, Holding, Lanes, Workspace};
-use crate::layout::{self, DOCK, Fold, Panel, SizeRange};
+use crate::layout::{self, Fold, Panel};
 
 const COLUMNS: &str = "columns";
 
@@ -147,10 +147,10 @@ fn stored(workspace: &Workspace) -> Vec<StoredColumn> {
 }
 
 pub(crate) fn read_sizes(workspace: &mut Workspace, table: &Table) {
-    let size = |part: &str, panel: Option<&Panel>, range: SizeRange| {
+    let size = |part: &str, panel: Option<&Panel>| {
         let sizes = table.get(SIZES)?.get(part)?;
         let size = sizes.get(layout::panel_id(*panel?))?.as_integer()?;
-        Some(range.clamp(u32::try_from(size.max(0)).unwrap_or(u32::MAX)))
+        u16::try_from(size).ok().filter(|size| *size > 0)
     };
     for column in workspace.edges.iter_mut().flatten() {
         if let Holding::Panels {
@@ -159,9 +159,9 @@ pub(crate) fn read_sizes(workspace: &mut Workspace, table: &Table) {
             ..
         } = &mut column.holds
         {
-            *across = size(COLUMN_SIZE, first_panel(groups), DOCK.column);
+            *across = size(COLUMN_SIZE, first_panel(groups));
             for group in groups {
-                group.size = size(GROUP_SIZE, group.panels.first(), DOCK.group);
+                group.size = size(GROUP_SIZE, group.panels.first());
             }
         }
     }
@@ -197,7 +197,7 @@ pub(crate) fn write_sizes(workspace: &Workspace, table: &mut Table) {
 }
 
 /// Preserves entries for panel IDs unknown to this build.
-fn put(dock: &mut Table, part: &str, sizes: Vec<(Panel, u32)>) {
+fn put(dock: &mut Table, part: &str, sizes: Vec<(Panel, u16)>) {
     let mut kept = match dock.remove(part) {
         Some(Value::Table(kept)) => kept,
         _ => Table::new(),
@@ -221,8 +221,7 @@ mod tests {
     use toml::{Table, Value};
 
     use super::{check, read, read_sizes, stored, write, write_sizes};
-    use crate::layout::DOCK;
-    use crate::layout::{self, Fold, Panel, SizeChange};
+    use crate::layout::{self, Fold, Panel};
     use crate::settings::{WORKSPACE_FILE, render};
     use crate::workspace::{DockItem, DockPlace, Edge, Holding, Lanes, Workspace};
 
@@ -359,13 +358,9 @@ panels = ["layers", "channels", "paths"]
     fn sizes_stand_under_the_first_panel_of_their_part() {
         let mut workspace = Workspace::default();
         let (color, _) = workspace.locate(Panel::Color).unwrap();
-        workspace
-            .resize_group(color, SizeChange::To { size: 200 })
-            .unwrap();
+        workspace.resize_group(color, 200).unwrap();
         let open = workspace.columns(Edge::End)[1].id;
-        workspace
-            .resize_column(open, SizeChange::To { size: 360 })
-            .unwrap();
+        workspace.resize_column(open, 360).unwrap();
 
         let mut written = Table::new();
         write_sizes(&workspace, &mut written);
@@ -393,13 +388,13 @@ panels = ["layers", "channels", "paths"]
     }
 
     #[test]
-    fn sizes_are_kept_within_the_limits_and_anything_else_is_left_out() {
+    fn what_is_no_size_is_left_out() {
         let sizes = table(
-            "[dock.columns]\nhistory = \"wide\"\ncolor = -5\n\n[dock.groups]\nlayers = 9000000000\n",
+            "[dock.columns]\nhistory = \"wide\"\ncolor = -5\n\n[dock.groups]\nlayers = 70000\nproperties = 0\n",
         );
         let mut workspace = Workspace::default();
         read_sizes(&mut workspace, &sizes);
-        let across: Vec<Option<u32>> = workspace
+        let across: Vec<Option<u16>> = workspace
             .columns(Edge::End)
             .iter()
             .map(|column| match &column.holds {
@@ -407,10 +402,11 @@ panels = ["layers", "channels", "paths"]
                 Holding::Tools { .. } => None,
             })
             .collect();
-        assert_eq!(across, [None, Some(DOCK.column.least)]);
-        let (layers, _) = workspace.locate(Panel::Layers).unwrap();
-        let layers = workspace.group_ref(layers).unwrap();
-        assert_eq!(layers.size, Some(DOCK.group.most));
+        assert_eq!(across, [None, None]);
+        for panel in [Panel::Layers, Panel::Properties] {
+            let (group, _) = workspace.locate(panel).unwrap();
+            assert_eq!(workspace.group_ref(group).unwrap().size, None);
+        }
         // a part given no size keeps the design's
         assert!(matches!(
             workspace.columns(Edge::End)[0].holds,

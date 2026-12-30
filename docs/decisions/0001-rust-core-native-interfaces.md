@@ -4,7 +4,7 @@ Status: accepted
 
 All the work happens in one core written in Rust: pixels, the file format, the document, history, tools, commands and view state. Each platform gets a thin interface in its own toolkit: Rust with GTK 4 and libadwaita on Linux, C# with WinUI 3 on Windows, Kotlin with Jetpack Compose on Android, where the core is a JNI library.
 
-An interface holds no document state: it sends commands and shows the state the core publishes, in its toolkit's own way (decision 0009). Everything that crosses the facade is plain serializable data, and the scenario tests drive the core through that serialized form. The interface reports the user's environment to the core (locale, text direction, light or dark, contrast, reduced motion, text scale), because the core formats text and describes effects.
+An interface holds no document state: it sends commands and shows the state the core publishes, in its toolkit's own way (decision 0009). Everything that crosses the facade is plain serializable data, and the scenario tests drive the core through that serialized form. The interface reports the user's environment to the core (locale, text direction, light or dark, contrast), because the core formats text and publishes the colors.
 
 ## Why
 

@@ -37,31 +37,33 @@ pub enum Topic {
     Appearance,
     /// Recent rejected commands ([`RejectionsState`]).
     Rejections,
-    /// Application menu bar and shortcuts ([`crate::MenuState`]).
+    /// Application menus and shortcuts ([`crate::MenuState`]).
     Menu,
-    /// Status bar readout ([`StatusState`]).
+    /// The zoom and the document's size ([`StatusState`]).
     Status,
     /// Toolbox state ([`crate::ToolsState`]).
     Tools,
+    /// Window geometry and about metadata ([`WindowState`]).
+    Window,
 }
 
-/// Open documents in tab order and window chrome text.
+/// The open documents in their order, and what names the window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DocumentsState {
-    /// Open document entries in tab order.
+    /// Open document entries in their order.
     pub documents: Vec<DocumentEntry>,
-    /// Currently active document tab.
+    /// The document in front.
     pub active: Option<DocumentId>,
     /// OS window title (includes active document name).
     pub title: Text,
-    /// Application name for the window header bar.
+    /// The app's name, for where a document's would show if one were open.
     pub app: Text,
     /// Empty-window placeholder content.
     pub empty: EmptyState,
 }
 
 /// Content shown when no documents are open.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct EmptyState {
     /// Icon name from the project icon set.
     pub icon: String,
@@ -69,25 +71,29 @@ pub struct EmptyState {
     pub title: Text,
     /// Secondary hint text.
     pub hint: Text,
+    /// What the user can start with, the likeliest first.
+    pub actions: Vec<MenuItem>,
 }
 
 /// Summary of an open document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DocumentEntry {
     /// Document handle.
     pub id: DocumentId,
     /// Display filename.
     pub name: String,
-    /// Canvas width in pixels.
-    pub width: u32,
-    /// Canvas height in pixels.
-    pub height: u32,
+    /// Canvas width and height in pixels, once it is open.
+    pub size: Option<(u32, u32)>,
+    /// What is being done to it, such as opening, once that has taken a moment.
+    pub work: Option<WorkEntry>,
+    /// A menu of what can be done with it.
+    pub menu: Vec<MenuItem>,
 }
 
 /// Viewport state for all open documents.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ViewState {
-    /// Entries in document tab order.
+    /// One for each document that is open, in no order.
     pub views: Vec<ViewEntry>,
 }
 
@@ -165,7 +171,7 @@ pub enum JobState {
 
 impl Topic {
     /// All published topics in fixed order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Documents,
         Self::View,
         Self::Jobs,
@@ -178,6 +184,7 @@ impl Topic {
         Self::Menu,
         Self::Status,
         Self::Tools,
+        Self::Window,
     ];
 }
 
@@ -200,7 +207,7 @@ pub struct JobEntry {
     pub label: Text,
     /// Current lifecycle state.
     pub state: JobState,
-    /// Associated document once created.
+    /// The document it works on.
     pub document: Option<DocumentId>,
     /// `true` if [`crate::Command::JobCancel`] is accepted.
     pub cancellable: bool,
@@ -218,11 +225,23 @@ pub struct NoticesState {
     pub notices: Vec<NoticeEntry>,
 }
 
+/// Urgency of a user-facing notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoticeKind {
+    /// Recoverable notice that may dismiss after a short time.
+    Brief,
+    /// Unexpected core failure that stays visible until dismissed.
+    Fatal,
+}
+
 /// Single user-facing notice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeEntry {
     /// Unique notice ID.
     pub id: NoticeId,
+    /// Urgency of the notice.
+    pub kind: NoticeKind,
     /// Localized message.
     pub text: Text,
 }
@@ -245,12 +264,27 @@ pub struct CommandEntry {
     pub enabled: bool,
 }
 
-/// Grouped preferences snapshot for the preferences dialog.
+/// Localized labels for preference search controls and empty search results.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferencesSearch {
+    /// Toggle button label and tooltip (`Search`).
+    pub button: Text,
+    /// Placeholder text inside the search field.
+    pub placeholder: Text,
+    /// Title shown when no preference matches.
+    pub no_results: Text,
+    /// Hint shown under the empty search title.
+    pub no_results_hint: Text,
+}
+
+/// The preferences, by category and group.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreferencesState {
-    /// Localized dialog title.
+    /// Localized title.
     pub title: Text,
-    /// Sidebar categories in display order.
+    /// Search bar and empty-results copy.
+    pub search: PreferencesSearch,
+    /// Categories in display order.
     pub categories: Vec<PreferenceCategory>,
 }
 
@@ -262,9 +296,42 @@ impl PreferencesState {
             .flat_map(|category| &category.groups)
             .flatten()
     }
+
+    /// The categories that hold what is `sought`, in names and descriptions and in letters of either
+    /// case. Every one holds an empty text.
+    #[must_use]
+    pub fn search(&self, sought: &str) -> Vec<PreferencesFound> {
+        let sought = sought.trim().to_lowercase();
+        let has = |text: &Text| text.as_str().to_lowercase().contains(&sought);
+        let found = |(place, category): (usize, &PreferenceCategory)| {
+            let mut entries = category.groups.iter().flatten();
+            let preference = if has(&category.name) {
+                None
+            } else {
+                let about = |entry: &PreferenceEntry| entry.description.as_ref().is_some_and(has);
+                let entry = entries.find(|entry| has(&entry.label) || about(entry))?;
+                Some(entry.label.clone())
+            };
+            Some(PreferencesFound { place, preference })
+        };
+        self.categories
+            .iter()
+            .enumerate()
+            .filter_map(found)
+            .collect()
+    }
 }
 
-/// Category page in the preferences dialog.
+/// A category that holds what a search is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreferencesFound {
+    /// Its place among the categories.
+    pub place: usize,
+    /// The first preference that matches, unless the category's own name does.
+    pub preference: Option<Text>,
+}
+
+/// A category of preferences.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreferenceCategory {
     /// Stable category ID.
@@ -304,6 +371,8 @@ pub struct ColorEntry {
     pub id: String,
     /// Localized label.
     pub name: Text,
+    /// The place in the name, in characters, of the letter that chooses it, if it shows its name.
+    pub access: Option<usize>,
     /// Visual representation (swatch or icon).
     pub look: ColorLook,
 }
@@ -314,8 +383,21 @@ pub struct ColorEntry {
 pub enum ColorLook {
     /// Solid sRGB color swatch.
     Swatch([u8; 3]),
-    /// Project icon name (used for system-controlled themes/accents).
+    /// A window in a theme; two, light and dark, where the platform chooses between them.
+    Windows(Vec<WindowColors>),
+    /// Project icon name (used for the system's accent).
     Icon(String),
+}
+
+/// The main colors of a window in a theme, sRGB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowColors {
+    /// The bars and panels.
+    pub frame: [u8; 3],
+    /// Around the image.
+    pub document: [u8; 3],
+    /// Text on either.
+    pub text: [u8; 3],
 }
 
 /// Single preference entry with schema and current value.
@@ -325,6 +407,9 @@ pub struct PreferenceEntry {
     pub key: String,
     /// Localized label.
     pub label: Text,
+    /// The place in the label, in characters, of the letter that brings the keyboard to it. None
+    /// for colors to choose from, of which each is a control of its own.
+    pub access: Option<usize>,
     /// Optional secondary description.
     pub description: Option<Text>,
     /// Allowed value domain.
@@ -434,26 +519,18 @@ pub struct RejectionEntry {
     pub rejection: Rejection,
 }
 
-/// Status bar contents: active document zoom/dimensions and active jobs.
+/// The zoom and the size of the document in front.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatusState {
+    /// Accessible name of what shows these.
+    pub name: Text,
     /// Active document zoom readout and menu.
     pub zoom: Option<ZoomEntry>,
     /// Active document canvas dimensions readout.
     pub size: Option<Text>,
-    /// Unfinished background jobs, oldest-first.
-    pub work: Vec<WorkEntry>,
 }
 
-impl StatusState {
-    /// Returns `true` when there is no document readout and no active work.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.zoom.is_none() && self.size.is_none() && self.work.is_empty()
-    }
-}
-
-/// Status bar zoom control and its menu items.
+/// The zoom of a document and the commands for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ZoomEntry {
     /// Active document ID.
@@ -466,17 +543,91 @@ pub struct ZoomEntry {
     pub items: Vec<MenuItem>,
 }
 
-/// Status bar entry for an active background job.
+/// Work in progress on a document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkEntry {
-    /// Job handle for [`crate::Command::JobCancel`].
-    pub job: JobId,
     /// Localized job summary.
     pub label: Text,
     /// Localized current stage.
     pub stage: Text,
     /// Optional fractional progress in `0.0..=1.0`.
     pub progress: Option<f64>,
-    /// Localized cancel button label if cancellable.
-    pub cancel: Option<Text>,
+}
+
+/// Default unmaximized window width in device-independent pixels.
+pub const DEFAULT_WINDOW_WIDTH: u16 = 1280;
+/// Default unmaximized window height in device-independent pixels.
+pub const DEFAULT_WINDOW_HEIGHT: u16 = 800;
+
+/// Stored window geometry from machine state (`state.toml`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    /// Unmaximized width in device-independent pixels.
+    pub width: u16,
+    /// Unmaximized height in device-independent pixels.
+    pub height: u16,
+    /// Whether the window is maximized.
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            maximized: false,
+        }
+    }
+}
+
+/// What the platform's own page about the app says.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AboutInfo {
+    /// Localized application display name.
+    pub name: Text,
+    /// Semantic version string.
+    pub version: String,
+    /// Who makes it.
+    pub developer: Text,
+    /// Project repository URL.
+    pub website: String,
+    /// Where problems are reported.
+    pub issues: String,
+    /// Localized copyright line.
+    pub copyright: Text,
+}
+
+/// A type of file that can be opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenedType {
+    /// Its media type, such as `image/png`.
+    pub media: String,
+    /// The usual endings of its files' names, without the dot.
+    pub extensions: Vec<String>,
+}
+
+/// What the choice of files to open says, for [`crate::Ask::FilesToOpen`] and for files dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesToOpen {
+    /// The title of the choice.
+    pub title: Text,
+    /// The name of the filter for `types`.
+    pub supported: Text,
+    /// The name of the filter that shows every file, as files are told by content.
+    pub all: Text,
+    /// What files held over the window are told.
+    pub drop: Text,
+    /// The types that can be opened.
+    pub types: Vec<OpenedType>,
+}
+
+/// Window-level geometry and about metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowState {
+    /// Last stored window geometry (or default).
+    pub geometry: WindowGeometry,
+    /// What the page about the app says.
+    pub about: AboutInfo,
+    /// What the choice of files to open says.
+    pub opening: FilesToOpen,
 }

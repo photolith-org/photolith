@@ -1,269 +1,192 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bottom status bar: active document zoom control, canvas dimensions, and
-//! running job indicators.
-
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+//! The status bar: the zoom and the size of the document in front.
 
 use adw::prelude::*;
-use gtk::gio;
-use photolith::{
-    Command, DocumentId, JobId, StatusState, TypedZoom, WorkEntry, ZoomChange, ZoomEntry,
-};
+use adw::subclass::prelude::*;
+use gtk::glib;
+use photolith::{Command, MenuItem, StatusState, TypedZoom, ZoomChange, ZoomEntry};
 
-use crate::bridge;
-use crate::metrics::GAP;
-use crate::style::class;
+use crate::application::send;
+use crate::menu;
 
-/// Characters of the longest zoom, "6399.99%", and the space some languages put before the sign.
-const ZOOM_CHARS: i32 = 9;
+mod imp {
+    use std::cell::RefCell;
 
-pub(crate) struct StatusBar {
-    bar: gtk::Box,
-    zoom_control: gtk::Box,
-    field: gtk::Entry,
-    /// Reuses `app.*` zoom actions registered by `Menu`.
-    menu: gtk::MenuButton,
-    zoom_model: gio::Menu,
-    zoom_items: RefCell<Vec<(String, String)>>,
-    zoom: Rc<RefCell<Option<(DocumentId, String)>>>,
-    /// Prevents published zoom updates from clobbering in-progress edits.
-    typing: Rc<Cell<bool>>,
-    size: gtk::Label,
-    work: gtk::Box,
-    rows: RefCell<Vec<WorkRow>>,
+    use adw::subclass::prelude::*;
+    use gtk::glib;
+    use photolith::ZoomEntry;
+
+    #[derive(Default, gtk::CompositeTemplate)]
+    #[template(resource = "/org/photolith/editor/ui/status-bar.ui")]
+    pub(crate) struct StatusBar {
+        #[template_child]
+        pub(super) zoom: TemplateChild<gtk::MenuButton>,
+        #[template_child]
+        pub(super) percent: TemplateChild<gtk::Label>,
+        #[template_child]
+        pub(super) menu: TemplateChild<gtk::Popover>,
+        #[template_child]
+        pub(super) field: TemplateChild<gtk::Entry>,
+        #[template_child]
+        pub(super) presets: TemplateChild<gtk::Box>,
+        #[template_child]
+        pub(super) size: TemplateChild<gtk::Label>,
+        pub(super) shown: RefCell<Option<ZoomEntry>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for StatusBar {
+        const NAME: &'static str = "PhotolithStatusBar";
+        type Type = super::StatusBar;
+        type ParentType = gtk::Box;
+
+        fn class_init(class: &mut Self::Class) {
+            class.set_css_name("documentstatus");
+            class.bind_template();
+        }
+
+        fn instance_init(object: &glib::subclass::InitializingObject<Self>) {
+            object.init_template();
+        }
+    }
+
+    impl ObjectImpl for StatusBar {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().connect();
+        }
+
+        fn dispose(&self) {
+            self.dispose_template();
+        }
+    }
+
+    impl WidgetImpl for StatusBar {}
+    impl BoxImpl for StatusBar {}
 }
 
-/// Reused across progress updates so focus stays intact while a job runs.
-struct WorkRow {
-    job: JobId,
-    label: gtk::Label,
-    stage: gtk::Label,
-    bar: gtk::ProgressBar,
-    spinner: adw::Spinner,
-    cancel: gtk::Button,
+glib::wrapper! {
+    pub(crate) struct StatusBar(ObjectSubclass<imp::StatusBar>)
+        @extends gtk::Box, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
 }
 
 impl StatusBar {
-    pub(crate) fn new() -> Self {
-        let field = gtk::Entry::builder()
-            .css_classes(["numeric"])
-            .width_chars(ZOOM_CHARS)
-            .max_width_chars(ZOOM_CHARS)
-            .input_purpose(gtk::InputPurpose::Number)
-            .build();
-        let zoom_model = gio::Menu::new();
-        let menu = gtk::MenuButton::builder()
-            .menu_model(&zoom_model)
-            .direction(gtk::ArrowType::Up)
-            .focus_on_click(false)
-            .build();
-        let zoom_control = gtk::Box::builder().css_classes(["linked"]).build();
-        zoom_control.append(&field);
-        zoom_control.append(&menu);
-        let size = gtk::Label::builder()
-            .css_classes(["numeric", "dimmed"])
-            .build();
-        let work = gtk::Box::builder()
-            .spacing(GAP)
-            .halign(gtk::Align::End)
-            .hexpand(true)
-            .build();
-        let bar = gtk::Box::builder()
-            .css_classes(["toolbar", class::STATUS])
-            .build();
-        bar.append(&zoom_control);
-        bar.append(&size);
-        bar.append(&work);
-        let this = Self {
-            bar,
-            zoom_control,
-            field,
-            menu,
-            zoom_model,
-            zoom_items: RefCell::default(),
-            zoom: Rc::default(),
-            typing: Rc::default(),
-            size,
-            work,
-            rows: RefCell::default(),
-        };
-        this.listen();
-        this
-    }
-
-    fn listen(&self) {
-        let (zoom, typing) = (Rc::clone(&self.zoom), Rc::clone(&self.typing));
-        self.field.connect_activate(move |field| {
-            let Some((document, shown)) = zoom.borrow().clone() else {
-                return;
-            };
-            let change = match ZoomChange::typed(&field.text(), &shown) {
-                TypedZoom::Unchanged => None,
-                TypedZoom::Change { change } => Some(change),
-                TypedZoom::Invalid => {
+    fn connect(&self) {
+        let imp = self.imp();
+        // Ready to type in, as Builder's field for a line.
+        imp.menu.connect_map(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |_| {
+                bar.write_zoom();
+                bar.imp().field.grab_focus();
+            }
+        ));
+        imp.field.connect_activate(glib::clone!(
+            #[weak(rename_to = bar)]
+            self,
+            move |field| {
+                if bar.apply() {
+                    bar.imp().menu.popdown();
+                } else {
                     field.error_bell();
-                    field.set_text(&shown);
-                    field.select_region(0, -1);
-                    return;
+                    bar.write_zoom();
                 }
-            };
-            // Allow the core's reply, and later zooms, to overwrite the text.
-            typing.set(false);
-            if let Some(change) = change {
-                bridge::send(Command::ViewZoom {
-                    document,
-                    change,
-                    anchor: None,
-                });
             }
-        });
-        let focus = gtk::EventControllerFocus::new();
-        let (field, typing) = (self.field.downgrade(), Rc::clone(&self.typing));
-        focus.connect_enter(move |_| {
-            typing.set(true);
-            if let Some(field) = field.upgrade() {
-                field.select_region(0, -1);
-            }
-        });
-        let (field, zoom, typing) = (
-            self.field.downgrade(),
-            Rc::clone(&self.zoom),
-            Rc::clone(&self.typing),
-        );
-        focus.connect_leave(move |_| {
-            typing.set(false);
-            if let (Some(field), Some((_, shown))) = (field.upgrade(), zoom.borrow().as_ref()) {
-                field.set_text(shown);
-            }
-        });
-        self.field.add_controller(focus);
+        ));
     }
 
-    pub(crate) fn widget(&self) -> &gtk::Box {
-        &self.bar
+    /// Zooms to what was typed; `false` if that is no zoom.
+    fn apply(&self) -> bool {
+        let imp = self.imp();
+        let shown = imp.shown.borrow();
+        let Some(zoom) = shown.as_ref() else {
+            return true;
+        };
+        match ZoomChange::typed(&imp.field.text(), zoom.percent.as_str()) {
+            TypedZoom::Invalid => return false,
+            TypedZoom::Change { change } => send(Command::ViewZoom {
+                document: zoom.document,
+                change,
+                anchor: None,
+            }),
+            TypedZoom::Unchanged => {}
+        }
+        true
+    }
+
+    fn write_zoom(&self) {
+        let imp = self.imp();
+        if let Some(zoom) = imp.shown.borrow().as_ref() {
+            imp.field.set_text(zoom.percent.as_str());
+            imp.field.select_region(0, -1);
+        }
     }
 
     pub(crate) fn show(&self, state: &StatusState) {
-        self.zoom_control.set_visible(state.zoom.is_some());
+        self.update_property(&[gtk::accessible::Property::Label(state.name.as_str())]);
+        let imp = self.imp();
+        let document = |zoom: &ZoomEntry| zoom.document;
+        let before = imp.shown.borrow().as_ref().map(document);
+        // What is typed was meant for the document before.
+        if before != state.zoom.as_ref().map(document) {
+            imp.menu.popdown();
+            imp.shown.take();
+        }
+        imp.zoom.set_visible(state.zoom.is_some());
         if let Some(zoom) = &state.zoom {
             self.show_zoom(zoom);
         }
-        self.size
-            .set_label(state.size.as_ref().map_or("", |size| size.as_str()));
-        self.size.set_visible(state.size.is_some());
-        let mut rows = self.rows.borrow_mut();
-        rows.retain(|row| {
-            let running = state.work.iter().any(|entry| entry.job == row.job);
-            if !running {
-                row.remove_from(&self.work);
-            }
-            running
-        });
-        for entry in &state.work {
-            if let Some(row) = rows.iter().find(|row| row.job == entry.job) {
-                row.show(entry);
-            } else {
-                let row = WorkRow::new(entry.job, &self.work);
-                row.show(entry);
-                rows.push(row);
-            }
-        }
+        let size = state.size.as_ref();
+        let size = size.map_or("", |size| size.as_str());
+        imp.size.set_label(size);
     }
 
     fn show_zoom(&self, zoom: &ZoomEntry) {
-        let percent = zoom.percent.as_str();
-        self.zoom.replace(Some((zoom.document, percent.to_owned())));
-        if !self.typing.get() {
-            self.field.set_text(percent);
+        let imp = self.imp();
+        let old = imp.shown.replace(Some(zoom.clone()));
+        // Unless something else was typed.
+        if old
+            .as_ref()
+            .is_some_and(|old| imp.field.text() == old.percent.as_str())
+        {
+            self.write_zoom();
         }
+        imp.percent.set_label(zoom.percent.as_str());
         let name = zoom.name.as_str();
-        for control in [
-            self.field.upcast_ref::<gtk::Widget>(),
-            self.menu.upcast_ref(),
-        ] {
-            control.set_tooltip_text(Some(name));
-            control.update_property(&[gtk::accessible::Property::Label(name)]);
+        imp.zoom.set_tooltip_text(Some(name));
+        imp.zoom.update_property(&[
+            gtk::accessible::Property::Label(name),
+            gtk::accessible::Property::Description(zoom.percent.as_str()),
+        ]);
+        let label = gtk::accessible::Property::Label(name);
+        imp.field.update_property(&[label]);
+        if old.is_none_or(|old| !menu::read_alike(&old.items, &zoom.items)) {
+            while let Some(preset) = imp.presets.first_child() {
+                imp.presets.remove(&preset);
+            }
+            for item in &zoom.items {
+                imp.presets.append(&preset(item, &imp.menu));
+            }
         }
-        let items: Vec<(String, String)> = zoom
-            .items
-            .iter()
-            .map(|item| (item.id.clone(), item.name.as_str().to_owned()))
-            .collect();
-        // Skip unchanged updates so an open zoom menu stays open.
-        if *self.zoom_items.borrow() == items {
-            return;
-        }
-        self.zoom_model.remove_all();
-        for (id, name) in &items {
-            self.zoom_model
-                .append(Some(name.as_str()), Some(&format!("app.{id}")));
-        }
-        self.zoom_items.replace(items);
     }
 }
 
-impl WorkRow {
-    fn new(job: JobId, work: &gtk::Box) -> Self {
-        let row = Self {
-            job,
-            label: gtk::Label::new(None),
-            stage: gtk::Label::builder().css_classes(["dim-label"]).build(),
-            bar: gtk::ProgressBar::builder()
-                .valign(gtk::Align::Center)
-                .build(),
-            spinner: adw::Spinner::new(),
-            cancel: gtk::Button::builder()
-                .css_classes(["flat"])
-                .valign(gtk::Align::Center)
-                .focus_on_click(false)
-                .build(),
-        };
-        row.cancel
-            .connect_clicked(move |_| bridge::send(Command::JobCancel { job }));
-        for widget in row.widgets() {
-            work.append(widget);
-        }
-        row
-    }
-
-    fn widgets(&self) -> [&gtk::Widget; 5] {
-        [
-            self.label.upcast_ref(),
-            self.stage.upcast_ref(),
-            self.spinner.upcast_ref(),
-            self.bar.upcast_ref(),
-            self.cancel.upcast_ref(),
-        ]
-    }
-
-    fn show(&self, entry: &WorkEntry) {
-        let label = entry.label.as_str();
-        self.label.set_label(label);
-        self.stage.set_label(entry.stage.as_str());
-        self.bar.set_visible(entry.progress.is_some());
-        self.bar.set_fraction(entry.progress.unwrap_or(0.0));
-        self.spinner.set_visible(entry.progress.is_none());
-        for widget in [
-            self.bar.upcast_ref::<gtk::Widget>(),
-            self.spinner.upcast_ref(),
-        ] {
-            widget.update_property(&[gtk::accessible::Property::Label(label)]);
-        }
-        self.cancel.set_visible(entry.cancel.is_some());
-        if let Some(cancel) = &entry.cancel {
-            self.cancel.set_label(cancel.as_str());
-            // Disambiguate cancel buttons when multiple jobs run concurrently.
-            self.cancel
-                .update_property(&[gtk::accessible::Property::Description(label)]);
-        }
-    }
-
-    fn remove_from(&self, work: &gtk::Box) {
-        for widget in self.widgets() {
-            work.remove(widget);
-        }
-    }
+/// A button that reads and does what `item` does in the menu bar.
+fn preset(item: &MenuItem, menu: &gtk::Popover) -> gtk::Button {
+    let keys = item.shortcuts.first().and_then(menu::keys);
+    let button = gtk::Button::builder()
+        .child(&menu::line(&item.name, keys.as_deref()))
+        .action_name(menu::bar_action(item))
+        .css_classes(["flat"])
+        .build();
+    button.connect_clicked(glib::clone!(
+        #[weak]
+        menu,
+        move |_| menu.popdown()
+    ));
+    button
 }

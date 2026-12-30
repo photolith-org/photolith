@@ -21,13 +21,14 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gio, glib, graphene};
 use photolith::{
     Command, DockItem, DockPlace, Edge, Fold, Holds, Lanes, Panel, PreferenceValue, ZoomChange,
 };
 
-use crate::bridge;
-use crate::canvas::{Canvas, device, narrow, rect};
+use crate::application::{open, read, send};
+use crate::canvas::{narrow, rect};
+use crate::window::Window;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(50);
@@ -94,15 +95,18 @@ impl Screenshot {
         let failed = Rc::new(Cell::new(false));
         let outcome = Rc::clone(&failed);
         let shot = Rc::new(self);
-        app.connect_activate(move |app| {
+        app.connect_local("activate", true, move |values| {
+            let app: adw::Application = values.first()?.get().ok()?;
+            let app = &app;
             if let Some(path) = &shot.open {
-                bridge::open(&gio::File::for_path(path));
+                open(&gio::File::for_path(path));
             }
             if let (Some((width, height)), Some(window)) = (shot.size, app.active_window()) {
                 window.unmaximize();
                 window.set_default_size(width, height);
             }
             wait(app, Rc::clone(&shot), Rc::clone(&outcome));
+            None
         });
         let program = std::env::args().next().unwrap_or_default();
         let code = app.run_with_args(&[program]);
@@ -180,30 +184,13 @@ fn category(step: &str) -> Option<&str> {
 
 /// Opens the preferences, at the page of the category `id` when one is given.
 fn open_preferences(window: &gtk::Window, id: Option<&str>) -> Result<(), String> {
-    WidgetExt::activate_action(window, "win.preferences", None)
-        .map_err(|error| format!("the preferences did not open: {error}"))?;
-    let Some(id) = id else {
-        return Ok(());
-    };
-    let pages = window
-        .downcast_ref::<adw::ApplicationWindow>()
-        .and_then(AdwApplicationWindowExt::visible_dialog)
-        .and_then(|dialog| inside::<adw::ViewStack>(dialog.upcast_ref()))
-        .filter(|pages| pages.child_by_name(id).is_some())
-        .ok_or(format!("the preferences have no category {id}"))?;
-    pages.set_visible_child_name(id);
+    let window = window.downcast_ref::<Window>();
+    let window = window.ok_or("the preferences are open already")?;
+    window.show_preferences();
+    if let Some(id) = id {
+        window.preferences().turn_to_category(id);
+    }
     Ok(())
-}
-
-/// The first widget of type `T` inside `widget`, depth first.
-fn inside<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
-    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).find_map(|child| {
-        child
-            .clone()
-            .downcast::<T>()
-            .ok()
-            .or_else(|| inside(&child))
-    })
 }
 
 fn step(name: &str, board: &photolith::Board) -> Option<Command> {
@@ -310,8 +297,8 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
             return glib::ControlFlow::Continue;
         };
         // Failed opens also settle once their notice is shown.
-        let opened = shot.open.is_none() || bridge::jobs() > 0;
-        let settled = window.is_mapped() && opened && bridge::settled();
+        let opened = shot.open.is_none() || jobs() > 0;
+        let settled = window.is_mapped() && opened && settled();
         if !settled {
             quiet_since = None;
         }
@@ -326,16 +313,18 @@ fn wait(app: &adw::Application, shot: Rc<Screenshot>, failed: Rc<Cell<bool>>) {
                     failed.set(true);
                 }
             } else if name == "focus-visible" {
-                // As after a Tab key; a GTK timeout can hide the rings again, so take it last.
+                // As when a key brought the focus; a GTK timeout hides the rings again, so take it
+                // last.
                 window.set_focus_visible(true);
-                if let Some(canvas) = RootExt::focus(&window).and_downcast::<Canvas>() {
-                    canvas.set_keyed(true);
+                if let Some(focus) = RootExt::focus(&window) {
+                    GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+                    focus.grab_focus();
                 }
             } else if name == "right-to-left" {
                 // Simulate an RTL locale without loading translations.
                 gtk::Widget::set_default_direction(gtk::TextDirection::Rtl);
-            } else if let Some(command) = bridge::read(|board| step(name, board)).flatten() {
-                bridge::send(command);
+            } else if let Some(command) = read(|board| step(name, board)).flatten() {
+                send(command);
             }
             return glib::ControlFlow::Continue;
         }
@@ -378,16 +367,39 @@ fn picture(window: &gtk::Window, out: &PathBuf) -> Result<(), String> {
     let (width, height) = (window.width(), window.height());
     let paintable = gtk::WidgetPaintable::new(Some(window));
     let snapshot = gtk::Snapshot::new();
+    // as far between two device pixels as beside its shadow on the display
+    let past = |at: f64| narrow(at * scale - (at * scale).round());
+    let (left, top) = window.surface_transform();
+    snapshot.translate(&graphene::Point::new(past(left), past(top)));
     snapshot.scale(narrow(scale), narrow(scale));
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
     let node = snapshot.to_node().ok_or("the window drew nothing")?;
     let renderer = window.renderer().ok_or("the window has no renderer")?;
-    let [across, down] = [width, height].map(|side| f64::from(device(side, scale)));
+    let [across, down] = [width, height].map(|side| (f64::from(side) * scale).round());
     let whole = rect(0.0, 0.0, across, down);
     let texture = renderer.render_texture(&node, Some(&whole));
     texture
         .save_to_png(out)
         .map_err(|error| format!("{}: {error}", out.display()))
+}
+
+/// How many jobs the core lists, ended ones too.
+fn jobs() -> usize {
+    read(|board| board.jobs().state.jobs.len()).unwrap_or_default()
+}
+
+/// Whether nothing runs and the active document's frame is complete.
+fn settled() -> bool {
+    read(|board| {
+        let idle = board.jobs().state.jobs.iter().all(|job| job.state.ended());
+        let active = board.documents().state.active;
+        let drawn = active.is_none_or(|document| {
+            let frame = board.frame(document);
+            frame.is_some_and(|frame| frame.state == photolith::FrameState::Complete)
+        });
+        idle && drawn
+    })
+    .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -434,7 +446,7 @@ mod tests {
             "--screenshot",
             "a.png",
             "--arrange",
-            "set:appearance.theme=light,set:appearance.transparency=on,zoom-in",
+            "set:appearance.theme=light,set:tools.wheel-zoom=on,zoom-in",
         ]))
         .unwrap()
         .unwrap();

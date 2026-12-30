@@ -5,19 +5,13 @@
 
 mod landing;
 mod menus;
-mod sizes;
 
 use serde::{Deserialize, Serialize};
 
 pub use self::landing::{
-    Bounds, Chip, ColumnBounds, ColumnShape, GroupShape, Landing, Mark, Pointer, StageShape,
-    TabGap, TabRow,
+    Bounds, ColumnShape, DockShape, GroupShape, Landing, Mark, Pointer, TabGap, TabRow,
 };
 use self::menus::{GroupSpot, Menus, Spot};
-pub(crate) use self::sizes::DOCK;
-pub use self::sizes::{
-    DockSizes, Resizable, SizeChange, SizeRange, Want, Way, fit_tabs, share_length, tabs_width,
-};
 use crate::catalog::Catalog;
 use crate::command::{Command, Direction};
 use crate::menu::MenuNode;
@@ -25,34 +19,6 @@ use crate::text::{Message, Text};
 use crate::workspace::{
     Column, ColumnId, DockPlace, Edge, Group, GroupId, Holding, Lanes, Workspace,
 };
-
-/// Interface design selected by window size rather than platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Design {
-    /// Desktop layout: options bar on top, tools on start side, panels on end side, status bar at bottom.
-    Desktop,
-}
-
-/// Window edge occupied by a full-width bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Side {
-    /// Top edge.
-    Top,
-    /// Bottom edge.
-    Bottom,
-}
-
-/// Content of a full-width window bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Region {
-    /// Active tool options bar.
-    Options,
-    /// Status bar.
-    Status,
-}
 
 /// Dockable panel identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,15 +187,13 @@ static PANELS: [(Panel, &str, Message, &str); 29] = [
     ),
 ];
 
-const DESKTOP: [(Region, Side); 2] = [(Region::Options, Side::Top), (Region::Status, Side::Bottom)];
-
 /// Display mode of a panel dock column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Fold {
-    /// Expanded panel groups showing their front panel below tabs.
+    /// Each group shows its front panel.
     Open,
-    /// Icon strip; each icon opens its panel beside the column.
+    /// An icon for each panel, which opens it for as long as it is used.
     Icons,
 }
 
@@ -244,13 +208,9 @@ pub(crate) fn panels() -> impl Iterator<Item = (Panel, &'static str, &'static Me
         .map(|(panel, id, name, _)| (*panel, *id, name))
 }
 
-/// Published window and dock layout state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The dock as published.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LayoutState {
-    /// Active interface design.
-    pub design: Design,
-    /// Full-width top and bottom bars.
-    pub regions: Vec<RegionEntry>,
     /// Columns at the documents' start, in reading order as on every side.
     pub start: Vec<ColumnEntry>,
     /// Columns at the documents' end.
@@ -259,8 +219,6 @@ pub struct LayoutState {
     pub top: Vec<ColumnEntry>,
     /// Columns below the documents.
     pub bottom: Vec<ColumnEntry>,
-    /// Dock size limits and keyboard step increment.
-    pub sizes: DockSizes,
     /// Localized labels for dock chrome.
     pub words: DockWords,
 }
@@ -281,40 +239,16 @@ pub struct DockWords {
     pub unavailable: Text,
     /// Accessible name for panel group menus.
     pub menu: Text,
-    /// Accessible name for tab overflow menus.
-    pub more: Text,
     /// Accessible name for panel tab lists.
     pub tabs: Text,
     /// Accessible name for column resize handles.
     pub column_size: Text,
     /// Accessible name for group resize handles.
     pub group_size: Text,
-}
-
-impl Default for LayoutState {
-    fn default() -> Self {
-        Self {
-            design: Design::Desktop,
-            regions: Vec::new(),
-            start: Vec::new(),
-            end: Vec::new(),
-            top: Vec::new(),
-            bottom: Vec::new(),
-            sizes: DOCK,
-            words: DockWords::default(),
-        }
-    }
-}
-
-/// Full-width window bar entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegionEntry {
-    /// Bar type.
-    pub region: Region,
-    /// Accessible name.
-    pub name: Text,
-    /// Window edge.
-    pub side: Side,
+    /// Makes the part a resize handle belongs to larger.
+    pub larger: Text,
+    /// Makes it smaller.
+    pub smaller: Text,
 }
 
 /// Dock column display state.
@@ -330,21 +264,26 @@ pub struct ColumnEntry {
     pub flanks: Flanks,
     /// Column context menu sections.
     pub menu: Vec<Vec<MenuNode>>,
-    /// Fold/lane toggle button in the column header.
-    pub toggle: Toggle,
-    /// Column resize handle menu and keyboard shortcuts (empty unless open panels).
-    pub resize: Vec<Vec<MenuNode>>,
+    /// The button of the handle that also moves the column.
+    pub turn: Turn,
 }
 
-/// Column header toggle button (fold/unfold panels or 1/2 tool lanes).
+/// What brings a column to its other form: panels or icons, one or two columns of tools.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Toggle {
-    /// Icon name from the project icon set.
-    pub icon: String,
+pub struct Turn {
     /// Accessible name and tooltip.
     pub name: Text,
     /// Command sent on activation.
     pub command: Command,
+}
+
+/// Whether a part that is dragged to be `wished` long turns into its other form: once it is two
+/// thirds of the way from the `least` length of the form it has to that of the other. It turns back
+/// only after a third of the way, so a hand held still where it turned does not make it flicker.
+#[must_use]
+pub fn turns(wished: f64, least: f64, other: f64) -> bool {
+    let way = other - least;
+    way.abs() >= 1.0 && (wished - least) / way > 2.0 / 3.0
 }
 
 /// Contents of a dock column.
@@ -360,8 +299,8 @@ pub enum Holds {
     Panels {
         /// Expanded or icon-strip mode.
         fold: Fold,
-        /// Cross-axis size in device-independent pixels.
-        size: u32,
+        /// Size across in device-independent pixels, once the user has chosen one.
+        size: Option<u16>,
         /// Panel groups in reading order.
         groups: Vec<GroupEntry>,
     },
@@ -378,12 +317,10 @@ pub struct GroupEntry {
     pub front: Panel,
     /// `true` when collapsed to its tab header.
     pub collapsed: bool,
-    /// Requested main-axis size in device-independent pixels.
-    pub size: u32,
-    /// `true` for the last uncollapsed group, which absorbs remaining column length.
-    pub fills: bool,
-    /// Separator resize handle menu and shortcuts (empty when column is folded).
-    pub resize: Vec<Vec<MenuNode>>,
+    /// Size along its column in device-independent pixels, once the user has chosen one.
+    pub size: Option<u16>,
+    /// Collapses the group to its tabs, or expands it.
+    pub turn: Command,
 }
 
 /// Single panel entry within a [`GroupEntry`].
@@ -406,17 +343,6 @@ pub(crate) fn desktop(
     direction: Direction,
     catalog: &Catalog,
 ) -> LayoutState {
-    let regions = DESKTOP
-        .iter()
-        .map(|&(region, side)| RegionEntry {
-            region,
-            name: catalog.text(&match region {
-                Region::Options => Message::RegionOptions {},
-                Region::Status => Message::RegionStatus {},
-            }),
-            side,
-        })
-        .collect();
     let in_order = Edge::ALL
         .into_iter()
         .flat_map(|edge| in_reading_order(workspace, edge))
@@ -424,20 +350,18 @@ pub(crate) fn desktop(
     let menus = Menus::new(in_order, direction, catalog);
     let [start, end, top, bottom] = Edge::ALL.map(|edge| columns(workspace, edge, &menus));
     LayoutState {
-        design: Design::Desktop,
-        regions,
         start,
         end,
         top,
         bottom,
-        sizes: DOCK,
         words: DockWords {
             unavailable: catalog.text(&Message::PanelUnavailable {}),
             menu: catalog.text(&Message::DockMenu {}),
-            more: catalog.text(&Message::DockMore {}),
             tabs: catalog.text(&Message::DockTabs {}),
             column_size: catalog.text(&Message::DockColumnSize {}),
             group_size: catalog.text(&Message::DockGroupSize {}),
+            larger: catalog.text(&Message::DockLarger {}),
+            smaller: catalog.text(&Message::DockSmaller {}),
         },
     }
 }
@@ -467,7 +391,7 @@ fn columns(workspace: &Workspace, edge: Edge, menus: &Menus<'_>) -> Vec<ColumnEn
         .collect()
 }
 
-/// A way on the screen, for what names one: an arrow key, an arrow icon, a menu's words.
+/// A way on the screen, for a menu's words.
 #[derive(Clone, Copy)]
 enum Heading {
     Up,
@@ -485,102 +409,64 @@ impl Heading {
             Self::Right => Self::Left,
         }
     }
-
-    const fn chevrons(self) -> &'static str {
-        match self {
-            Self::Up => "chevrons-up",
-            Self::Down => "chevrons-down",
-            Self::Left => "chevrons-left",
-            Self::Right => "chevrons-right",
-        }
-    }
-
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Up => "Up",
-            Self::Down => "Down",
-            Self::Left => "Left",
-            Self::Right => "Right",
-        }
-    }
 }
 
 fn column_entry(column: &Column, spot: Spot, menus: &Menus<'_>) -> ColumnEntry {
-    let catalog = menus.catalog;
-    let (inward, outward) = (spot.outward().back(), spot.outward());
-    let toggle = |icon: &str, name: Message, command| Toggle {
-        icon: icon.to_owned(),
-        name: catalog.text(&name),
-        command,
+    let (name, holds) = match &column.holds {
+        Holding::Tools { lanes } => (Message::RegionTools {}, Holds::Tools { lanes: *lanes }),
+        Holding::Panels { fold, size, groups } => (
+            Message::RegionPanels {},
+            Holds::Panels {
+                fold: *fold,
+                size: *size,
+                groups: group_entries(column.id, spot, *fold, groups, menus),
+            },
+        ),
     };
-    let lanes_to = |lanes| Command::DockLanes { lanes };
-    let fold_to = |fold| Command::DockFold {
-        column: column.id,
-        fold,
-    };
-    let (name, holds, toggle) = match &column.holds {
-        Holding::Tools { lanes } => {
-            // one lane widens toward the documents, two narrow back
-            let toggle = match lanes {
-                Lanes::One => toggle(
-                    inward.chevrons(),
-                    Message::DockTwoLanes {},
-                    lanes_to(Lanes::Two),
-                ),
-                Lanes::Two => toggle(
-                    outward.chevrons(),
-                    Message::DockOneLane {},
-                    lanes_to(Lanes::One),
-                ),
-            };
-            (
-                Message::RegionTools {},
-                Holds::Tools { lanes: *lanes },
-                toggle,
-            )
-        }
-        Holding::Panels { fold, size, groups } => {
-            let open = *fold == Fold::Open;
-            let toggle = if open {
-                toggle(
-                    outward.chevrons(),
-                    Message::DockFold {},
-                    fold_to(Fold::Icons),
-                )
-            } else {
-                toggle(
-                    inward.chevrons(),
-                    Message::DockUnfold {},
-                    fold_to(Fold::Open),
-                )
-            };
-            let start = DOCK.column_start(spot.edge);
-            (
-                Message::RegionPanels {},
-                Holds::Panels {
-                    fold: *fold,
-                    size: size.unwrap_or(start),
-                    groups: group_entries(column.id, spot, *fold, groups, menus),
-                },
-                toggle,
-            )
-        }
-    };
-    let resize = match &holds {
-        Holds::Panels {
-            fold: Fold::Open, ..
-        } => menus.resize(Resizable::Column, inward),
-        _ => Vec::new(),
-    };
+    let (words, command) = other_form(column, spot.edge);
     ColumnEntry {
         id: column.id,
-        name: catalog.text(&name),
+        name: menus.catalog.text(&name),
         holds,
         flanks: spot.flanks(),
-        menu: menus.column(column.id, spot),
-        toggle,
-        resize,
+        menu: menus.column(column.id, spot, (&words, command.clone())),
+        turn: Turn {
+            name: menus.catalog.text(&words),
+            command,
+        },
     }
+}
+
+/// What brings a column to its other form, and its name in a menu.
+fn other_form(column: &Column, edge: Edge) -> (Message, Command) {
+    let lies = matches!(edge, Edge::Top | Edge::Bottom);
+    match &column.holds {
+        Holding::Tools { lanes: Lanes::One } => (
+            if lies {
+                Message::DockTwoRows {}
+            } else {
+                Message::DockTwoColumns {}
+            },
+            Command::DockLanes { lanes: Lanes::Two },
+        ),
+        Holding::Tools { lanes: Lanes::Two } => (
+            if lies {
+                Message::DockOneRow {}
+            } else {
+                Message::DockOneColumn {}
+            },
+            Command::DockLanes { lanes: Lanes::One },
+        ),
+        Holding::Panels { fold, .. } => other_fold(column.id, *fold),
+    }
+}
+
+fn other_fold(column: ColumnId, fold: Fold) -> (Message, Command) {
+    let (name, fold) = match fold {
+        Fold::Open => (Message::DockFold {}, Fold::Icons),
+        Fold::Icons => (Message::DockUnfold {}, Fold::Open),
+    };
+    (name, Command::DockFold { column, fold })
 }
 
 fn group_entries(
@@ -590,7 +476,6 @@ fn group_entries(
     groups: &[Group],
     menus: &Menus<'_>,
 ) -> Vec<GroupEntry> {
-    let fills = groups.iter().rposition(|group| !group.collapsed);
     let entry_at = |(index, group): (usize, &Group)| {
         let at = GroupSpot {
             column,
@@ -607,11 +492,10 @@ fn group_entries(
                 .collect(),
             front: group.front,
             collapsed: group.collapsed,
-            size: group.size.unwrap_or(DOCK.group.start),
-            fills: Some(index) == fills,
-            resize: match fold {
-                Fold::Open => menus.resize(Resizable::Group, spot.onward()),
-                Fold::Icons => Vec::new(),
+            size: group.size,
+            turn: Command::DockCollapse {
+                group: group.id,
+                collapsed: !group.collapsed,
             },
         }
     };
@@ -633,11 +517,11 @@ fn entry(panel: Panel, menu: Vec<Vec<MenuNode>>, catalog: &Catalog) -> PanelEntr
 
 #[cfg(test)]
 mod tests {
-    use super::{Flanks, Fold, Holds, LayoutState, PANELS, Panel, Region, Side, desktop};
+    use super::{Flanks, Fold, Holds, LayoutState, PANELS, Panel, desktop, turns};
     use crate::catalog::Catalog;
     use crate::command::Direction;
     use crate::menu::MenuNode;
-    use crate::workspace::{DockItem, DockPlace, Edge, Workspace};
+    use crate::workspace::{DockItem, DockPlace, Edge, Lanes, Workspace};
 
     fn layout(direction: Direction) -> LayoutState {
         desktop(&Workspace::default(), direction, &Catalog::new(&[]))
@@ -659,83 +543,48 @@ mod tests {
             .collect()
     }
 
-    fn steps(menu: &[Vec<crate::menu::MenuNode>]) -> Vec<(String, Option<crate::menu::Ask>)> {
-        menu.iter()
-            .flatten()
-            .filter_map(|node| match node {
-                crate::menu::MenuNode::Item(item) => {
-                    Some((item.shortcuts.first()?.key.clone(), item.ask))
-                }
-                crate::menu::MenuNode::Menu(_) => None,
-            })
-            .collect()
+    #[test]
+    fn a_dragged_part_turns_near_its_other_form_and_back_only_after_a_way() {
+        // an open column 200 long at least, and its icons 50
+        for (wished, folds) in [(300.0, false), (200.0, false), (101.0, false), (99.0, true)] {
+            assert_eq!(turns(wished, 200.0, 50.0), folds, "{wished}");
+        }
+        for (wished, opens) in [(20.0, false), (149.0, false), (151.0, true), (900.0, true)] {
+            assert_eq!(turns(wished, 50.0, 200.0), opens, "{wished}");
+        }
+        // the least lengths are measured in either form and may differ by a few pixels
+        for wished in 0..300 {
+            let wished = f64::from(wished);
+            assert!(!(turns(wished, 200.0, 40.0) && turns(wished, 60.0, 210.0)));
+        }
     }
 
     #[test]
-    fn a_columns_button_and_handles_point_the_way_they_change_it() {
-        use super::{Resizable, Way};
-        use crate::command::Command;
-        use crate::menu::Ask;
-        use crate::workspace::Lanes;
-        let layout = layout(Direction::LeftToRight);
-        // the tools at the left widen toward the documents
-        let tools = &layout.start[0].toggle;
-        assert_eq!(tools.icon, "chevrons-right");
-        assert_eq!(tools.command, Command::DockLanes { lanes: Lanes::Two });
-        assert!(layout.start[0].resize.is_empty());
-        // the open column at the right folds toward the window's edge; its
-        // handle grows toward the documents, its separators down the run
-        let open = &layout.end[1];
-        assert_eq!(open.toggle.icon, "chevrons-right");
-        let ask = |part, way| Some(Ask::Resize { part, way });
-        assert_eq!(
-            steps(&open.resize),
-            [
-                ("Left".to_owned(), ask(Resizable::Column, Way::Larger)),
-                ("Right".to_owned(), ask(Resizable::Column, Way::Smaller)),
-            ]
-        );
-        let Holds::Panels { groups, .. } = &open.holds else {
-            panic!("the open column holds panels");
+    fn tools_that_lie_across_offer_rows() {
+        let tools = |edge, lanes| {
+            let mut dock = Workspace::default();
+            dock.arrange_tools(lanes);
+            let id = dock.columns(Edge::Start)[0].id;
+            let to = DockPlace::Column { edge, index: 0 };
+            dock.place(DockItem::Column { column: id }, to).unwrap();
+            let layout = desktop(&dock, Direction::LeftToRight, &Catalog::new(&[]));
+            let sides = [&layout.start, &layout.end, &layout.top, &layout.bottom];
+            let mut columns = sides.into_iter().flatten();
+            let column = columns.find(|column| column.id == id).unwrap();
+            column.turn.name.as_str().to_owned()
         };
-        assert_eq!(
-            steps(&groups[0].resize),
-            [
-                ("Down".to_owned(), ask(Resizable::Group, Way::Larger)),
-                ("Up".to_owned(), ask(Resizable::Group, Way::Smaller)),
-            ]
-        );
-        // the folded one opens toward the documents and has no handles
-        assert_eq!(layout.end[0].toggle.icon, "chevrons-left");
-        assert!(layout.end[0].resize.is_empty());
-        // right to left, all of it points the other way along the screen
-        let mirrored = self::layout(Direction::RightToLeft);
-        assert_eq!(mirrored.start[0].toggle.icon, "chevrons-left");
-        assert_eq!(mirrored.end[0].toggle.icon, "chevrons-right");
-        assert_eq!(
-            steps(&mirrored.end[1].resize),
-            [
-                ("Right".to_owned(), ask(Resizable::Column, Way::Larger)),
-                ("Left".to_owned(), ask(Resizable::Column, Way::Smaller)),
-            ]
-        );
+        for (edge, lanes, offered) in [
+            (Edge::End, Lanes::One, "Show Tools in Two Columns"),
+            (Edge::End, Lanes::Two, "Show Tools in One Column"),
+            (Edge::Bottom, Lanes::One, "Show Tools in Two Rows"),
+            (Edge::Top, Lanes::Two, "Show Tools in One Row"),
+        ] {
+            assert_eq!(tools(edge, lanes), offered);
+        }
     }
 
     #[test]
-    fn the_options_bar_runs_under_the_header_and_the_status_bar_at_the_foot() {
-        let regions: Vec<(Region, Side)> = layout(Direction::LeftToRight)
-            .regions
-            .iter()
-            .map(|entry| (entry.region, entry.side))
-            .collect();
-        assert_eq!(
-            regions,
-            [(Region::Options, Side::Top), (Region::Status, Side::Bottom)]
-        );
-    }
-
-    #[test]
-    fn the_dock_starts_as_the_reference_default() {
+    fn the_dock_starts_in_the_default_arrangement() {
         let layout = layout(Direction::LeftToRight);
         assert_eq!(row(&layout.start), [(None, vec![vec!["tools"]])]);
         assert_eq!(
@@ -757,8 +606,6 @@ mod tests {
         };
         let fronts: Vec<Panel> = groups.iter().map(|group| group.front).collect();
         assert_eq!(fronts, [Panel::Color, Panel::Properties, Panel::Layers]);
-        let fills: Vec<bool> = groups.iter().map(|group| group.fills).collect();
-        assert_eq!(fills, [false, false, true]);
         assert_eq!(groups[2].panels[0].icon, "layers");
         assert!(!groups[2].panels[0].available);
         assert_eq!(
@@ -844,61 +691,29 @@ mod tests {
                 assert_eq!(mirrored.flanks, plain.flanks);
             }
         }
-        assert_eq!(mirrored.regions, plain.regions);
     }
 
-    /// Every item of a menu as its id, its name's message id and its keys.
-    fn named(sections: &[Vec<MenuNode>], found: &mut Vec<(String, String, Vec<String>)>) {
-        for node in sections.iter().flatten() {
-            match node {
-                MenuNode::Item(item) => found.push((
-                    item.id.clone(),
-                    item.name.id().to_owned(),
-                    item.shortcuts
-                        .iter()
-                        .map(|chord| chord.key.clone())
-                        .collect(),
-                )),
-                MenuNode::Menu(menu) => named(&menu.sections, found),
-            }
-        }
-    }
-
-    fn find(found: &[(String, String, Vec<String>)], id: &str) -> (String, Vec<String>) {
-        let (_, name, keys) = found.iter().find(|(item, ..)| item == id).unwrap();
-        (name.clone(), keys.clone())
+    /// The message id that names the item `id` of a menu.
+    fn named(sections: &[Vec<MenuNode>], id: &str) -> Option<String> {
+        sections.iter().flatten().find_map(|node| match node {
+            MenuNode::Item(item) => (item.id == id).then(|| item.name.id().to_owned()),
+            MenuNode::Menu(menu) => named(&menu.sections, id),
+        })
     }
 
     #[test]
-    fn a_lying_columns_moves_and_keys_go_the_way_they_say_on_screen() {
-        for (direction, earlier, later, larger, smaller) in [
-            (
-                Direction::LeftToRight,
-                "dock-left",
-                "dock-right",
-                "Right",
-                "Left",
-            ),
-            (
-                Direction::RightToLeft,
-                "dock-right",
-                "dock-left",
-                "Left",
-                "Right",
-            ),
+    fn a_lying_columns_moves_go_the_way_they_say_on_screen() {
+        for (direction, earlier, later) in [
+            (Direction::LeftToRight, "dock-left", "dock-right"),
+            (Direction::RightToLeft, "dock-right", "dock-left"),
         ] {
             let layout = with_columns_above_and_below(direction);
             let Holds::Panels { groups, .. } = &layout.bottom[0].holds else {
                 panic!("the column below holds panels");
             };
-            let mut found = Vec::new();
-            named(&groups[0].panels[0].menu, &mut found);
-            assert_eq!(find(&found, "group-earlier").0, earlier, "{direction:?}");
-            assert_eq!(find(&found, "group-later").0, later, "{direction:?}");
-            let mut found = Vec::new();
-            named(&groups[0].resize, &mut found);
-            assert_eq!(find(&found, "larger").1, [larger], "{direction:?}");
-            assert_eq!(find(&found, "smaller").1, [smaller], "{direction:?}");
+            let menu = &groups[0].panels[0].menu;
+            assert_eq!(named(menu, "group-earlier").unwrap(), earlier);
+            assert_eq!(named(menu, "group-later").unwrap(), later);
         }
     }
 }

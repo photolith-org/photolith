@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use toml::{Table, Value};
 
 use crate::services::{Place, Store};
+use crate::topics::WindowGeometry;
 use crate::workspace;
 
 pub(crate) struct FileKind {
@@ -51,6 +52,63 @@ pub(crate) static STATE_FILE: FileKind = FileKind {
 };
 
 const VERSION: &str = "version";
+const WINDOW: &str = "window";
+const WINDOW_WIDTH: &str = "width";
+const WINDOW_HEIGHT: &str = "height";
+const WINDOW_MAXIMIZED: &str = "maximized";
+
+/// Reads stored `[window]` geometry from `state.toml`, falling back to defaults for missing or
+/// invalid fields.
+pub(crate) fn read_window(table: &Table) -> WindowGeometry {
+    let default = WindowGeometry::default();
+    let Some(window) = table.get(WINDOW).and_then(Value::as_table) else {
+        return default;
+    };
+    let dimension = |key, fallback| {
+        window
+            .get(key)
+            .and_then(Value::as_integer)
+            .and_then(|value| u16::try_from(value).ok())
+            .filter(|&value| value > 0)
+            .unwrap_or(fallback)
+    };
+    let maximized = window
+        .get(WINDOW_MAXIMIZED)
+        .and_then(Value::as_bool)
+        .unwrap_or(default.maximized);
+    WindowGeometry {
+        width: dimension(WINDOW_WIDTH, default.width),
+        height: dimension(WINDOW_HEIGHT, default.height),
+        maximized,
+    }
+}
+
+/// Writes non-default `[window]` geometry fields into `state.toml`, preserving unknown keys.
+pub(crate) fn write_window(geometry: WindowGeometry, table: &mut Table) {
+    let default = WindowGeometry::default();
+    let mut window = match table.remove(WINDOW) {
+        Some(Value::Table(window)) => window,
+        _ => Table::new(),
+    };
+    let size = |length| Value::Integer(i64::from(length));
+    let fields = |of: WindowGeometry| {
+        [
+            (WINDOW_WIDTH, size(of.width)),
+            (WINDOW_HEIGHT, size(of.height)),
+            (WINDOW_MAXIMIZED, Value::Boolean(of.maximized)),
+        ]
+    };
+    for ((key, value), (_, usual)) in fields(geometry).into_iter().zip(fields(default)) {
+        if value == usual {
+            window.remove(key);
+        } else {
+            window.insert(key.to_owned(), value);
+        }
+    }
+    if !window.is_empty() {
+        table.insert(WINDOW.to_owned(), Value::Table(window));
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Found {
@@ -178,9 +236,10 @@ mod tests {
 
     use toml::{Table, Value};
 
-    use super::{FileKind, Found, Saver, load, render};
+    use super::{FileKind, Found, Saver, load, read_window, render, write_window};
     use crate::memory::MemoryStore;
     use crate::services::{Place, Store};
+    use crate::topics::WindowGeometry;
 
     fn rename_zoom(table: &mut Table) {
         if let Some(zoom) = table.remove("zoom") {
@@ -327,5 +386,38 @@ mod tests {
     #[test]
     fn an_empty_table_is_just_the_version() {
         assert_eq!(render(&TWO, &Table::new()), "version = 2\n");
+    }
+
+    #[test]
+    fn window_geometry_persists_only_non_default_fields_and_ignores_invalid_values() {
+        let mut table = Table::new();
+        assert_eq!(read_window(&table), WindowGeometry::default());
+
+        let custom = WindowGeometry {
+            width: 1440,
+            height: 900,
+            maximized: true,
+        };
+        write_window(custom, &mut table);
+        assert_eq!(read_window(&table), custom);
+        assert_eq!(
+            render(&super::STATE_FILE, &table),
+            "version = 1\n\n[window]\nheight = 900\nmaximized = true\nwidth = 1440\n"
+        );
+
+        // resetting back to defaults clears the written keys while keeping unknown ones
+        table["window"]
+            .as_table_mut()
+            .unwrap()
+            .insert("future".to_owned(), Value::Boolean(true));
+        write_window(WindowGeometry::default(), &mut table);
+        assert_eq!(
+            render(&super::STATE_FILE, &table),
+            "version = 1\n\n[window]\nfuture = true\n"
+        );
+
+        let broken: Table =
+            toml::from_str("[window]\nwidth = 0\nheight = \"tall\"\nmaximized = 1\n").unwrap();
+        assert_eq!(read_window(&broken), WindowGeometry::default());
     }
 }

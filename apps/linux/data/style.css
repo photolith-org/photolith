@@ -1,0 +1,392 @@
+/* SPDX-FileCopyrightText: 2026 Photolith contributors
+   SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* What libadwaita has no class for. Colors come from its variables, which theme.rs and theme.css
+   set; lengths are its own: 3, 6 and 12. */
+
+/* Not the documents behind them: a theme that rounds these shows the frame in the corners. */
+canvas,
+documents stack statuspage > scrolledwindow,
+.drop-area {
+  background-color: var(--theme-surround, var(--view-bg-color));
+}
+
+/* No column takes all of the room: what libadwaita leaves a sidebar at least. */
+documents {
+  min-width: 180px;
+  min-height: 180px;
+}
+
+canvas.keyboard-focus {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
+  outline-offset: -2px;
+}
+
+/* As the image viewer of GNOME shows that a file can be dropped. */
+.drop label {
+  opacity: var(--dim-opacity);
+}
+
+.drop {
+  margin: 12px;
+  border: 2px dashed color-mix(in srgb, currentColor var(--dim-opacity), transparent);
+  border-radius: 12px;
+  color: var(--accent-color);
+  background-color: color-mix(in srgb, var(--accent-bg-color) 8%, transparent);
+}
+
+/* A panel under the title bar and the tabs, like the columns under it: with their shadow on it, and
+   without the closer spacing that libadwaita gives bars which stand together. As high as a control, so
+   that it stays as it is from one tool to the next, with its icon over those of the tools. */
+.tool-options {
+  margin: 3px 0 -3px;
+}
+
+/* The shadow of libadwaita's raised bars, from the inside and at the top alone. */
+.tool-options > .toolbar {
+  min-height: 34px;
+  padding: 6px;
+  box-shadow:
+    inset 0 1px color-mix(in srgb, var(--headerbar-shade-color) 50%, transparent),
+    inset 0 6px 4px -4px color-mix(in srgb, var(--headerbar-shade-color) 50%, transparent);
+}
+
+.tool-options image {
+  min-width: 34px;
+}
+
+/* No shadow on the image: around it the bars have the border of the side panels. */
+.bars {
+  --headerbar-darker-shade-color: var(--sidebar-border-color);
+}
+
+/* While another window is active libadwaita dims all top bars as one, and no side panel. */
+.bars > .top-bar:backdrop > windowhandle {
+  filter: none;
+}
+
+.bars > .top-bar:backdrop headerbar,
+.bars > .top-bar:backdrop tabbar {
+  filter: opacity(0.5);
+  transition: filter 200ms ease-out;
+}
+
+/* Slimmer than a bar of whole controls, as Builder's, and as high without a document. */
+documentstatus {
+  min-height: 24px;
+}
+
+documentstatus > menubutton > button {
+  min-height: 24px;
+  padding: 0 6px;
+}
+
+/* Both sides are one frame, where libadwaita tones the sidebar next to the content down. */
+overlay-split-view > .content-pane {
+  --secondary-sidebar-bg-color: var(--sidebar-bg-color);
+  --secondary-sidebar-fg-color: var(--sidebar-fg-color);
+  --secondary-sidebar-backdrop-color: var(--sidebar-backdrop-color);
+  --secondary-sidebar-shade-color: var(--sidebar-shade-color);
+  --secondary-sidebar-border-color: var(--sidebar-border-color);
+}
+
+/* Above and below the documents, and behind them, as libadwaita draws a sidebar at their sides. */
+documents,
+dockcolumn.top,
+dockcolumn.bottom {
+  background-color: var(--sidebar-bg-color);
+}
+
+dockcolumn.top,
+dockcolumn.bottom {
+  color: var(--sidebar-fg-color);
+  --shade-color: var(--sidebar-shade-color);
+}
+
+documents:backdrop,
+dockcolumn.top:backdrop,
+dockcolumn.bottom:backdrop {
+  background-color: var(--sidebar-backdrop-color);
+  transition: background-color 200ms ease-out;
+}
+
+/* There a border stands already. */
+docksplit > separator.edge {
+  background: none;
+}
+
+/* With a column above or below them the documents have a border of their own, in place of the
+   sidebars'. It lies around the document, whatever its shape, where room is left for it. */
+.parted-start > .sidebar-pane,
+.parted-end > .content-pane .sidebar-pane {
+  box-shadow: none;
+}
+
+.parted-top documents stack scrolledwindow,
+.parted-bottom documents stack scrolledwindow {
+  box-shadow: 0 0 0 1px var(--sidebar-border-color);
+}
+
+.parted-top documents {
+  padding-top: 1px;
+}
+
+.parted-bottom documents {
+  padding-bottom: 1px;
+}
+
+.parted-start documents:dir(ltr),
+.parted-end documents:dir(rtl) {
+  padding-left: 1px;
+}
+
+.parted-end documents:dir(ltr),
+.parted-start documents:dir(rtl) {
+  padding-right: 1px;
+}
+
+docksplit > separator:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 50%, transparent);
+}
+
+/* Between columns, groups of panels, and icons, as libadwaita parts the sections of a sidebar: short
+   of its sides. */
+docksplit.panes > separator.vertical:not(.edge) {
+  margin: 6px 0;
+}
+
+docksplit.panes > separator.horizontal:not(.edge) {
+  margin: 0 6px;
+}
+
+docksplit:not(.panes) > separator.horizontal,
+.divider.horizontal {
+  margin: 6px 0;
+}
+
+docksplit:not(.panes) > separator.vertical,
+.divider.vertical {
+  margin: 0 6px;
+}
+
+.panel-popover {
+  border-spacing: 6px;
+}
+
+.pane {
+  padding: 0 6px 6px;
+}
+
+.pane.horizontal {
+  padding: 6px 6px 6px 0;
+}
+
+.pane.horizontal:dir(rtl) {
+  padding: 6px 0 6px 6px;
+}
+
+/* What parts it from the columns at the sides, on its very ends. */
+.pane.horizontal > separator:last-child:dir(ltr) {
+  margin: 0 -6px 0 6px;
+}
+
+.pane.horizontal > separator:last-child:dir(rtl) {
+  margin: 0 6px 0 -6px;
+}
+
+/* The handle of a column, across its whole width. */
+.grip {
+  min-width: 0;
+  min-height: 0;
+  margin: 1px 0;
+  padding: 5px;
+}
+
+.grip > box {
+  min-width: 24px;
+  min-height: 4px;
+  border-radius: 99px;
+  background-color: color-mix(in srgb, currentColor 25%, transparent);
+}
+
+.horizontal > .grip {
+  margin: 0 1px;
+}
+
+.horizontal > .grip > box {
+  min-width: 4px;
+  min-height: 24px;
+}
+
+dockgroup {
+  border-spacing: 6px;
+}
+
+.strip {
+  border-spacing: 3px;
+}
+
+/* Between the tools, which scroll, and what stays below them. */
+toolstrip.strip {
+  border-spacing: 6px;
+}
+
+/* libadwaita's least width of a sidebar. */
+.panel {
+  min-width: 180px;
+}
+
+/* A panel that is not built yet. */
+.placeholder {
+  padding: 18px;
+  border-spacing: 6px;
+}
+
+/* Narrower than a text button, as several share a column. */
+.tab {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* As in libadwaita's tab bar, so that a tab keeps its width when it comes to the front. */
+.tab,
+.menu-list button {
+  font-weight: normal;
+}
+
+/* What a drag of a part carries, a card with room for its shadow, as libadwaita's dragged tabs. */
+.carried {
+  margin: 25px;
+  border-radius: 9px;
+  background-color: var(--sidebar-bg-color);
+}
+
+.drop-mark.line {
+  min-width: 3px;
+  min-height: 3px;
+  border-radius: 3px;
+  background-color: var(--accent-bg-color);
+}
+
+.drop-mark.group {
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 3px var(--accent-bg-color);
+}
+
+/* The foreground and background colors in the space of one tool, with swap and reset between. */
+.tool-colors {
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.tool-colors button {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  -gtk-icon-size: 12px;
+}
+
+.tool-colors button.swatch {
+  min-width: 18px;
+  min-height: 18px;
+}
+
+/* It shows a color, also while it cannot change it. */
+.tool-colors button.swatch:disabled {
+  filter: none;
+}
+
+.color-tile {
+  border-radius: 4px;
+}
+
+/* A color or a window can be as dark or light as what is around it. */
+.color-tile,
+.preview {
+  outline: 1px solid var(--border-color);
+  outline-offset: -1px;
+}
+
+/* The paddings of a menu and its items. */
+.menu-list {
+  padding: 6px;
+}
+
+.menu-list > entry {
+  margin-bottom: 6px;
+}
+
+.menu-list button {
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+.menu-line {
+  border-spacing: 12px;
+}
+
+/* The choices of a preference, as GNOME's settings show themes and accents. */
+.choices {
+  padding: 6px;
+}
+
+.theme {
+  border-spacing: 12px;
+  padding: 12px 7px 6px;
+}
+
+.theme-button {
+  padding: 3px;
+  border-radius: 9px;
+  background: none;
+  box-shadow: none;
+}
+
+.accent-button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 3px;
+  margin: 6px;
+  border-radius: 50%;
+  background: none;
+  box-shadow: none;
+}
+
+.color-disc {
+  border-radius: 50%;
+}
+
+.preview {
+  border-radius: 6px;
+}
+
+.theme-button:checked,
+.accent-button:checked {
+  box-shadow: 0 0 0 3px var(--accent-bg-color);
+}
+
+/* Around the mark of the one chosen. */
+.theme-button:focus-visible,
+.accent-button:focus-visible {
+  outline-offset: 3px;
+}
+
+@media (prefers-contrast: more) {
+  canvas.keyboard-focus,
+  docksplit > separator:focus-visible {
+    outline-color: color-mix(in srgb, var(--accent-color) 80%, transparent);
+  }
+
+  .tool-options > .toolbar {
+    box-shadow: inset 0 1px var(--border-color);
+  }
+
+  .parted-top documents stack scrolledwindow,
+  .parted-bottom documents stack scrolledwindow {
+    box-shadow: 0 0 0 1px var(--border-color);
+  }
+
+  .grip > box {
+    background-color: currentColor;
+  }
+}

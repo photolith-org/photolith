@@ -23,7 +23,7 @@ fn open_fit_zoom_and_pan() {
     let id = document.0;
     scenario
         .send(&format!(
-            r#"{{"command":"view.resize","document":{id},"width":{WIDTH},"height":{HEIGHT}}}"#
+            r#"{{"command":"view.resize","document":{id},"width":{WIDTH},"height":{HEIGHT},"scale":1.0}}"#
         ))
         .unwrap();
     scenario.settle();
@@ -73,7 +73,9 @@ fn a_corner_and_a_step_scroll_the_view() {
     let document = scenario.active().unwrap();
     let id = document.0;
     for command in [
-        format!(r#"{{"command":"view.resize","document":{id},"width":{WIDTH},"height":{HEIGHT}}}"#),
+        format!(
+            r#"{{"command":"view.resize","document":{id},"width":{WIDTH},"height":{HEIGHT},"scale":1.0}}"#
+        ),
         format!(r#"{{"command":"view.actual-size","document":{id}}}"#),
         format!(r#"{{"command":"view.corner","document":{id},"corner":"bottom-right"}}"#),
         format!(r#"{{"command":"view.step","document":{id},"toward":"up","size":"small"}}"#),

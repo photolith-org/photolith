@@ -27,16 +27,11 @@ handle-stroke = "gray-0"
 selection-light = "gray-100"
 selection-dark = "gray-0"
 
-# Translucent chrome (off by default); popovers and dialogs stay opaque.
-# `base`: ground coverage over glass (minimum integer keeping WCAG AA 4.5:1 over any image).
-# `surface`: additional header/panel coverage over the remainder (~92.5% total).
-[transparency]
-base = 88
-surface = 38
-
 # Neutral gray interface themes (darkest first), mapped onto toolkit color roles.
-# Roles: surround (canvas backdrop), window (chrome ground), header, sidebar (docks/tabs),
-# view (lists/fields/empty state), card, dialog, popover, thumbnail, text, dim (secondary text %).
+# Roles: surround (around the image, and the page without one), window (ground of any window),
+# header (the window's bars), sidebar (tools and panels), view (lists and fields), card, dialog,
+# popover, text, shade (what lies behind a dialog, and a surface's edge), dim (secondary text %),
+# dim-less (the same when the desktop asks for more contrast).
 # Levels match de-tinted libadwaita 1.10 tones; dimmed text is raised to meet WCAG AA.
 
 # Pure black OLED theme with lifted panels and slightly softened white text.
@@ -44,15 +39,16 @@ surface = 38
 mode = "dark"
 surround = "gray-0"
 window = "gray-0"
-header = "gray-0"
+header = "gray-6"
 sidebar = "gray-6"
 view = "gray-0"
 card = "gray-100 6%"
 dialog = "gray-12"
 popover = "gray-12"
-thumbnail = "gray-13"
 text = "gray-90"
+shade = "gray-0 35%"
 dim = 55
+dim-less = 90
 
 # Default dark theme (libadwaita dark lightness levels).
 [theme-dark]
@@ -65,39 +61,43 @@ view = "gray-11"
 card = "gray-100 8%"
 dialog = "gray-23"
 popover = "gray-23"
-thumbnail = "gray-24"
 text = "gray-100"
+shade = "gray-0 25%"
 dim = 60
+dim-less = 90
 
-# Photographic 18% middle-gray surround (L* 50) with darker chrome for AA text contrast.
+# Photographic middle gray around the canvas: 18% lies between tones 49 and 50, and the white text
+# of the page without an image needs 49. Darker chrome for AA text contrast.
 [theme-gray]
 mode = "dark"
-surround = "gray-50"
+surround = "gray-49"
 window = "gray-27"
 header = "gray-32"
 sidebar = "gray-32"
 view = "gray-27"
-card = "gray-100 4%"
+card = "gray-100 7%"
 dialog = "gray-33"
 popover = "gray-33"
-thumbnail = "gray-34"
 text = "gray-100"
+shade = "gray-0 28%"
 dim = 80
+dim-less = 90
 
 # Light theme with a light-gray surround so white images keep visible edges.
 [theme-light]
 mode = "light"
 surround = "gray-87"
 window = "gray-98"
-header = "gray-100"
+header = "gray-93"
 sidebar = "gray-93"
 view = "gray-100"
 card = "gray-100"
 dialog = "gray-98"
 popover = "gray-100"
-thumbnail = "gray-100"
 text = "gray-0 80%"
+shade = "gray-0 7%"
 dim = 70
+dim-less = 90
 
 # Accent palettes (background, foreground on accent, standalone accent text):
 # libadwaita's nine hues.
@@ -252,6 +252,7 @@ light-gray = "gray-50"
 33 = "#4e4e4e"
 34 = "#505050"
 40 = "#5e5e5e"
+49 = "#747474"
 50 = "#777777"
 60 = "#919191"
 70 = "#ababab"

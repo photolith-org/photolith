@@ -92,6 +92,7 @@ messages! {
     CommandDocumentOpen = "command-document-open" {}
     CommandDocumentClose = "command-document-close" {}
     CommandDocumentActivate = "command-document-activate" {}
+    CommandDocumentMove = "command-document-move" {}
     CommandViewZoom = "command-view-zoom" {}
     CommandViewPan = "command-view-pan" {}
     CommandViewScroll = "command-view-scroll" {}
@@ -103,17 +104,17 @@ messages! {
     CommandJobCancel = "command-job-cancel" {}
     CommandPreferenceSet = "command-preference-set" {}
     PreferencesTitle = "preferences-title" {}
+    PreferencesSearch = "preferences-search" {}
+    PreferencesSearchPlaceholder = "preferences-search-placeholder" {}
+    PreferencesNoResults = "preferences-no-results" {}
+    PreferencesNoResultsHint = "preferences-no-results-hint" {}
     PreferenceCategoryAppearance = "preference-category-appearance" {}
     PreferenceCategoryTools = "preference-category-tools" {}
     PreferenceCategoryMemory = "preference-category-memory" {}
     PreferenceTheme = "preference-theme" {}
-    PreferenceThemeAbout = "preference-theme-about" {}
     PreferenceMemoryLimit = "preference-memory-limit" {}
     PreferenceMemoryLimitAbout = "preference-memory-limit-about" {}
     PreferenceAccent = "preference-accent" {}
-    PreferenceAccentAbout = "preference-accent-about" {}
-    PreferenceTransparency = "preference-transparency" {}
-    PreferenceTransparencyAbout = "preference-transparency-about" {}
     PreferenceWheelZoom = "preference-wheel-zoom" {}
     PreferenceWheelZoomAbout = "preference-wheel-zoom-about" {}
     ThemeBlack = "theme-black" {}
@@ -142,9 +143,15 @@ messages! {
     }
     EmptyTitle = "empty-title" {}
     EmptyHint = "empty-hint" {}
+    AboutCopyright = "about-copyright" {}
+    AboutDeveloper = "about-developer" {}
+    OpenTitle = "open-title" {}
+    OpenSupported = "open-supported" {}
+    OpenAll = "open-all" {}
+    OpenDrop = "open-drop" {}
     RegionTools = "region-tools" {}
-    RegionOptions = "region-options" {}
     RegionPanels = "region-panels" {}
+    RegionOptions = "region-options" {}
     RegionStatus = "region-status" {}
     MenuMain = "menu-main" {}
     MenuFile = "menu-file" {}
@@ -510,12 +517,14 @@ messages! {
     DockMenu = "dock-menu" {}
     DockClose = "dock-close" {}
     DockCloseGroup = "dock-close-group" {}
-    DockOneLane = "dock-one-lane" {}
-    DockTwoLanes = "dock-two-lanes" {}
-    DockMore = "dock-more" {}
+    DockOneColumn = "dock-one-column" {}
+    DockTwoColumns = "dock-two-columns" {}
+    DockOneRow = "dock-one-row" {}
+    DockTwoRows = "dock-two-rows" {}
     DockTabs = "dock-tabs" {}
     DockMovePanel = "dock-move-panel" {}
     DockMoveGroup = "dock-move-group" {}
+    DockMoveColumn = "dock-move-column" {}
     DockTabEarlier = "dock-tab-earlier" {}
     DockTabLater = "dock-tab-later" {}
     DockPreviousGroup = "dock-previous-group" {}
@@ -538,7 +547,6 @@ messages! {
     DockColumnSize = "dock-column-size" {}
     DockGroupSize = "dock-group-size" {}
     CommandEnvironmentChange = "command-environment-change" {}
-    CommandViewCover = "command-view-cover" {}
     CommandDockSelect = "command-dock-select" {}
     CommandDockCollapse = "command-dock-collapse" {}
     CommandDockFold = "command-dock-fold" {}
@@ -550,6 +558,7 @@ messages! {
     CommandDockCloseGroup = "command-dock-close-group" {}
     CommandDockShow = "command-dock-show" {}
     CommandDockReset = "command-dock-reset" {}
+    CommandWindowGeometry = "command-window-geometry" {}
     JobOpen = "job-open" {
         name: String,
     }

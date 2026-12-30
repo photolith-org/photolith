@@ -8,6 +8,7 @@
 command-document-open = Open
 command-document-close = Close
 command-document-activate = Switch to Document
+command-document-move = Move Document
 command-view-zoom = Zoom
 command-view-pan = Pan
 command-view-scroll = Scroll
@@ -18,7 +19,6 @@ command-view-corner = Scroll to a Corner
 command-view-fit = Fit on Screen
 command-view-actual-size = Actual Size
 command-view-resize = Resize View
-command-view-cover = Keep View Clear of Bars
 command-job-cancel = Cancel
 command-environment-change = Follow System Settings
 command-dock-select = Show Panel Tab
@@ -32,6 +32,7 @@ command-dock-close = Close Panel
 command-dock-close-group = Close Panel Group
 command-dock-show = Show Panel
 command-dock-reset = Reset Workspace
+command-window-geometry = Remember Window Size
 command-preference-set = Change Preference
 
 ## The window. $name is a document's name.
@@ -40,10 +41,21 @@ app-title = { -app-name }
 window-title = { $name } – { -app-name }
 empty-title = No Image Open
 empty-hint = Open an image to start.
+about-copyright = © 2026 { -app-name } contributors
+about-developer = { -app-name } Contributors
+open-title = Open Images
+# a filter in the choice of files
+open-supported = Supported image formats
+# a filter in the choice of files
+open-all = All files
+# over the window, while files are held over it
+open-drop = Drop Images to Open
 
 ## The menu. An ellipsis means a dialog follows.
 
 menu-main = Main Menu
+# An entry's `access` is the letter of its name that chooses it from the keyboard; without one it
+# gets the first that is free in its menu.
 menu-file = File
 menu-new = New…
 menu-open = Open…
@@ -190,6 +202,7 @@ menu-merge-down = Merge Down
 menu-merge-visible = Merge Visible
 menu-flatten-image = Flatten Image
 menu-type = Type
+    .access = y
 menu-anti-alias = Anti-Alias
 menu-anti-alias-none = None
 menu-anti-alias-sharp = Sharp
@@ -225,6 +238,7 @@ menu-quick-mask = Edit in Quick Mask Mode
 menu-load-selection = Load Selection…
 menu-save-selection = Save Selection…
 menu-filter = Filter
+    .access = t
 menu-raw-development = Raw Development…
 menu-lens-correction = Lens Correction…
 menu-liquify = Liquify…
@@ -276,9 +290,9 @@ menu-reset-workspace = Reset Workspace
 menu-show-options = Options
 menu-show-tools = Tools
 menu-help = Help
-menu-about = About Photolith
+menu-about = About { -app-name }
 
-## The status bar. $percent is the zoom as a percentage, sign included;
+## The zoom and the size of the document. $percent is the zoom as a percentage, sign included;
 ## $width and $height are whole numbers.
 
 # The text of the zoom field, which is typed over to zoom, so the value stands
@@ -289,9 +303,9 @@ status-size = { $width } × { $height } px
 ## Regions of the window, for accessibility.
 
 region-tools = Tools
-region-options = Tool Options
 region-panels = Panels
-region-status = Status Bar
+region-options = Tool Options
+region-status = Document Status
 
 ## Panels.
 
@@ -420,12 +434,15 @@ dock-menu = Panel Menu
 # the panel in front
 dock-close = Close
 dock-close-group = Close Tab Group
-dock-one-lane = Show Tools in One Column
-dock-two-lanes = Show Tools in Two Columns
-dock-more = More Panels
+dock-one-column = Show Tools in One Column
+dock-two-columns = Show Tools in Two Columns
+# the same where the tools lie above or below the documents
+dock-one-row = Show Tools in One Row
+dock-two-rows = Show Tools in Two Rows
 dock-tabs = Panel Tabs
 dock-move-panel = Move Panel
 dock-move-group = Move Tab Group
+dock-move-column = Move Column
 dock-tab-earlier = Earlier in the Tabs
 dock-tab-later = Later in the Tabs
 dock-previous-group = To the Previous Tab Group
@@ -455,20 +472,21 @@ dock-group-size = Tab Group Size
 ## only where the name does not say it.
 
 preferences-title = Preferences
+# verb: toggle button opening the preferences search bar
+preferences-search = Search
+preferences-search-placeholder = Search preferences
+preferences-no-results = No Results Found
+preferences-no-results-hint = Try a different search
 preference-category-appearance = Appearance
 preference-category-tools = Tools
 preference-category-memory = Memory
 preference-theme = Theme
-preference-theme-about = The gray tones of windows and panels. “System” uses your desktop’s own colors and its light or dark setting.
-preference-accent = Accent color
-preference-accent-about = The color of highlighted controls.
-preference-transparency = Transparency effects
-preference-transparency-about = The image shows through the bars and panels around it, blurred.
+preference-accent = Accent Color
 # the mouse wheel zooms the image instead of scrolling it
-preference-wheel-zoom = Zoom with scroll wheel
+preference-wheel-zoom = Zoom with Scroll Wheel
 # two-finger scrolling: on a touchpad; Alt: the keyboard's Alt key
 preference-wheel-zoom-about = The wheel and two-finger scrolling zoom; with Alt held, they scroll.
-preference-memory-limit = Memory limit
+preference-memory-limit = Memory Limit
 preference-memory-limit-about = How much of this computer’s memory { -app-name } may use for documents, in percent.
 
 ## Values of the theme and accent preferences.

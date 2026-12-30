@@ -6,6 +6,7 @@
 use std::fmt;
 
 use crate::text::{Bytes, Message};
+use crate::topics::NoticeKind;
 
 /// Application error: [`fmt::Display`] formats for logs; [`Error::message`] formats for users.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +62,15 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether this error is a recoverable notice or an unexpected core defect.
+    #[must_use]
+    pub const fn kind(&self) -> NoticeKind {
+        match self {
+            Self::Defect { .. } => NoticeKind::Fatal,
+            _ => NoticeKind::Brief,
+        }
+    }
+
     /// Builds the localized user-facing [`Message`], referencing `log` path for defects.
     #[must_use]
     pub fn message(&self, log: &str) -> Message {
@@ -121,6 +131,7 @@ mod tests {
     use super::Error;
     use crate::catalog::Catalog;
     use crate::text::Bytes;
+    use crate::topics::NoticeKind;
 
     #[test]
     fn the_user_is_told_what_happened_and_the_log_is_told_why() {
@@ -147,6 +158,24 @@ mod tests {
         assert_eq!(told.id(), "error-defect");
         assert!(told.as_str().contains("/logs/app.log"));
         assert!(!told.as_str().contains("disagree"));
+    }
+
+    #[test]
+    fn a_defect_is_fatal_and_recoverable_errors_are_brief() {
+        assert_eq!(
+            Error::Defect {
+                detail: "broken".to_owned()
+            }
+            .kind(),
+            NoticeKind::Fatal
+        );
+        assert_eq!(
+            Error::Unrecognized {
+                name: "notes.txt".to_owned()
+            }
+            .kind(),
+            NoticeKind::Brief
+        );
     }
 
     #[test]

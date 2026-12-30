@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<interface>
+  <template class="PhotolithDockColumn" parent="AdwBin">
+    <property name="child">
+      <object class="GtkPopoverBin" id="context">
+        <property name="handle-input">true</property>
+        <property name="child">
+          <object class="GtkBox" id="pane">
+            <property name="accessible-role">group</property>
+            <style>
+              <class name="pane"/>
+            </style>
+            <child>
+              <object class="GtkButton" id="grip">
+                <property name="focus-on-click">false</property>
+                <property name="child">
+                  <!-- the mark that libadwaita's bottom sheet has for what can be dragged -->
+                  <object class="GtkBox">
+                    <property name="halign">center</property>
+                    <property name="valign">center</property>
+                  </object>
+                </property>
+                <style>
+                  <class name="flat"/>
+                  <class name="grip"/>
+                </style>
+              </object>
+            </child>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+</interface>

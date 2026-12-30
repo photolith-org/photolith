@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Viewport projection: zoom, pan, margins, and screen-tile grids.
+//! Viewport projection: zoom, pan, and screen-tile grids.
 
 use std::ops::{Range, RangeInclusive};
 
 use photolith_document::CanvasSize;
 use photolith_pixels::{Point, Rect, Space};
 
-use crate::glass::GLASS_MARGIN;
 use crate::mip::level_size;
 
 /// Viewport device-pixel space: origin at top-left, +x right, +y down.
@@ -34,11 +33,7 @@ const MAX_EXTENT: u32 = 1 << 30;
 /// tiles and half a 4K screen's width, so a fitted canvas is enlarged at most twice.
 pub const BASE_EXTENT: u32 = 2048;
 
-/// Longest side of the glass in its own pixels. Chosen: a soft wash when stretched,
-/// and small enough to blur once per document.
-pub const GLASS_EXTENT: u32 = 128;
-
-/// Minimum canvas overlap kept inside the clear viewport when panning, in device pixels.
+/// Minimum canvas overlap kept inside the viewport when panning, in device pixels.
 const KEPT_IN_VIEW: u32 = 32;
 
 /// `value`, a whole number of pixels, as an `i32`.
@@ -140,29 +135,10 @@ pub struct ViewportSize {
     pub height: u32,
 }
 
-/// Edge insets occluded by floating UI in device pixels.
-///
-/// Fit and scrollbar calculations use the uncovered area; panning may move the canvas beneath margins.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Margins {
-    /// Top inset in device pixels.
-    pub top: u32,
-    /// Bottom inset in device pixels.
-    pub bottom: u32,
-    /// Left inset in device pixels.
-    pub left: u32,
-    /// Right inset in device pixels.
-    pub right: u32,
-}
-
-impl Margins {
-    /// Zero insets on all edges.
-    pub const NONE: Self = Self {
-        top: 0,
-        bottom: 0,
-        left: 0,
-        right: 0,
-    };
+impl ViewportSize {
+    fn sides(self) -> [f64; 2] {
+        [f64::from(self.width), f64::from(self.height)]
+    }
 }
 
 /// Scrollbar axis metrics in zoomed device pixels relative to the canvas start edge.
@@ -311,15 +287,6 @@ impl ScreenGrid {
             canvas,
             kind: Kind::Base(base_level(canvas)),
         }
-    }
-
-    /// Single-tile glass grid fitting `canvas` inside [`GLASS_EXTENT`] without enlarging it.
-    #[must_use]
-    pub fn glass(canvas: CanvasSize) -> Self {
-        let longest = canvas.width().max(canvas.height());
-        let factor = (f64::from(GLASS_EXTENT) / f64::from(longest)).min(1.0);
-        let zoom = Zoom::clamped(factor).unwrap_or(Zoom::MIN);
-        Self::exact(canvas, zoom, Phase::default())
     }
 
     /// All tile coordinates in row-major order.
@@ -497,12 +464,11 @@ pub fn moving_level(canvas: CanvasSize, zoom: Zoom, held: Option<u32>) -> u32 {
 }
 
 /// Validated viewport state: zoom is in range and at least a strip of the canvas
-/// overlaps the uncovered viewport area.
+/// overlaps the viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     canvas: CanvasSize,
     viewport: ViewportSize,
-    margins: Margins,
     zoom: Zoom,
     /// Canvas top-left in viewport device pixels; kept fractional so sub-pixel pans accumulate.
     x: f64,
@@ -513,31 +479,18 @@ impl View {
     /// Fits and centers `canvas` inside `viewport`.
     #[must_use]
     pub fn fit(canvas: CanvasSize, viewport: ViewportSize) -> Self {
-        Self::fit_clear_of(canvas, viewport, Margins::NONE)
-    }
-
-    /// Fits and centers `canvas` inside the uncovered area of `viewport`.
-    #[must_use]
-    pub fn fit_clear_of(canvas: CanvasSize, viewport: ViewportSize, margins: Margins) -> Self {
-        let clear = Clear::of(viewport, margins);
-        let across = clear.width / f64::from(canvas.width());
-        let down = clear.height / f64::from(canvas.height());
+        let [width, height] = viewport.sides();
+        let across = width / f64::from(canvas.width());
+        let down = height / f64::from(canvas.height());
         let zoom = Zoom::clamped(across.min(down)).unwrap_or(Zoom::ACTUAL);
         let unplaced = Self {
             canvas,
             viewport,
-            margins,
             zoom: zoom.limited_to(canvas),
             x: 0.0,
             y: 0.0,
         };
-        unplaced.centered_in(clear)
-    }
-
-    /// Updates occluded margins, clamping pan so part of the canvas remains visible.
-    #[must_use]
-    pub fn covered(self, margins: Margins) -> Self {
-        Self { margins, ..self }.kept_in_view()
+        unplaced.centered()
     }
 
     /// Current zoom level.
@@ -605,14 +558,11 @@ impl View {
         }
     }
 
-    /// Center of the uncovered viewport area in device pixels.
+    /// Center of the viewport in device pixels.
     #[must_use]
     pub fn center(&self) -> Spot {
-        let clear = self.clear();
-        Spot {
-            x: clear.left + clear.width / 2.0,
-            y: clear.top + clear.height / 2.0,
-        }
+        let [x, y] = self.viewport.sides().map(|side| side / 2.0);
+        Spot { x, y }
     }
 
     /// Translates the canvas by `(right, down)` device pixels, clamped to keep it reachable.
@@ -650,13 +600,13 @@ impl View {
         Self { viewport, ..self }.kept_in_view()
     }
 
-    /// Horizontal and vertical scrollbar spans for the uncovered viewport area.
+    /// Horizontal and vertical scrollbar spans.
     #[must_use]
     pub fn spans(&self) -> [Span; 2] {
         let extent = self.extent();
-        let clear = self.clear();
-        let span = |corner: f64, canvas: u32, start: f64, length: f64| {
-            let position = start - corner;
+        let [width, height] = self.viewport.sides();
+        let span = |corner: f64, canvas: u32, length: f64| {
+            let position = 0.0 - corner;
             Span {
                 start: position.min(0.0),
                 end: (position + length).max(f64::from(canvas)),
@@ -665,92 +615,87 @@ impl View {
             }
         };
         [
-            span(self.x, extent.width(), clear.left, clear.width),
-            span(self.y, extent.height(), clear.top, clear.height),
+            span(self.x, extent.width(), width),
+            span(self.y, extent.height(), height),
         ]
     }
 
     /// Sets scroll offsets `(across, down)` in [`View::spans`] coordinates, clamped into view.
     #[must_use]
     pub fn scrolled_to(self, across: f64, down: f64) -> Self {
-        let clear = self.clear();
         Self {
-            x: clear.left - across,
-            y: clear.top - down,
+            x: -across,
+            y: -down,
             ..self
         }
         .kept_in_view()
     }
 
-    /// Shows the canvas's top-left corner in the uncovered area's, along each axis on which the
-    /// canvas is longer than that area; along the others the view stays.
+    /// Shows the canvas's top-left corner in the viewport's, along each axis on which the
+    /// canvas is longer than it; along the others the view stays.
     #[must_use]
     pub fn at_start(self) -> Self {
-        self.placed_where_longer([0.0; 2], |axis, _| axis.start)
+        self.placed_where_longer([0.0; 2], |_, _| 0.0)
     }
 
-    /// Shows the canvas's bottom-right corner in the uncovered area's, along each axis on which
-    /// the canvas is longer than that area; along the others the view stays.
+    /// Shows the canvas's bottom-right corner in the viewport's, along each axis on which
+    /// the canvas is longer than it; along the others the view stays.
     #[must_use]
     pub fn at_end(self) -> Self {
         self.placed_where_longer([0.0; 2], |axis, _| axis.end)
     }
 
     /// Translates the canvas by `(right, down)` device pixels, but not past where its edge meets
-    /// the uncovered area's, nor further out than it already lies; along an axis on which the
-    /// canvas fits that area, the view stays.
+    /// the viewport's, nor further out than it already lies; along an axis on which the
+    /// canvas fits it, the view stays.
     #[must_use]
     pub fn stepped(self, right: f64, down: f64) -> Self {
         self.placed_where_longer([right, down], |axis, by| {
-            (axis.now + by).clamp(axis.now.min(axis.end), axis.now.max(axis.start))
+            (axis.now + by).clamp(axis.now.min(axis.end), axis.now.max(0.0))
         })
     }
 
-    /// Places the canvas along each axis on which it is longer than the uncovered area, with
+    /// Places the canvas along each axis on which it is longer than the viewport, with
     /// that axis's share of `by`; the other axes keep their exact position. Any place between
     /// the axis's start and end, or between either and where the canvas lies now, keeps it in view.
     fn placed_where_longer(self, by: [f64; 2], place: impl Fn(Overflowing, f64) -> f64) -> Self {
         let extent = self.extent();
-        let clear = self.clear();
-        let along = |now: f64, canvas: u32, start: f64, length: f64, by: f64| {
-            let overflow = f64::from(canvas) - length;
-            if overflow > 0.0 {
-                let end = start - overflow;
-                place(Overflowing { now, start, end }, by)
+        let [width, height] = self.viewport.sides();
+        let along = |now: f64, canvas: u32, length: f64, by: f64| {
+            let end = length - f64::from(canvas);
+            if end < 0.0 {
+                place(Overflowing { now, end }, by)
             } else {
                 now
             }
         };
         Self {
-            x: along(self.x, extent.width(), clear.left, clear.width, by[0]),
-            y: along(self.y, extent.height(), clear.top, clear.height, by[1]),
+            x: along(self.x, extent.width(), width, by[0]),
+            y: along(self.y, extent.height(), height, by[1]),
             ..self
         }
     }
 
-    fn clear(&self) -> Clear {
-        Clear::of(self.viewport, self.margins)
-    }
-
-    fn centered_in(self, clear: Clear) -> Self {
+    fn centered(self) -> Self {
         let extent = self.extent();
+        let [width, height] = self.viewport.sides();
         Self {
-            x: clear.left + (clear.width - f64::from(extent.width())) / 2.0,
-            y: clear.top + (clear.height - f64::from(extent.height())) / 2.0,
+            x: (width - f64::from(extent.width())) / 2.0,
+            y: (height - f64::from(extent.height())) / 2.0,
             ..self
         }
     }
 
     fn kept_in_view(self) -> Self {
         let extent = self.extent();
-        let clear = self.clear();
-        let held = |position: f64, canvas: u32, start: f64, length: f64| {
+        let [width, height] = self.viewport.sides();
+        let held = |position: f64, canvas: u32, length: f64| {
             let kept = f64::from(KEPT_IN_VIEW.min(canvas)).min(length);
-            start + (position - start).clamp(kept - f64::from(canvas), length - kept)
+            position.clamp(kept - f64::from(canvas), length - kept)
         };
         Self {
-            x: held(self.x, extent.width(), clear.left, clear.width),
-            y: held(self.y, extent.height(), clear.top, clear.height),
+            x: held(self.x, extent.width(), width),
+            y: held(self.y, extent.height(), height),
             ..self
         }
     }
@@ -966,66 +911,16 @@ impl Placement {
         };
         (!placed.clip.is_empty()).then_some(placed)
     }
-
-    /// Stretched draw rectangle in viewport device pixels for the blurred glass texture,
-    /// including its [`GLASS_MARGIN`] bleed.
-    #[must_use]
-    pub fn glass_area(&self, glass: &ScreenGrid) -> Area {
-        let canvas = self.canvas;
-        let (width, height) = (f64::from(canvas.width()), f64::from(canvas.height()));
-        let inner = glass.extent();
-        let margin = f64::from(GLASS_MARGIN);
-        let across = width / f64::from(inner.width()) * margin;
-        let down = height / f64::from(inner.height()) * margin;
-        Area {
-            x: f64::from(canvas.left()) - across,
-            y: f64::from(canvas.top()) - down,
-            width: width + 2.0 * across,
-            height: height + 2.0 * down,
-        }
-    }
 }
 
-/// Where the canvas starts along an axis on which it is longer than the uncovered area, in
+/// Where the canvas starts along an axis on which it is longer than the viewport, in
 /// viewport device pixels.
 #[derive(Clone, Copy)]
 struct Overflowing {
     /// Now.
     now: f64,
-    /// When its start meets the area's: the furthest toward the end of the axis.
-    start: f64,
-    /// When its end meets the area's: the furthest toward the start of the axis.
+    /// When its end meets the viewport's; its start meets the viewport's at 0.
     end: f64,
-}
-
-#[derive(Clone, Copy)]
-struct Clear {
-    left: f64,
-    top: f64,
-    width: f64,
-    height: f64,
-}
-
-impl Clear {
-    fn of(viewport: ViewportSize, margins: Margins) -> Self {
-        let across = margins.left.saturating_add(margins.right);
-        let down = margins.top.saturating_add(margins.bottom);
-        // Ignore margins on an axis if they leave no space, so fit stays usable.
-        let (left, width) = match viewport.width.checked_sub(across) {
-            Some(width) if width > 0 => (margins.left, width),
-            _ => (0, viewport.width),
-        };
-        let (top, height) = match viewport.height.checked_sub(down) {
-            Some(height) if height > 0 => (margins.top, height),
-            _ => (0, viewport.height),
-        };
-        Self {
-            left: f64::from(left),
-            top: f64::from(top),
-            width: f64::from(width),
-            height: f64::from(height),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1034,8 +929,8 @@ mod tests {
     use photolith_pixels::{Point, Rect};
 
     use super::{
-        Area, GUTTER, Margins, Phase, Placed, ScreenGrid, ScreenTileCoord, Spot, View,
-        ViewportSize, Zoom, moving_level,
+        Area, GUTTER, Phase, Placed, ScreenGrid, ScreenTileCoord, Spot, View, ViewportSize, Zoom,
+        moving_level,
     };
 
     fn canvas(width: u32, height: u32) -> CanvasSize {
@@ -1123,28 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn fit_keeps_clear_of_the_covered_margins() {
-        let margins = Margins {
-            top: 100,
-            bottom: 100,
-            left: 0,
-            right: 200,
-        };
-        // the clear part is 800 by 800 from (0, 100)
-        let view = View::fit_clear_of(canvas(400, 200), viewport(1000, 1000), margins);
-        assert_eq!(view.zoom(), zoom(2.0));
-        assert_eq!(view.origin(), Point::new(0, 300));
-        // margins that cover everything are ignored
-        let all = Margins {
-            top: 600,
-            bottom: 600,
-            ..Margins::NONE
-        };
-        let view = View::fit_clear_of(canvas(400, 200), viewport(800, 800), all);
-        assert_eq!(view.origin(), Point::new(0, 200));
-    }
-
-    #[test]
     fn fit_in_a_viewport_without_size_is_the_smallest_zoom() {
         assert_eq!(
             View::fit(canvas(400, 200), viewport(0, 0)).zoom(),
@@ -1208,24 +1081,16 @@ mod tests {
     }
 
     #[test]
-    fn under_a_bar_the_start_and_the_end_leave_an_axis_the_canvas_fits_on_exactly() {
-        // worked out again under 80 pixels of bar, 0.3 would come back as 0.29999999999999716
+    fn the_start_and_the_end_leave_an_axis_the_canvas_fits_on_exactly() {
         let view = View {
             canvas: canvas(1000, 300),
             viewport: viewport(500, 400),
-            margins: Margins {
-                top: 80,
-                left: 60,
-                right: 40,
-                ..Margins::NONE
-            },
             zoom: Zoom::ACTUAL,
             x: -100.0,
             y: 0.3,
         };
-        // across, 400 of the 1000 show between the bars at 60 and 460
-        assert_eq!(view.at_start(), View { x: 60.0, ..view });
-        assert_eq!(view.at_end(), View { x: -540.0, ..view });
+        assert_eq!(view.at_start(), View { x: 0.0, ..view });
+        assert_eq!(view.at_end(), View { x: -500.0, ..view });
     }
 
     #[test]
@@ -1284,25 +1149,16 @@ mod tests {
     }
 
     #[test]
-    fn with_margins_the_clear_part_is_what_scrolls_and_keeps_the_canvas() {
-        // 100 covered at the left, 50 at the top of a 500x400 viewport
-        let margins = Margins {
-            top: 50,
-            left: 100,
-            ..Margins::NONE
-        };
-        let view = actual_size_at(canvas(1000, 800), viewport(500, 400), 0.0, 0.0).covered(margins);
+    fn a_view_scrolls_from_corner_to_corner_and_keeps_some_of_the_canvas() {
+        let view = actual_size_at(canvas(1000, 800), viewport(500, 400), 0.0, 0.0);
         let [across, down] = view.spans();
-        assert!((across.page - 400.0).abs() < 1e-9);
-        assert!((down.page - 350.0).abs() < 1e-9);
-        // at the start, the canvas's corner meets the clear part's
-        assert_eq!(view.scrolled_to(0.0, 0.0).origin(), Point::new(100, 50));
-        // at the end, its far edges meet the clear part's
+        assert!((across.page - 500.0).abs() < 1e-9);
+        assert!((down.page - 400.0).abs() < 1e-9);
+        assert_eq!(view.scrolled_to(0.0, 0.0).origin(), Point::new(0, 0));
         let end = view.scrolled_to(across.end - across.page, down.end - down.page);
         assert_eq!(end.origin(), Point::new(500 - 1000, 400 - 800));
-        // panned away, some of it stays in the clear part
         assert_eq!(view.panned(9000.0, 0.0).origin().x, 500 - 32);
-        assert_eq!(view.panned(-9000.0, 0.0).origin().x, 100 + 32 - 1000);
+        assert_eq!(view.panned(-9000.0, 0.0).origin().x, 32 - 1000);
     }
 
     #[test]
@@ -1496,23 +1352,6 @@ mod tests {
         assert_eq!(level(0.01, None), 3);
         assert_eq!(level(4.0, Some(0)), 0);
         assert_eq!(level(4.0, None), 0);
-    }
-
-    #[test]
-    fn the_glass_covers_the_canvas_and_its_blur_margin() {
-        let size = canvas(640, 320);
-        let glass = ScreenGrid::glass(size);
-        let view = actual_size_at(size, viewport(1000, 1000), 100.0, 50.0);
-        // 640x320 maps to 128x64 (5x); 6px glass margin = 30 device px per side.
-        assert_eq!(
-            view.placement(None).glass_area(&glass),
-            Area {
-                x: 70.0,
-                y: 20.0,
-                width: 700.0,
-                height: 380.0,
-            }
-        );
     }
 
     #[test]

@@ -11,8 +11,8 @@ use std::sync::Arc;
 use photolith_app::memory::{ManualClock, MemoryFiles, MemoryStore};
 use photolith_app::{
     App, ColumnId, Command, Corner, DockItem, DockPlace, DocumentId, Environment, FileToken, Fold,
-    GroupId, JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, SizeChange, Step,
-    StepSize, Stepper, Topic, Toward, Way, ZoomChange,
+    GroupId, JobId, JobState, Panel, Position, PreferenceValue, Rejection, Setup, Step, StepSize,
+    Stepper, Topic, Toward, ZoomChange,
 };
 
 fn png() -> Vec<u8> {
@@ -82,22 +82,18 @@ fn bad_dock() -> Vec<(Command, Rejection)> {
             Rejection::UnknownColumn { column },
         ),
         (
-            Command::DockResizeColumn {
-                column,
-                change: SizeChange::To { size: 300 },
-            },
+            Command::DockResizeColumn { column, size: 300 },
             Rejection::UnknownColumn { column },
         ),
         (
-            Command::DockResizeGroup {
-                group,
-                change: SizeChange::Step {
-                    way: Way::Larger,
-                    most: 600,
-                },
-            },
+            Command::DockResizeGroup { group, size: 300 },
             Rejection::UnknownGroup { group },
         ),
+        (
+            Command::DockResizeColumn { column, size: 0 },
+            number("size"),
+        ),
+        (Command::DockResizeGroup { group, size: 0 }, number("size")),
         (
             Command::DockMove {
                 item: DockItem::Panel {
@@ -130,6 +126,13 @@ fn unknown_targets() -> Vec<(Command, Rejection)> {
         (Command::DocumentClose { document: missing }, unknown()),
         (Command::DocumentActivate { document: missing }, unknown()),
         (
+            Command::DocumentMove {
+                document: missing,
+                index: 0,
+            },
+            unknown(),
+        ),
+        (
             Command::ViewStep {
                 document: missing,
                 toward: Toward::Down,
@@ -151,13 +154,7 @@ fn unknown_targets() -> Vec<(Command, Rejection)> {
                 document: missing,
                 width: 10,
                 height: 10,
-            },
-            unknown(),
-        ),
-        (
-            Command::ViewCover {
-                document: missing,
-                covered: photolith_app::Covered::default(),
+                scale: 1.0,
             },
             unknown(),
         ),
@@ -209,6 +206,23 @@ fn bad_numbers(document: DocumentId) -> Vec<(Command, Rejection)> {
             },
             number("across, down"),
         ),
+        (
+            Command::ViewResize {
+                document,
+                width: 10,
+                height: 10,
+                scale: 0.0,
+            },
+            number("scale"),
+        ),
+        (
+            Command::WindowGeometry {
+                width: 0,
+                height: 600,
+                maximized: false,
+            },
+            number("width, height"),
+        ),
     ]
 }
 
@@ -216,10 +230,6 @@ fn bad_settings() -> Vec<(Command, Rejection)> {
     let set = |key: &str, value| Command::PreferenceSet {
         key: key.to_owned(),
         value,
-    };
-    let environment = Environment {
-        text_scale: -1.0,
-        ..Environment::default()
     };
     vec![
         (
@@ -233,10 +243,6 @@ fn bad_settings() -> Vec<(Command, Rejection)> {
             Rejection::BadPreferenceValue {
                 key: "memory.limit".to_owned(),
             },
-        ),
-        (
-            Command::EnvironmentChange { environment },
-            number("text_scale"),
         ),
     ]
 }
@@ -278,7 +284,13 @@ fn every_bad_command_is_turned_down_with_its_reason_and_changes_nothing() {
 }
 
 /// Commands whose inputs are always valid at dispatch time.
-const ALWAYS_TAKEN: [&str; 4] = ["dock.lanes", "dock.reset", "dock.show", "document.open"];
+const ALWAYS_TAKEN: [&str; 5] = [
+    "dock.lanes",
+    "dock.reset",
+    "dock.show",
+    "document.open",
+    "environment.change",
+];
 
 #[test]
 fn the_table_covers_every_command_that_can_be_wrong() {

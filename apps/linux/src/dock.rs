@@ -1,11 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Dock columns around the document stage (tools, open panel groups, and
-//! icon-folded columns).
+//! The dock: the documents, and around them columns of panels and tools.
+//!
+//! The core says what stands where, in reading order. The columns at each side stand in one of
+//! libadwaita's sidebars, those above and below with the documents between the two; [`Split`] gives
+//! each its room, and GTK mirrors the rest.
 
+mod column;
 mod drag;
-mod resize;
+mod group;
+mod split;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -13,37 +18,30 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use adw::prelude::*;
-use gtk::{glib, graphene};
 use photolith::{
-    Bounds, ColumnBounds, ColumnEntry, ColumnId, ColumnShape, Command, DockItem, DockSizes,
-    DockWords, Fold, GroupEntry, GroupId, GroupShape, Holds, Lanes, LayoutState, Panel, PanelEntry,
-    StageShape, TabGap, TabRow, Text, Toggle,
+    ColumnEntry, ColumnId, DockItem, GroupEntry, GroupId, Holds, LayoutState, Panel, ToolsState,
 };
 
+use self::column::Column;
 use self::drag::Drag;
-pub(crate) use self::drag::Mark;
-use self::resize::{Handle, Steps};
-use crate::bridge;
-use crate::canvas::narrow;
-use crate::context;
-use crate::groups::GroupsLayout;
+use self::group::Group;
+use self::split::{Role, Sizing, Split};
+use crate::documents::Documents;
 use crate::icon;
-use crate::menu::PartMenu;
-use crate::metrics::{GAP, PADDING};
-use crate::stage::{Column, Docks, Stage};
-use crate::style::class;
-use crate::tabs::Tabs;
-use crate::toolstrip::ToolStrip;
+use crate::tools::ToolStrip;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Flank {
+/// The side of the documents a column stands on.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Side {
+    #[default]
     Start,
     End,
     Top,
     Bottom,
 }
 
-impl Flank {
+impl Side {
+    /// The way its columns run.
     fn runs(self) -> gtk::Orientation {
         match self {
             Self::Start | Self::End => gtk::Orientation::Vertical,
@@ -51,11 +49,17 @@ impl Flank {
         }
     }
 
-    fn after_documents(self) -> bool {
-        matches!(self, Self::End | Self::Bottom)
+    /// Its style class.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
     }
 
-    /// The side of the screen the documents are on. GTK's popovers do not mirror theirs.
+    /// The way on the screen to the documents. GTK's popovers do not mirror theirs.
     fn toward_documents(self) -> gtk::PositionType {
         let mirrored = gtk::Widget::default_direction() == gtk::TextDirection::Rtl;
         match (self, mirrored) {
@@ -67,847 +71,251 @@ impl Flank {
     }
 }
 
-fn across(orientation: gtk::Orientation) -> gtk::Orientation {
-    match orientation {
-        gtk::Orientation::Vertical => gtk::Orientation::Horizontal,
-        _ => gtk::Orientation::Vertical,
-    }
-}
-
-struct GroupView {
-    tabs: Rc<Tabs>,
-    pages: gtk::Stack,
-    front: Rc<Cell<Panel>>,
-    collapsed: Rc<Cell<bool>>,
-    widget: gtk::Box,
-    button: gtk::MenuButton,
-    menu: PartMenu,
-    place: (GroupsLayout, usize),
-    handle: Option<gtk::Separator>,
-}
-
-struct ColumnView {
-    widget: gtk::Overlay,
-    handle: gtk::Widget,
-    layout: GroupsLayout,
-    runs: gtk::Orientation,
-}
-
-struct IconView {
-    button: gtk::MenuButton,
-    menu: PartMenu,
-}
-
-struct BarView {
-    button: gtk::Button,
-    menu: PartMenu,
-}
-
-#[derive(Clone, Copy)]
-enum Focus {
-    Panel(Panel),
-    Column(ColumnId),
-}
-
 pub(crate) struct Dock {
-    stage: Rc<Stage>,
-    tools: Rc<ToolStrip>,
-    /// Retained across dock rebuilds so panel state survives layout changes.
-    contents: RefCell<HashMap<Panel, Content>>,
-    /// Normalized structural snapshot used to skip unnecessary rebuilds.
-    built: RefCell<Option<LayoutState>>,
-    groups: RefCell<HashMap<GroupId, GroupView>>,
-    columns: RefCell<HashMap<ColumnId, ColumnView>>,
-    icons: RefCell<HashMap<Panel, IconView>>,
-    bars: RefCell<HashMap<ColumnId, BarView>>,
-    drag: Rc<Drag>,
-    placed: Rc<RefCell<Vec<(ColumnId, gtk::Widget)>>>,
+    /// The window's content, under the mark of where a dragged part lands.
+    over: gtk::Overlay,
+    /// Everything between the window's bars and its foot.
+    area: adw::OverlaySplitView,
+    start: Split,
+    end: Split,
+    /// The documents, and the columns above and below them.
+    middle: Split,
+    documents: Documents,
+    tools: ToolStrip,
+    // Kept by what they show, so that a part that moves keeps its state.
+    columns: RefCell<HashMap<ColumnId, Column>>,
+    groups: RefCell<HashMap<GroupId, Group>>,
+    panels: RefCell<HashMap<Panel, gtk::Widget>>,
+    layout: RefCell<Arc<LayoutState>>,
+    /// The way the parts were built to read.
+    direction: Cell<gtk::TextDirection>,
+    drag: Drag,
 }
 
 impl Dock {
-    pub(crate) fn new(stage: Rc<Stage>, tools: Rc<ToolStrip>, mark: Mark) -> Self {
-        let dock = Self {
-            stage,
-            tools,
-            contents: RefCell::default(),
-            built: RefCell::default(),
-            groups: RefCell::default(),
+    /// Puts the dock into the sidebars and the content of `start` and of `end`, which is within it,
+    /// both in `over` in the `window`.
+    pub(crate) fn new(
+        window: &impl IsA<gtk::Window>,
+        over: &gtk::Overlay,
+        start: &adw::OverlaySplitView,
+        end: &adw::OverlaySplitView,
+    ) -> Rc<Self> {
+        let middle = Split::middle();
+        end.set_content(Some(&middle));
+        let dock = Rc::new(Self {
+            over: over.clone(),
+            area: start.clone(),
+            start: Split::side(Role::Start, start, &middle),
+            end: Split::side(Role::End, end, &middle),
+            middle,
+            documents: Documents::default(),
+            tools: ToolStrip::default(),
             columns: RefCell::default(),
-            icons: RefCell::default(),
-            bars: RefCell::default(),
-            drag: Rc::new(Drag::new(mark)),
-            placed: Rc::default(),
-        };
-        for area in dock.stage.under_pointer() {
-            dock.on_stage(&area);
-        }
+            groups: RefCell::default(),
+            panels: RefCell::default(),
+            layout: RefCell::default(),
+            direction: Cell::new(gtk::TextDirection::None),
+            drag: Drag::default(),
+        });
+        dock.takes_drops(window.upcast_ref());
         dock
     }
 
-    /// Registers a non-column stage region as a drop target in stage coordinates.
-    fn on_stage(&self, area: &impl IsA<gtk::Widget>) {
-        area.add_css_class(class::DROP_AREA);
-        // Weak ref avoids a cycle because `area` lives inside `self.stage`.
-        let (stage, placed) = (Rc::downgrade(&self.stage), Rc::clone(&self.placed));
-        self.drag
-            .target(area, self.stage.widget(), move |layout, _, pointer| {
-                let stage = stage.upgrade()?;
-                let space = stage.widget();
-                let columns = placed
-                    .borrow()
-                    .iter()
-                    .filter_map(|(column, widget)| {
-                        Some(ColumnBounds {
-                            column: *column,
-                            bounds: measured(widget.compute_bounds(space)?, space),
-                        })
-                    })
-                    .collect();
-                let shape = StageShape {
-                    documents: measured(stage.documents(), space),
-                    columns,
-                };
-                layout.landing_on_stage(&shape, f64::from(GAP), pointer)
-            });
+    pub(crate) fn documents(&self) -> &Documents {
+        &self.documents
     }
 
-    pub(crate) fn connect_settled(&self, settled: impl Fn() + 'static) {
-        self.drag.connect_settled(settled);
+    pub(crate) fn show_tools(&self, state: &ToolsState) {
+        self.tools.show(state);
     }
 
-    /// Structural changes rebuild and restore focus; fronts, collapses, sizes, and menus update in place.
-    pub(crate) fn show(&self, layout: &Arc<LayoutState>) {
-        // Defer rebuilds until drag ends so the drag source widget stays alive.
+    pub(crate) fn show(self: &Rc<Self>, layout: &Arc<LayoutState>) {
+        // GTK ends a drag whose source goes, so a change waits for its end.
         if self.drag.active() {
             return;
         }
-        self.drag.set_layout(Arc::clone(layout));
-        let shape = shape(layout);
-        if self.built.borrow().as_ref() != Some(&shape) {
-            let focus = self.focus();
-            self.rebuild(layout);
-            self.built.replace(Some(shape));
-            if let Some(focus) = focus {
-                self.grab(focus);
-            }
+        let old = self.layout.replace(Arc::clone(layout));
+        let focus = self.over.root().and_then(|root| root.focus());
+        let part = focus.as_ref().and_then(Self::part_at);
+        let direction = gtk::Widget::default_direction();
+        let turned = self.direction.replace(direction) != direction;
+        if turned || old.words != layout.words {
+            // Another language or way of reading changes every part.
+            self.columns.take();
+            self.groups.take();
+            self.panels.take();
         }
-        for column in all_columns(layout) {
-            if let Some(bar) = self.bars.borrow().get(&column.id) {
-                bar.menu.show(&column.menu);
-            }
-            let Holds::Panels { size, groups, .. } = &column.holds else {
-                continue;
-            };
-            for panel in groups.iter().flat_map(|group| &group.panels) {
-                if let Some(icon) = self.icons.borrow().get(&panel.panel) {
-                    icon.menu.show(&panel.menu);
-                }
-            }
-            if let Some(view) = self.columns.borrow().get(&column.id) {
-                match view.runs {
-                    gtk::Orientation::Vertical => view.widget.set_width_request(pixels(*size)),
-                    _ => view.widget.set_height_request(pixels(*size)),
-                }
-                if let Some(first) = groups.first().and_then(front) {
-                    describe(&view.handle, &first.name);
-                }
-                let filler = groups.iter().position(|group| group.fills);
-                view.layout.set_filler(filler.map(place_of_group));
-            }
-            for group in groups {
-                if let Some(view) = self.groups.borrow().get(&group.id) {
-                    view.update(group);
-                }
-            }
-        }
-    }
-
-    fn focus(&self) -> Option<Focus> {
-        let focus = self.tools.slots().root()?.focus()?;
-        let on = |widget: &gtk::Widget| focus == *widget || focus.is_ancestor(widget);
-        let group = self
-            .groups
-            .borrow()
-            .values()
-            .find(|view| on(view.widget.upcast_ref()))
-            .map(|view| Focus::Panel(view.front.get()));
-        let icon = || {
-            let icons = self.icons.borrow();
-            let (panel, _) = icons
+        let side = |side, entries: &[ColumnEntry]| -> Vec<(gtk::Widget, Option<Box<Sizing>>)> {
+            entries
                 .iter()
-                .find(|(_, view)| on(view.button.upcast_ref()))?;
-            Some(Focus::Panel(*panel))
+                .map(|entry| self.column(side, entry))
+                .collect()
         };
-        let bar = || {
-            let bars = self.bars.borrow();
-            let (column, _) = bars.iter().find(|(_, view)| on(view.button.upcast_ref()))?;
-            Some(Focus::Column(*column))
-        };
-        group.or_else(icon).or_else(bar)
-    }
-
-    fn grab(&self, part: Focus) {
-        match part {
-            Focus::Panel(panel) => {
-                let groups = self.groups.borrow();
-                if let Some(view) = groups.values().find(|view| view.tabs.holds(panel)) {
-                    view.button.grab_focus();
-                } else if let Some(view) = self.icons.borrow().get(&panel) {
-                    view.button.grab_focus();
-                }
-            }
-            Focus::Column(column) => {
-                if let Some(view) = self.bars.borrow().get(&column) {
-                    view.button.grab_focus();
-                }
-            }
-        }
-    }
-
-    fn rebuild(&self, layout: &LayoutState) {
-        // Detach persistent widgets before their old containers are dropped.
-        detach(self.tools.slots());
-        detach(self.tools.foot());
-        for content in self.contents.borrow().values() {
-            detach(&content.widget);
-        }
-        self.groups.borrow_mut().clear();
-        self.columns.borrow_mut().clear();
-        self.icons.borrow_mut().clear();
-        self.bars.borrow_mut().clear();
-        self.placed.borrow_mut().clear();
-        let build = Build {
-            dock: self,
-            words: &layout.words,
-            sizes: layout.sizes,
-        };
-        self.stage.set_docks(Docks {
-            start: build.side(&layout.start, Flank::Start),
-            end: build.side(&layout.end, Flank::End),
-            top: build.side(&layout.top, Flank::Top),
-            bottom: build.side(&layout.bottom, Flank::Bottom),
-        });
-    }
-
-    fn content(&self, panel: &PanelEntry, unavailable: &Text) -> gtk::Widget {
-        let mut contents = self.contents.borrow_mut();
-        let content = contents.entry(panel.panel).or_insert_with(|| {
-            let note = adw::StatusPage::builder()
-                .css_classes(["compact"])
-                .can_focus(false)
-                .build();
-            let widget = gtk::ScrolledWindow::builder()
-                .child(&note)
-                .vexpand(true)
-                .hexpand(true)
-                .accessible_role(gtk::AccessibleRole::Group)
-                .build();
-            Content { widget, note }
-        });
-        let name = gtk::accessible::Property::Label(panel.name.as_str());
-        content.widget.update_property(&[name]);
-        content.note.set_description(Some(unavailable.as_str()));
-        content.widget.clone().upcast()
-    }
-}
-
-struct Content {
-    widget: gtk::ScrolledWindow,
-    note: adw::StatusPage,
-}
-
-fn all_columns(layout: &LayoutState) -> impl Iterator<Item = &ColumnEntry> {
-    layout
-        .start
-        .iter()
-        .chain(&layout.end)
-        .chain(&layout.top)
-        .chain(&layout.bottom)
-}
-
-struct Build<'a> {
-    dock: &'a Dock,
-    words: &'a DockWords,
-    sizes: DockSizes,
-}
-
-struct Built {
-    panel: gtk::Box,
-    bar: gtk::Box,
-    layout: Option<GroupsLayout>,
-    landings: Vec<Landing>,
-}
-
-struct Landing {
-    group: GroupId,
-    widget: gtk::Widget,
-    head: Option<gtk::Widget>,
-    tabs: Option<Rc<Tabs>>,
-}
-
-impl Build<'_> {
-    fn side(&self, columns: &[ColumnEntry], flank: Flank) -> Vec<Column> {
-        columns
-            .iter()
-            .map(|entry| self.column(entry, flank))
-            .collect()
-    }
-
-    fn column(&self, entry: &ColumnEntry, flank: Flank) -> Column {
-        let built = match &entry.holds {
-            Holds::Tools { lanes } => self.tools(entry, *lanes, flank),
-            Holds::Panels { fold, groups, .. } => match fold {
-                Fold::Open => self.open(entry, groups, flank),
-                Fold::Icons => self.icons(entry, groups, flank),
-            },
-        };
-        let column = gtk::Overlay::builder()
-            .child(&built.panel)
-            .accessible_role(gtk::AccessibleRole::Group)
-            .css_classes([class::DROP_AREA])
-            .build();
-        column.update_property(&[gtk::accessible::Property::Label(entry.name.as_str())]);
-        let item = DockItem::Column { column: entry.id };
-        self.dock.drag.carry(&built.bar, move |_, _| Some(item));
-        self.landing(&column, entry.id, built.landings);
-        let widget: gtk::Widget = column.clone().upcast();
-        self.dock.placed.borrow_mut().push((entry.id, widget));
-        let handle = built.layout.map(|layout| {
-            let handle = resize::column(&column, entry, flank, self.sizes, self.words);
-            // Resize handle sits in the inter-column gap, which is also a stage drop zone.
-            self.dock.on_stage(&handle);
-            let view = ColumnView {
-                widget: column.clone(),
-                handle: handle.clone(),
-                layout,
-                runs: flank.runs(),
-            };
-            self.dock.columns.borrow_mut().insert(entry.id, view);
-            handle
-        });
-        Column {
-            widget: column.upcast(),
-            handle,
-        }
-    }
-
-    fn landing(&self, column: &gtk::Overlay, id: ColumnId, landings: Vec<Landing>) {
-        let target = ColumnTarget {
-            id,
-            area: column.upcast_ref::<gtk::Widget>().downgrade(),
-            landings,
-        };
-        self.dock
-            .drag
-            .target(column, column, move |layout, item, pointer| {
-                layout.landing_in_column(item, &target.shape()?, f64::from(GAP), pointer)
-            });
-    }
-
-    fn tools(&self, column: &ColumnEntry, lanes: Lanes, flank: Flank) -> Built {
-        let button = toggle(&column.toggle);
-        let (tools, runs) = (&self.dock.tools, flank.runs());
-        tools.arrange(lanes, runs, flank.toward_documents());
-        let bar = self.bar(column.id, &button, flank, lanes == Lanes::Two);
-        let slots = scroller(tools.slots(), runs).upcast();
-        let panel = panel(
-            &[bar.clone().upcast(), slots, tools.foot().clone().upcast()],
-            runs,
+        let mut middle = side(Side::Top, &layout.top);
+        middle.push((self.documents.clone().upcast(), None));
+        middle.extend(side(Side::Bottom, &layout.bottom));
+        let (start, end) = (
+            side(Side::Start, &layout.start),
+            side(Side::End, &layout.end),
         );
-        Built {
-            panel,
-            bar,
-            layout: None,
-            landings: Vec::new(),
-        }
-    }
-
-    fn open(&self, column: &ColumnEntry, groups: &[GroupEntry], flank: Flank) -> Built {
-        let fold = toggle(&column.toggle);
-        let runs = flank.runs();
-        let layout = GroupsLayout::new(runs);
-        let body = gtk::Box::builder()
-            .layout_manager(&layout)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        let mut handles = Vec::new();
-        let mut landings = Vec::new();
-        for (index, entry) in groups.iter().enumerate() {
-            let place = place_of_group(index);
-            let (group, mut view, landing) = self.group(entry, (layout.clone(), place));
-            body.append(&group);
-            landings.push(landing);
-            if index + 1 < groups.len() {
-                let line = gtk::Separator::new(across(runs));
-                body.append(&line);
-                view.handle = Some(line.clone());
-                let steps = Steps::new(&line, &self.words.group_size, &entry.resize);
-                handles.push(Handle {
-                    group: entry.id,
-                    place,
-                    line,
-                    steps,
-                });
-            }
-            self.dock.groups.borrow_mut().insert(entry.id, view);
-        }
-        resize::groups(&body, &layout, handles, self.sizes);
-        let bar = self.bar(column.id, &fold, flank, true);
-        Built {
-            panel: panel(&[bar.clone().upcast(), body.upcast()], runs),
-            bar,
-            layout: Some(layout),
-            landings,
-        }
-    }
-
-    fn icons(&self, column: &ColumnEntry, groups: &[GroupEntry], flank: Flank) -> Built {
-        let unfold = toggle(&column.toggle);
-        let runs = flank.runs();
-        let icons = gtk::Box::new(runs, 0);
-        let mut landings = Vec::new();
-        for (index, group) in groups.iter().enumerate() {
-            if index > 0 {
-                icons.append(&gtk::Separator::new(across(runs)));
-            }
-            let (widget, landing) = self.icon_group(group, flank);
-            icons.append(&widget);
-            landings.push(landing);
-        }
-        let bar = self.bar(column.id, &unfold, flank, false);
-        Built {
-            panel: panel(
-                &[bar.clone().upcast(), scroller(&icons, runs).upcast()],
-                runs,
-            ),
-            bar,
-            layout: None,
-            landings,
-        }
-    }
-
-    fn icon_group(&self, group: &GroupEntry, flank: Flank) -> (gtk::Widget, Landing) {
-        let icons = gtk::Box::builder()
-            .orientation(flank.runs())
-            .spacing(PADDING)
-            .css_classes([class::ROW])
-            .build();
-        for panel in &group.panels {
-            let heading = gtk::Label::builder()
-                .label(panel.name.as_str())
-                .css_classes(["heading"])
-                .xalign(0.0)
-                .build();
-            let (more, menu) = self.menu_button();
-            describe(&more, &panel.name);
-            heading.set_hexpand(true);
-            let head = gtk::Box::builder().spacing(PADDING).build();
-            head.append(&heading);
-            head.append(&more);
-            let body = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .width_request(pixels(self.sizes.column.start))
-                .height_request(pixels(self.sizes.group.start))
-                .build();
-            body.append(&head);
-            body.append(&self.dock.content(panel, &self.words.unavailable));
-            // Closes with the panel's menu: GTK moves the focus to the icon button even if this stays
-            // open, and an open popover takes every key while the focus is outside it.
-            let popover = gtk::Popover::builder()
-                .child(&body)
-                .position(flank.toward_documents())
-                .cascade_popdown(true)
-                .build();
-            let button = gtk::MenuButton::builder()
-                .icon_name(icon(panel))
-                .tooltip_text(panel.name.as_str())
-                .popover(&popover)
-                .css_classes(["flat"])
-                .focus_on_click(false)
-                .build();
-            button.update_property(&[gtk::accessible::Property::Label(panel.name.as_str())]);
-            let item = DockItem::Panel { panel: panel.panel };
-            self.dock.drag.carry(&button, move |_, _| Some(item));
-            icons.append(&button);
-            let view = IconView { button, menu };
-            self.dock.icons.borrow_mut().insert(panel.panel, view);
-        }
-        let landing = Landing {
-            group: group.id,
-            widget: icons.clone().upcast(),
-            head: None,
-            tabs: None,
-        };
-        (icons.upcast(), landing)
-    }
-
-    fn group(
-        &self,
-        entry: &GroupEntry,
-        place: (GroupsLayout, usize),
-    ) -> (gtk::Box, GroupView, Landing) {
-        let more = self.words.more.as_str();
-        let tabs = Tabs::new(&entry.panels, entry.front, more);
-        let pages = gtk::Stack::builder().vexpand(true).build();
-        for (page, panel) in entry.panels.iter().enumerate() {
-            let content = self.dock.content(panel, &self.words.unavailable);
-            pages.add_named(&content, Some(&page.to_string()));
-        }
-        let front = Rc::new(Cell::new(entry.front));
-        let collapsed = Rc::new(Cell::new(entry.collapsed));
-        let (button, menu) = self.menu_button();
-        let head = gtk::Box::builder()
-            .spacing(PADDING)
-            .css_classes([class::ROW])
-            .build();
-        head.append(tabs.widget());
-        head.append(&button);
-        let group = entry.id;
-        let state = Rc::clone(&collapsed);
-        let twice = gtk::GestureClick::new();
-        twice.connect_pressed(move |_, presses, _, _| {
-            if presses == 2 {
-                bridge::send(Command::DockCollapse {
-                    group,
-                    collapsed: !state.get(),
-                });
-            }
-        });
-        head.add_controller(twice);
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        widget.append(&head);
-        widget.append(&pages);
-
-        // Single drag source on `head`: hitting a tab drags that panel, empty space drags the group.
-        let (from, under) = (
-            head.upcast_ref::<gtk::Widget>().downgrade(),
-            Rc::clone(&tabs),
-        );
-        self.dock.drag.carry(&head, move |x, y| {
-            Some(match under.panel_at(&from.upgrade()?, x, y) {
-                Some(panel) => DockItem::Panel { panel },
-                None => DockItem::Group { group },
-            })
-        });
-        let shown = Rc::clone(&front);
-        let name = gtk::accessible::Property::Label(self.words.tabs.as_str());
-        tabs.widget().update_property(&[name]);
-        tabs.connect_chosen(move |panel| {
-            if panel != shown.get() {
-                bridge::send(Command::DockSelect { panel });
-            }
-        });
-        let landing = Landing {
-            group,
-            widget: widget.clone().upcast(),
-            head: Some(head.upcast()),
-            tabs: Some(Rc::clone(&tabs)),
-        };
-        let view = GroupView {
-            tabs,
-            pages,
-            front,
-            collapsed,
-            widget: widget.clone(),
-            button,
-            menu,
-            place,
-            handle: None,
-        };
-        view.show_front(entry);
-        (widget, view, landing)
-    }
-
-    fn menu_button(&self) -> (gtk::MenuButton, PartMenu) {
-        let button = gtk::MenuButton::builder()
-            .icon_name(icon::named("ellipsis-vertical"))
-            .tooltip_text(self.words.menu.as_str())
-            .css_classes(["flat"])
-            .focus_on_click(false)
-            .build();
-        button.update_property(&[gtk::accessible::Property::Label(self.words.menu.as_str())]);
-        let menu = PartMenu::new(&button);
-        button.set_menu_model(Some(menu.model()));
-        (button, menu)
-    }
-
-    fn bar(&self, id: ColumnId, button: &gtk::Button, flank: Flank, wide: bool) -> gtk::Box {
-        let way = across(flank.runs());
-        let bar = gtk::Box::builder()
-            .orientation(way)
-            .spacing(PADDING)
-            .css_classes([class::ROW])
-            .build();
-        if wide {
-            let grip = match way {
-                gtk::Orientation::Horizontal => "grip-horizontal",
-                _ => "grip-vertical",
-            };
-            let grip = gtk::Image::builder()
-                .icon_name(icon::named(grip))
-                .css_classes(["dimmed", class::GRIP])
-                .build();
-            // Keep the toggle button at the outer window edge and the drag grip opposite it.
-            let (first, last, toward): (&gtk::Widget, &gtk::Widget, _) = if flank.after_documents()
-            {
-                (grip.upcast_ref(), button.upcast_ref(), gtk::Align::Start)
+        self.middle.set_parts(middle);
+        // Beside a column that lies above or below, separators part the sides from it, and the
+        // border that libadwaita draws along a whole side is around the documents alone.
+        let lies = !(layout.top.is_empty() && layout.bottom.is_empty());
+        for (class, columns) in [
+            ("parted-start", &layout.start),
+            ("parted-end", &layout.end),
+            ("parted-top", &layout.top),
+            ("parted-bottom", &layout.bottom),
+        ] {
+            if lies && !columns.is_empty() {
+                self.area.add_css_class(class);
             } else {
-                (button.upcast_ref(), grip.upcast_ref(), gtk::Align::End)
-            };
-            if way == gtk::Orientation::Horizontal {
-                grip.set_hexpand(true);
-                grip.set_halign(toward);
-            } else {
-                grip.set_vexpand(true);
-                grip.set_valign(toward);
+                self.area.remove_css_class(class);
             }
-            bar.append(first);
-            bar.append(last);
-        } else {
-            bar.append(button);
         }
-        self.bar_menu(id, &bar, button, flank);
-        bar
-    }
+        self.start.set_parts(start);
+        self.end.set_parts(end);
 
-    fn bar_menu(&self, id: ColumnId, bar: &gtk::Box, button: &gtk::Button, flank: Flank) {
-        let menu = PartMenu::new(button);
-        let popover = gtk::PopoverMenu::from_model(Some(menu.model()));
-        popover.set_position(flank.toward_documents());
-        context::opens(&popover, button, bar);
-        let view = BarView {
-            button: button.clone(),
-            menu,
+        let columns = || {
+            [&layout.start, &layout.end, &layout.top, &layout.bottom]
+                .into_iter()
+                .flatten()
         };
-        self.dock.bars.borrow_mut().insert(id, view);
+        self.columns
+            .borrow_mut()
+            .retain(|id, _| columns().any(|column| column.id == *id));
+        self.groups
+            .borrow_mut()
+            .retain(|id, _| columns().flat_map(groups_of).any(|group| group.id == *id));
+        self.panels.borrow_mut().retain(|panel, _| {
+            let mut entries = layout.groups().flat_map(|group| &group.panels);
+            entries.any(|entry| entry.panel == *panel)
+        });
+        if let Some(focus) = focus {
+            self.return_focus(&focus, part);
+        }
     }
-}
 
-struct ColumnTarget {
-    id: ColumnId,
-    /// Weak ref avoids a cycle because the `DropTarget` is attached to the column.
-    area: glib::WeakRef<gtk::Widget>,
-    landings: Vec<Landing>,
-}
+    /// The part of the dock that `focus` is in: a panel, or the rest of a column.
+    fn part_at(focus: &gtk::Widget) -> Option<DockItem> {
+        if let Some(group) = focus.ancestor(Group::static_type()).and_downcast::<Group>() {
+            let panel = group.panel_at(focus)?;
+            return Some(DockItem::Panel { panel });
+        }
+        let column = focus.ancestor(Column::static_type());
+        column.and_downcast::<Column>()?.item_at(focus)
+    }
 
-impl ColumnTarget {
-    fn shape(&self) -> Option<ColumnShape> {
-        let area = self.area.upgrade()?;
-        let bounds = |widget: &gtk::Widget| {
-            let bounds = widget.compute_bounds(&area)?;
-            Some(measured(bounds, &area))
-        };
-        let groups = self
-            .landings
-            .iter()
-            .map(|landing| {
-                let tabs = match (&landing.head, &landing.tabs) {
-                    (Some(head), Some(tabs)) => Some(TabRow {
-                        bounds: bounds(head)?,
-                        gaps: Self::gaps(tabs, &area)?,
-                    }),
-                    _ => None,
-                };
-                Some(GroupShape {
-                    group: landing.group,
-                    bounds: bounds(&landing.widget)?,
-                    tabs,
+    /// Gives the keyboard back to `focus`, which gave it up if it was moved, or to where the `part`
+    /// it was in has gone.
+    fn return_focus(&self, focus: &gtk::Widget, part: Option<DockItem>) {
+        let columns = self.columns.borrow();
+        let groups = self.groups.borrow();
+        let place = part.and_then(|part| match part {
+            DockItem::Panel { panel } => {
+                let mut groups = groups.values().filter(|group| group.root().is_some());
+                let group =
+                    groups.find_map(|group| Some((group.clone().upcast(), group.tab(panel)?)));
+                group.or_else(|| {
+                    let icon = columns.values().find_map(|column| column.icon(panel))?;
+                    Some((icon.clone(), icon))
                 })
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some(ColumnShape {
-            column: self.id,
-            width: f64::from(area.width()),
-            height: f64::from(area.height()),
-            groups,
-        })
-    }
-
-    fn gaps(tabs: &Tabs, area: &gtk::Widget) -> Option<Vec<TabGap>> {
-        tabs.gaps()
-            .into_iter()
-            .map(|gap| {
-                let at = graphene::Point::new(narrow(gap.x), 0.0);
-                let at = tabs.widget().compute_point(area, &at)?;
-                Some(TabGap {
-                    x: from_start(area, f64::from(at.x()), 0.0),
-                    ..gap
-                })
-            })
-            .collect()
-    }
-}
-
-/// `bounds` within `area`, as the core counts them.
-fn measured(bounds: graphene::Rect, area: &impl IsA<gtk::Widget>) -> Bounds {
-    let width = f64::from(bounds.width());
-    Bounds {
-        x: from_start(area, f64::from(bounds.x()), width),
-        y: f64::from(bounds.y()),
-        width,
-        height: f64::from(bounds.height()),
-    }
-}
-
-/// Turns the place of something `width` wide within `area` from GTK's count, from the left, to
-/// the core's, from the side where reading starts, and back.
-fn from_start(area: &impl IsA<gtk::Widget>, x: f64, width: f64) -> f64 {
-    match area.direction() {
-        gtk::TextDirection::Rtl => f64::from(area.width()) - x - width,
-        _ => x,
-    }
-}
-
-impl GroupView {
-    fn update(&self, entry: &GroupEntry) {
-        self.front.set(entry.front);
-        self.collapsed.set(entry.collapsed);
-        self.show_front(entry);
-        self.pages.set_visible(!entry.collapsed);
-        // Filler and collapsed groups take automatic layout sizing rather than an explicit length.
-        let own = !entry.fills && !entry.collapsed;
-        let (layout, place) = &self.place;
-        layout.set_size(*place, own.then_some(pixels(entry.size)));
-        if let Some(handle) = &self.handle {
-            handle.set_can_target(own);
-            handle.set_focusable(own);
-        }
-        if let Some(front) = front(entry) {
-            self.menu.show(&front.menu);
-            describe(&self.button, &front.name);
-            if let Some(handle) = &self.handle {
-                describe(handle, &front.name);
             }
-        }
-    }
-
-    fn show_front(&self, entry: &GroupEntry) {
-        self.tabs.show_front(entry.front);
-        if let Some(index) = entry
-            .panels
-            .iter()
-            .position(|panel| panel.panel == entry.front)
-        {
-            self.pages.set_visible_child_name(&index.to_string());
-        }
-    }
-}
-
-/// A column's card, holding `parts` along the way it `runs`.
-fn panel(parts: &[gtk::Widget], runs: gtk::Orientation) -> gtk::Box {
-    // `.card` supplies libadwaita's surface edge (hairline/shadow, high-contrast ring).
-    let panel = gtk::Box::builder()
-        .orientation(runs)
-        .css_classes([class::PANEL, "card"])
-        .overflow(gtk::Overflow::Hidden)
-        .build();
-    for (index, part) in parts.iter().enumerate() {
-        if index > 0 {
-            panel.append(&gtk::Separator::new(across(runs)));
-        }
-        panel.append(part);
-    }
-    panel
-}
-
-/// Scrolls overflowing strips without visible scrollbars; undershoot shades signal overflow.
-fn scroller(strip: &impl IsA<gtk::Widget>, runs: gtk::Orientation) -> gtk::ScrolledWindow {
-    let (never, external) = (gtk::PolicyType::Never, gtk::PolicyType::External);
-    let (across, along, ends) = if runs == gtk::Orientation::Vertical {
-        (never, external, ["undershoot-top", "undershoot-bottom"])
-    } else {
-        (external, never, ["undershoot-start", "undershoot-end"])
-    };
-    let scroller = gtk::ScrolledWindow::builder()
-        .child(strip)
-        // Buttons receive focus directly and scroll into view.
-        .focusable(false)
-        .hscrollbar_policy(across)
-        .vscrollbar_policy(along)
-        .propagate_natural_width(true)
-        .propagate_natural_height(true)
-        .build();
-    for end in ends {
-        scroller.add_css_class(end);
-    }
-    scroller
-}
-
-/// Groups alternate with separator widgets in an open column.
-fn place_of_group(index: usize) -> usize {
-    index * 2
-}
-
-fn detach(widget: &impl IsA<gtk::Widget>) {
-    let Some(parent) = widget.parent() else {
-        return;
-    };
-    if let Some(pages) = parent.downcast_ref::<gtk::Stack>() {
-        pages.remove(widget);
-    } else if let Some(holder) = parent.downcast_ref::<gtk::Box>() {
-        holder.remove(widget);
-    } else if let Some(scrolled) = parent.downcast_ref::<gtk::Viewport>() {
-        scrolled.set_child(None::<&gtk::Widget>);
-    }
-}
-
-/// Strips fields that update in place (menus, fronts, collapses, sizes) to detect structural changes.
-fn shape(layout: &LayoutState) -> LayoutState {
-    let mut shape = layout.clone();
-    for column in shape
-        .start
-        .iter_mut()
-        .chain(&mut shape.end)
-        .chain(&mut shape.top)
-        .chain(&mut shape.bottom)
-    {
-        column.menu = Vec::new();
-        if let Holds::Panels { size, groups, .. } = &mut column.holds {
-            *size = 0;
-            for group in groups {
-                for panel in &mut group.panels {
-                    panel.menu = Vec::new();
-                }
-                group.front = Panel::Color;
-                group.collapsed = false;
-                group.size = 0;
-                group.fills = false;
+            DockItem::Column { column } => {
+                let column = columns.get(&column)?;
+                Some((column.clone().upcast(), column.grip().clone()))
             }
+            DockItem::Group { .. } => None,
+        });
+        drop((columns, groups));
+        let (holder, button) = place.unzip();
+        let stays = focus.root().is_some() && holder.is_none_or(|holder| within(focus, &holder));
+        let kept = stays && (focus.is_focus() || focus.grab_focus());
+        if !kept && !button.is_some_and(|button| button.grab_focus()) {
+            self.documents().take_keyboard();
         }
     }
-    shape
+
+    /// The widget of a column, made or brought up to date, and the room it takes.
+    fn column(
+        self: &Rc<Self>,
+        side: Side,
+        entry: &ColumnEntry,
+    ) -> (gtk::Widget, Option<Box<Sizing>>) {
+        let old = self.columns.borrow_mut().remove(&entry.id);
+        let old = old.filter(|column| column.stands_at(side));
+        let column = old.unwrap_or_else(|| {
+            let column = Column::new(side, entry);
+            drag::source(self, &column);
+            column
+        });
+        column.show(self, entry);
+        let sizing = column.sizing(&self.layout.borrow().words, entry);
+        self.columns.borrow_mut().insert(entry.id, column.clone());
+        (column.upcast(), Some(sizing))
+    }
+
+    fn group(&self, id: GroupId) -> Group {
+        let mut groups = self.groups.borrow_mut();
+        let group = groups
+            .entry(id)
+            .or_insert_with(|| Group::new(&self.layout.borrow().words, id));
+        group.clone()
+    }
+
+    /// Puts the content of `panel` in `place`, out of wherever it was shown.
+    fn show_panel(&self, panel: Panel, place: &adw::Bin) {
+        let mut panels = self.panels.borrow_mut();
+        let content = panels.entry(panel).or_insert_with(|| {
+            // No panel is built yet; each says so.
+            let layout = self.layout.borrow();
+            let mut panels = layout.groups().flat_map(|group| &group.panels);
+            let entry = panels.find(|entry| entry.panel == panel);
+            let icon = entry.map(|entry| icon::named(&entry.icon));
+            let icon = gtk::Image::builder()
+                .icon_name(icon.unwrap_or_default())
+                .icon_size(gtk::IconSize::Large)
+                .css_classes(["dimmed"])
+                .build();
+            let label = gtk::Label::builder()
+                .label(layout.words.unavailable.as_str())
+                .wrap(true)
+                .justify(gtk::Justification::Center)
+                .css_classes(["dimmed", "caption"])
+                .build();
+            let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            page.set_valign(gtk::Align::Center);
+            page.add_css_class("placeholder");
+            page.append(&icon);
+            page.append(&label);
+            page.upcast()
+        });
+        match content.parent().and_downcast::<adw::Bin>() {
+            Some(held) if held == *place => return,
+            Some(held) => held.set_child(None::<&gtk::Widget>),
+            None => {}
+        }
+        place.set_child(Some(content));
+    }
 }
 
-fn describe(control: &impl IsA<gtk::Widget>, panel: &Text) {
-    control
-        .upcast_ref::<gtk::Widget>()
-        .update_property(&[gtk::accessible::Property::Description(panel.as_str())]);
+fn groups_of(column: &ColumnEntry) -> &[GroupEntry] {
+    match &column.holds {
+        Holds::Panels { groups, .. } => groups,
+        Holds::Tools { .. } => &[],
+    }
 }
 
-fn front(group: &GroupEntry) -> Option<&PanelEntry> {
-    let mut panels = group.panels.iter();
-    panels.find(|panel| panel.panel == group.front)
+fn within(widget: &gtk::Widget, holder: &gtk::Widget) -> bool {
+    widget == holder || widget.is_ancestor(holder)
 }
 
-fn toggle(toggle: &Toggle) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .icon_name(icon::named(&toggle.icon))
-        .tooltip_text(toggle.name.as_str())
-        .focus_on_click(false)
-        .build();
-    // Added after build so `css_classes` does not overwrite GTK's `image-button` class.
-    button.add_css_class("flat");
-    button.update_property(&[gtk::accessible::Property::Label(toggle.name.as_str())]);
-    let command = toggle.command.clone();
-    button.connect_clicked(move |_| bridge::send(command.clone()));
-    button
-}
-
-fn icon(panel: &PanelEntry) -> String {
-    icon::named(&panel.icon)
-}
-
-fn pixels(size: u32) -> i32 {
-    i32::try_from(size).unwrap_or(i32::MAX)
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a place in a window is far inside i32's range"
+)]
+fn pixels(length: f64) -> i32 {
+    length.round() as i32
 }

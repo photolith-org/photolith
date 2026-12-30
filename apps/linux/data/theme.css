@@ -1,0 +1,62 @@
+/* SPDX-FileCopyrightText: 2026 Photolith contributors
+   SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* libadwaita's colors, made from the theme's (theme.rs). The shares are libadwaita's own. Under the
+   System theme this is left out. */
+
+:root {
+  --window-bg-color: var(--theme-window);
+  --window-fg-color: var(--theme-text);
+  --view-bg-color: var(--theme-view);
+  --view-fg-color: var(--theme-text);
+
+  --headerbar-bg-color: var(--theme-header);
+  --headerbar-fg-color: var(--theme-text);
+  --headerbar-border-color: var(--theme-text);
+  --headerbar-backdrop-color: color-mix(in srgb, var(--theme-header), var(--theme-window));
+  --headerbar-shade-color: rgb(from var(--theme-shade) r g b / 12%);
+  --headerbar-darker-shade-color: rgb(from var(--theme-shade) r g b / 12%);
+
+  --sidebar-bg-color: var(--theme-sidebar);
+  --sidebar-fg-color: var(--theme-text);
+  --sidebar-backdrop-color: color-mix(in srgb, var(--theme-sidebar), var(--theme-window));
+  --sidebar-shade-color: var(--theme-shade);
+  --sidebar-border-color: var(--theme-shade);
+
+  --secondary-sidebar-bg-color: color-mix(in srgb, var(--theme-sidebar), var(--theme-window));
+  --secondary-sidebar-fg-color: var(--theme-text);
+  --secondary-sidebar-backdrop-color: color-mix(in srgb, var(--theme-sidebar) 25%, var(--theme-window));
+  --secondary-sidebar-shade-color: var(--theme-shade);
+  --secondary-sidebar-border-color: var(--theme-shade);
+
+  --card-bg-color: var(--theme-card);
+  --card-fg-color: var(--theme-text);
+  --card-shade-color: var(--theme-shade);
+
+  --dialog-bg-color: var(--theme-dialog);
+  --dialog-fg-color: var(--theme-text);
+  --popover-bg-color: var(--theme-popover);
+  --popover-fg-color: var(--theme-text);
+  --popover-shade-color: var(--theme-shade);
+  --thumbnail-bg-color: var(--theme-popover);
+  --thumbnail-fg-color: var(--theme-text);
+  --overview-bg-color: var(--secondary-sidebar-bg-color);
+  --overview-fg-color: var(--theme-text);
+  --active-toggle-bg-color: var(--theme-view);
+  --active-toggle-fg-color: var(--theme-text);
+
+  --shade-color: var(--theme-shade);
+  --scrollbar-outline-color: var(--theme-view);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --headerbar-shade-color: rgb(from var(--theme-shade) r g b / 36%);
+    --headerbar-darker-shade-color: rgb(from var(--theme-shade) r g b / 90%);
+    --sidebar-border-color: rgb(from var(--theme-shade) r g b / 36%);
+    --secondary-sidebar-border-color: rgb(from var(--theme-shade) r g b / 36%);
+    --card-shade-color: rgb(from var(--theme-shade) r g b / 36%);
+    --active-toggle-bg-color: rgb(from var(--theme-text) r g b / 20%);
+    --scrollbar-outline-color: rgb(from var(--theme-shade) r g b / 95%);
+  }
+}

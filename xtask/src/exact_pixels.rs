@@ -11,9 +11,9 @@ const SCALES: [u32; 4] = [4, 5, 6, 8];
 
 const WINDOW: &str = "1000x700";
 
-/// `[x, y, width, height]` inside the initial clear canvas, clear of rounded corners and scrollbars.
+/// `[x, y, width, height]` inside the canvas, clear of the scroll bars.
 /// Multiples of 4 so every scale in `SCALES` yields integer device coordinates.
-const AREA: [u32; 4] = [88, 168, 480, 440];
+const AREA: [u32; 4] = [56, 124, 480, 500];
 
 pub(crate) fn run(options: &[String]) -> Result<()> {
     let app = match options {
@@ -66,7 +66,7 @@ mod tests {
         assert!(AREA.iter().all(|side| side % 4 == 0));
         let areas = SCALES.map(at_scale);
         assert_eq!(areas[0], AREA);
-        assert_eq!(areas[1], [110, 210, 600, 550]);
-        assert_eq!(areas[3], [176, 336, 960, 880]);
+        assert_eq!(areas[1], [70, 155, 600, 625]);
+        assert_eq!(areas[3], [112, 248, 960, 1000]);
     }
 }

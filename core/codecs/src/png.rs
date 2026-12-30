@@ -11,9 +11,17 @@ use photolith_pixels::{
     Canvas, ColorModel, Depth, PixelBuffer, PixelFormat, Point, Progress, Rect, TileGrid, Watch,
 };
 
-use crate::{Decode, DecodeError, Format, Image, ImageInfo, Opened};
+use crate::{Decode, DecodeError, FileType, Format, Image, ImageInfo, Opened};
 
-pub(crate) const FORMAT: Format = Format { recognizes, open };
+pub(crate) const FORMAT: Format = Format {
+    // Media type and extension: annex A.1.
+    file: FileType {
+        media: "image/png",
+        extensions: &["png"],
+    },
+    recognizes,
+    open,
+};
 
 /// Section 5.2, PNG signature.
 const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];

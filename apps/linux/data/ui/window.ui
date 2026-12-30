@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<interface>
+  <template class="PhotolithWindow" parent="AdwApplicationWindow">
+    <property name="content">
+      <object class="AdwToastOverlay" id="toasts">
+        <property name="child">
+          <object class="GtkOverlay" id="over">
+            <property name="child">
+              <object class="AdwToolbarView">
+                <property name="top-bar-style">raised-border</property>
+                <property name="bottom-bar-style">raised-border</property>
+                <child type="top">
+                  <object class="AdwHeaderBar">
+                    <property name="title-widget">
+                      <object class="GtkLabel" id="title">
+                        <property name="ellipsize">middle</property>
+                        <style>
+                          <class name="title"/>
+                        </style>
+                      </object>
+                    </property>
+                    <child type="start">
+                      <object class="GtkPopoverMenuBar" id="menu_bar"/>
+                    </child>
+                  </object>
+                </child>
+                <child type="top">
+                  <object class="AdwTabBar" id="tabs"/>
+                </child>
+                <!-- the active tool with its options, a panel over the dock that stays where it is -->
+                <child type="top">
+                  <object class="GtkOverlay">
+                    <property name="child">
+                      <object class="GtkBox" id="options">
+                        <property name="accessible-role">toolbar</property>
+                        <child>
+                          <object class="GtkImage" id="tool_icon"/>
+                        </child>
+                        <child>
+                          <object class="GtkLabel" id="tool_name"/>
+                        </child>
+                        <style>
+                          <class name="toolbar"/>
+                          <class name="sidebar-pane"/>
+                        </style>
+                      </object>
+                    </property>
+                    <child type="overlay">
+                      <object class="GtkProgressBar" id="progress">
+                        <property name="valign">start</property>
+                        <property name="can-target">false</property>
+                        <style>
+                          <class name="osd"/>
+                        </style>
+                      </object>
+                    </child>
+                    <style>
+                      <class name="tool-options"/>
+                    </style>
+                  </object>
+                </child>
+                <child type="bottom">
+                  <object class="PhotolithStatusBar" id="status"/>
+                </child>
+                <property name="content">
+                  <!-- the dock's columns stand in the sidebars, as wide as the user makes them; libadwaita
+                   divides by what a share leaves, so it is not the whole -->
+                  <object class="AdwOverlaySplitView" id="start">
+                    <property name="sidebar-width-unit">px</property>
+                    <property name="min-sidebar-width">0</property>
+                    <property name="sidebar-width-fraction">0.99</property>
+                    <property name="enable-show-gesture">false</property>
+                    <property name="enable-hide-gesture">false</property>
+                    <property name="content">
+                      <object class="AdwOverlaySplitView" id="end">
+                        <property name="sidebar-position">end</property>
+                        <property name="sidebar-width-unit">px</property>
+                        <property name="min-sidebar-width">0</property>
+                        <property name="sidebar-width-fraction">0.99</property>
+                        <property name="enable-show-gesture">false</property>
+                        <property name="enable-hide-gesture">false</property>
+                      </object>
+                    </property>
+                  </object>
+                </property>
+                <style>
+                  <class name="bars"/>
+                </style>
+              </object>
+            </property>
+          </object>
+        </property>
+      </object>
+    </property>
+  </template>
+</interface>

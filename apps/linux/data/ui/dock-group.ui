@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-FileCopyrightText: 2026 Photolith contributors -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<interface>
+  <template class="PhotolithDockGroup" parent="GtkBox">
+    <property name="orientation">vertical</property>
+    <child>
+      <object class="GtkBox" id="head">
+        <style>
+          <class name="strip"/>
+        </style>
+        <child>
+          <object class="GtkScrolledWindow" id="row">
+            <property name="hexpand">true</property>
+            <property name="child">
+              <object class="GtkBox" id="tabs">
+                <property name="accessible-role">tab-list</property>
+                <style>
+                  <class name="strip"/>
+                </style>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkMenuButton" id="more">
+            <property name="icon-name">photolith-ellipsis-vertical-symbolic</property>
+            <property name="focus-on-click">false</property>
+            <style>
+              <class name="flat"/>
+            </style>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwBin" id="place">
+        <property name="accessible-role">tab-panel</property>
+        <property name="overflow">hidden</property>
+        <property name="vexpand">true</property>
+        <style>
+          <class name="panel"/>
+        </style>
+      </object>
+    </child>
+  </template>
+</interface>

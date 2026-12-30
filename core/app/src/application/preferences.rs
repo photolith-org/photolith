@@ -4,7 +4,7 @@
 //! Preference, appearance, and platform environment handlers.
 
 use super::Application;
-use crate::appearance::Mode;
+use crate::appearance::{Contrast, Mode};
 use crate::budget;
 use crate::catalog::Catalog;
 use crate::command::Environment;
@@ -57,9 +57,13 @@ impl Application {
             self.direction = environment.direction;
             self.publish_layout();
         }
-        if environment.dark != self.platform_dark {
-            self.platform_dark = environment.dark;
+        let contrast = Contrast::from(environment);
+        let mode_changed = environment.dark != self.platform_dark;
+        if mode_changed || contrast != self.contrast {
+            (self.platform_dark, self.contrast) = (environment.dark, contrast);
             self.publish_appearance();
+        }
+        if mode_changed {
             // Accent preview swatches depend on the resolved light/dark mode.
             self.publish_preferences();
         }
@@ -90,6 +94,7 @@ impl Application {
         self.publish_preferences();
         self.publish_layout();
         self.publish_tools();
+        self.publish_window();
     }
 
     const fn platform(&self) -> Mode {
@@ -104,8 +109,8 @@ impl Application {
         let state = self.tokens.state(
             &self.preferences.theme(),
             &self.preferences.accent(),
-            self.preferences.transparency(),
             self.platform(),
+            self.contrast,
         );
         self.board.publish_appearance(state);
     }

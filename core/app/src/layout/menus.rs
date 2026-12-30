@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Photolith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Context menus for dock columns, panel groups, and resize handles.
+//! Context menus for dock columns and panel groups.
 
-use super::{Flanks, Fold, Heading, Resizable, Way};
+use super::{Flanks, Fold, Heading, other_fold};
 use crate::catalog::Catalog;
 use crate::command::{Command, Direction};
-use crate::menu::{Ask, Chord, MenuEntry, MenuItem, MenuNode};
+use crate::menu::{MenuEntry, MenuItem, MenuNode, give_access_within};
 use crate::text::Message;
 use crate::workspace::{Column, ColumnId, DockItem, DockPlace, Edge, Group, Holding};
 
@@ -49,20 +49,6 @@ impl Spot {
                 before: inner,
                 after: outer,
             }
-        }
-    }
-
-    /// The way from the documents to the column.
-    pub(super) const fn outward(self) -> Heading {
-        match (self.edge, self.direction) {
-            (Edge::Start, Direction::LeftToRight) | (Edge::End, Direction::RightToLeft) => {
-                Heading::Left
-            }
-            (Edge::End, Direction::LeftToRight) | (Edge::Start, Direction::RightToLeft) => {
-                Heading::Right
-            }
-            (Edge::Top, _) => Heading::Up,
-            (Edge::Bottom, _) => Heading::Down,
         }
     }
 
@@ -115,7 +101,22 @@ impl<'a> Menus<'a> {
         }
     }
 
-    pub(super) fn column(&self, id: ColumnId, spot: Spot) -> Vec<Vec<MenuNode>> {
+    /// `turn`: what brings the column to its other form, and its name.
+    pub(super) fn column(
+        &self,
+        id: ColumnId,
+        spot: Spot,
+        turn: (&Message, Command),
+    ) -> Vec<Vec<MenuNode>> {
+        let mut sections = vec![
+            vec![self.item("turn", turn.0, turn.1)],
+            vec![self.move_column(id, spot)],
+        ];
+        give_access_within(&mut sections);
+        sections
+    }
+
+    fn move_column(&self, id: ColumnId, spot: Spot) -> MenuNode {
         let item = DockItem::Column { column: id };
         let Spot {
             edge, index, count, ..
@@ -124,13 +125,14 @@ impl<'a> Menus<'a> {
         let toward = index.checked_sub(1);
         let away = (index + 1 < count).then_some(index + 2);
         let at = |index: Option<usize>| index.map(|index| DockPlace::Column { edge, index });
-        vec![
+        let moves = vec![
             vec![
                 self.step("toward", &Message::DockToward {}, item, at(toward)),
                 self.step("away", &Message::DockAway {}, item, at(away)),
             ],
             self.beside(item, Some(spot.place())),
-        ]
+        ];
+        self.menu("move-column", &Message::DockMoveColumn {}, moves)
     }
 
     pub(super) fn panel(&self, at: GroupSpot<'_>, tab: usize) -> Vec<Vec<MenuNode>> {
@@ -153,6 +155,7 @@ impl<'a> Menus<'a> {
                 Command::DockCloseGroup { group: id },
             ),
         ]];
+        let mut forms = Vec::new();
         if let Fold::Open = at.fold {
             let name = if group.collapsed {
                 Message::DockExpand {}
@@ -163,8 +166,11 @@ impl<'a> Menus<'a> {
                 group: id,
                 collapsed: !group.collapsed,
             };
-            sections.push(vec![self.item("collapse", &name, command)]);
+            forms.push(self.item("collapse", &name, command));
         }
+        let (name, command) = other_fold(at.column, at.fold);
+        forms.push(self.item("turn", &name, command));
+        sections.push(forms);
         sections.push(vec![
             self.menu(
                 "move-panel",
@@ -176,7 +182,9 @@ impl<'a> Menus<'a> {
                 &Message::DockMoveGroup {},
                 self.group_moves(at, group),
             ),
+            self.move_column(at.column, at.spot),
         ]);
+        give_access_within(&mut sections);
         sections
     }
 
@@ -303,36 +311,6 @@ impl<'a> Menus<'a> {
         self.node(id, name, to.map(|to| Command::DockMove { item, to }))
     }
 
-    /// The menu of a handle that makes `part` larger when it moves toward `larger`.
-    pub(super) fn resize(&self, part: Resizable, larger: Heading) -> Vec<Vec<MenuNode>> {
-        let steps = [
-            ("larger", Message::DockLarger {}, Way::Larger, larger),
-            (
-                "smaller",
-                Message::DockSmaller {},
-                Way::Smaller,
-                larger.back(),
-            ),
-        ];
-        let items = steps.map(|(id, name, way, toward)| {
-            MenuNode::Item(MenuItem {
-                id: id.to_owned(),
-                name: self.catalog.text(&name),
-                shortcuts: vec![Chord {
-                    primary: false,
-                    shift: false,
-                    alt: false,
-                    key: toward.key().to_owned(),
-                }],
-                enabled: true,
-                command: None,
-                ask: Some(Ask::Resize { part, way }),
-                checked: None,
-            })
-        });
-        vec![Vec::from(items)]
-    }
-
     fn item(&self, id: &str, name: &Message, command: Command) -> MenuNode {
         self.node(id, name, Some(command))
     }
@@ -341,6 +319,7 @@ impl<'a> Menus<'a> {
         MenuNode::Item(MenuItem {
             id: id.to_owned(),
             name: self.catalog.text(name),
+            access: None,
             shortcuts: Vec::new(),
             enabled: command.is_some(),
             command,
@@ -353,6 +332,7 @@ impl<'a> Menus<'a> {
         MenuNode::Menu(MenuEntry {
             id: id.to_owned(),
             name: self.catalog.text(name),
+            access: None,
             sections,
         })
     }
@@ -389,13 +369,9 @@ mod tests {
             .collect()
     }
 
-    fn items<'a>(sections: &'a [Vec<MenuNode>], found: &mut Vec<&'a MenuItem>) {
-        for node in sections.iter().flatten() {
-            match node {
-                MenuNode::Item(item) => found.push(item),
-                MenuNode::Menu(menu) => items(&menu.sections, found),
-            }
-        }
+    fn items(sections: &[Vec<MenuNode>]) -> Vec<&MenuItem> {
+        let nodes = sections.iter().flatten();
+        nodes.flat_map(MenuNode::items).collect()
     }
 
     fn panel_items(workspace: &Workspace, panel: Panel) -> Vec<MenuItem> {
@@ -407,7 +383,7 @@ mod tests {
             for entry in groups.iter().flat_map(|group| &group.panels) {
                 if entry.panel == panel {
                     let mut found = Vec::new();
-                    items(&entry.menu, &mut found);
+                    found.extend(items(&entry.menu));
                     return found.into_iter().cloned().collect();
                 }
             }
@@ -455,10 +431,10 @@ mod tests {
             let layout = layout(&workspace);
             let mut found = Vec::new();
             for column in columns(&layout) {
-                items(&column.menu, &mut found);
+                found.extend(items(&column.menu));
                 if let Holds::Panels { groups, .. } = &column.holds {
                     for panel in groups.iter().flat_map(|group| &group.panels) {
-                        items(&panel.menu, &mut found);
+                        found.extend(items(&panel.menu));
                     }
                 }
             }
@@ -551,6 +527,8 @@ mod tests {
                 "group-later",
                 "group-previous-column",
                 "group-right",
+                "toward",
+                "column-right",
             ]
         );
     }
@@ -562,7 +540,7 @@ mod tests {
             let layout = layout::desktop(&workspace, direction, &Catalog::new(&[]));
             let mut found = Vec::new();
             for column in columns(&layout) {
-                items(&column.menu, &mut found);
+                found.extend(items(&column.menu));
             }
             found
                 .into_iter()
@@ -590,7 +568,7 @@ mod tests {
             for column in columns(&layout) {
                 if let Holds::Panels { groups, .. } = &column.holds {
                     for panel in groups.iter().flat_map(|group| &group.panels) {
-                        items(&panel.menu, &mut found);
+                        found.extend(items(&panel.menu));
                     }
                 }
             }

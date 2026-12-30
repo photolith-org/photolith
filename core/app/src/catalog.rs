@@ -124,6 +124,22 @@ impl Catalog {
         )
     }
 
+    /// The place, in characters, of the letter that a menu entry named by `message` is to be chosen
+    /// by, where its translation says one, in an attribute `access`.
+    pub(crate) fn access(&self, message: &Message) -> Option<usize> {
+        let messages = [&self.chosen.messages, &self.fallback.messages];
+        // Of the language the name itself comes in.
+        let bundle = messages
+            .into_iter()
+            .find(|bundle| bundle.has_message(message.id()))?;
+        let attribute = bundle.get_message(message.id())?.get_attribute("access")?;
+        let mut problems = Vec::new();
+        let letter = bundle.format_pattern(attribute.value(), None, &mut problems);
+        let letter = letter.chars().next()?;
+        let name = self.text(message);
+        name.as_str().chars().position(|known| known == letter)
+    }
+
     fn size(&self, size: Bytes) -> String {
         let (id, amount) = size_message(size);
         self.unit(id, amount)
@@ -208,6 +224,25 @@ mod tests {
             .map(str::to_owned)
             .collect();
         assert_eq!(defined(TRANSLATIONS[0].messages), declared);
+    }
+
+    #[test]
+    fn a_letter_that_chooses_an_entry_is_one_of_its_name() {
+        for translation in TRANSLATIONS {
+            let messages = translation.messages.lines();
+            let letters: Vec<&str> = messages
+                .filter_map(|line| line.trim_start().strip_prefix(".access = "))
+                .collect();
+            let single = |letter: &&str| letter.chars().count() == 1;
+            assert!(letters.iter().all(single), "in `{}`", translation.tag);
+            let catalog = Catalog::new(&[translation.tag]);
+            // What it leaves out comes from the first, with that one's letter.
+            let own = defined(translation.messages);
+            let every = Message::every();
+            let every = every.iter().filter(|message| own.contains(message.id()));
+            let found = every.filter_map(|message| catalog.access(message));
+            assert_eq!(found.count(), letters.len(), "in `{}`", translation.tag);
+        }
     }
 
     #[test]

@@ -6,13 +6,15 @@
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::appearance::{Colors, Mode, Tokens, Transparency};
+use crate::appearance::{Colors, Mode, Tokens};
 use crate::catalog::Catalog;
 use crate::input::Wheel;
-use crate::text::Message;
+use crate::menu::give_access;
+use crate::text::{Message, Text};
 use crate::toolbox::TOOLS_ICON;
 use crate::topics::{
-    ColorEntry, PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesState,
+    ColorEntry, ColorLook, PreferenceCategory, PreferenceEntry, PreferenceRange, PreferencesSearch,
+    PreferencesState,
 };
 
 /// Typed preference value carried by [`crate::Command::PreferenceSet`].
@@ -53,19 +55,13 @@ enum Kind {
     },
 }
 
-#[derive(Clone, Copy)]
-enum Explained {
-    ByName,
-    ByDescription,
-}
-
 struct Preference {
     /// Dot-separated `<section>.<name>` key in settings.toml.
     key: &'static str,
     kind: Kind,
     label: Message,
-    description: Message,
-    explained: Explained,
+    /// What it does, where the label does not say it.
+    description: Option<Message>,
 }
 
 struct Category {
@@ -82,34 +78,23 @@ static CATEGORIES: [Category; 3] = [
         name: Message::PreferenceCategoryAppearance {},
         icon: "palette",
         groups: &[
-            &[
-                Preference {
-                    key: "appearance.theme",
-                    kind: Kind::Color {
-                        among: Colors::Themes,
-                        default: "dark",
-                    },
-                    label: Message::PreferenceTheme {},
-                    description: Message::PreferenceThemeAbout {},
-                    explained: Explained::ByName,
-                },
-                Preference {
-                    key: "appearance.accent",
-                    kind: Kind::Color {
-                        among: Colors::Accents,
-                        default: "system",
-                    },
-                    label: Message::PreferenceAccent {},
-                    description: Message::PreferenceAccentAbout {},
-                    explained: Explained::ByName,
-                },
-            ],
             &[Preference {
-                key: "appearance.transparency",
-                kind: Kind::Switch { default: false },
-                label: Message::PreferenceTransparency {},
-                description: Message::PreferenceTransparencyAbout {},
-                explained: Explained::ByDescription,
+                key: "appearance.theme",
+                kind: Kind::Color {
+                    among: Colors::Themes,
+                    default: "dark",
+                },
+                label: Message::PreferenceTheme {},
+                description: None,
+            }],
+            &[Preference {
+                key: "appearance.accent",
+                kind: Kind::Color {
+                    among: Colors::Accents,
+                    default: "system",
+                },
+                label: Message::PreferenceAccent {},
+                description: None,
             }],
         ],
     },
@@ -122,8 +107,7 @@ static CATEGORIES: [Category; 3] = [
             key: "tools.wheel-zoom",
             kind: Kind::Switch { default: false },
             label: Message::PreferenceWheelZoom {},
-            description: Message::PreferenceWheelZoomAbout {},
-            explained: Explained::ByDescription,
+            description: Some(Message::PreferenceWheelZoomAbout {}),
         }]],
     },
     Category {
@@ -138,8 +122,7 @@ static CATEGORIES: [Category; 3] = [
                 default: 75,
             },
             label: Message::PreferenceMemoryLimit {},
-            description: Message::PreferenceMemoryLimitAbout {},
-            explained: Explained::ByDescription,
+            description: Some(Message::PreferenceMemoryLimitAbout {}),
         }]],
     },
 ];
@@ -156,6 +139,20 @@ fn every() -> impl Iterator<Item = &'static Preference> {
 pub(crate) enum Refusal {
     UnknownKey,
     OutOfRange,
+}
+
+/// The names that `entry` shows by its controls, with the places of their access letters.
+fn lettered(entry: &mut PreferenceEntry) -> Vec<(&Text, &mut Option<usize>)> {
+    match &mut entry.range {
+        PreferenceRange::Color { colors } => {
+            let shown = |color: &&mut ColorEntry| matches!(color.look, ColorLook::Windows(_));
+            let shown = colors.iter_mut().filter(shown);
+            shown
+                .map(|color| (&color.name, &mut color.access))
+                .collect()
+        }
+        _ => vec![(&entry.label, &mut entry.access)],
+    }
 }
 
 fn find(key: &str) -> Option<&'static Preference> {
@@ -244,24 +241,31 @@ impl Preferences {
         let mode = tokens.mode(&self.theme(), platform);
         let categories = CATEGORIES
             .iter()
-            .map(|category| PreferenceCategory {
-                id: category.id.to_owned(),
-                name: catalog.text(&category.name),
-                icon: category.icon.to_owned(),
-                groups: category
-                    .groups
-                    .iter()
-                    .map(|group| {
-                        group
-                            .iter()
-                            .map(|preference| self.entry(preference, catalog, tokens, mode))
-                            .collect()
-                    })
-                    .collect(),
+            .map(|category| {
+                let entries = |group: &&[Preference]| -> Vec<PreferenceEntry> {
+                    let entries = group.iter();
+                    entries
+                        .map(|preference| self.entry(preference, catalog, tokens, mode))
+                        .collect()
+                };
+                let mut groups: Vec<_> = category.groups.iter().map(entries).collect();
+                give_access(groups.iter_mut().flatten().flat_map(lettered));
+                PreferenceCategory {
+                    id: category.id.to_owned(),
+                    name: catalog.text(&category.name),
+                    icon: category.icon.to_owned(),
+                    groups,
+                }
             })
             .collect();
         PreferencesState {
             title: catalog.text(&Message::PreferencesTitle {}),
+            search: PreferencesSearch {
+                button: catalog.text(&Message::PreferencesSearch {}),
+                placeholder: catalog.text(&Message::PreferencesSearchPlaceholder {}),
+                no_results: catalog.text(&Message::PreferencesNoResults {}),
+                no_results_hint: catalog.text(&Message::PreferencesNoResultsHint {}),
+            },
             categories,
         }
     }
@@ -276,10 +280,14 @@ impl Preferences {
         PreferenceEntry {
             key: preference.key.to_owned(),
             label: catalog.text(&preference.label),
-            description: match preference.explained {
-                Explained::ByName => None,
-                Explained::ByDescription => Some(catalog.text(&preference.description)),
+            access: match preference.kind {
+                Kind::Color { .. } => None,
+                _ => catalog.access(&preference.label),
             },
+            description: preference
+                .description
+                .as_ref()
+                .map(|description| catalog.text(description)),
             range: match preference.kind {
                 Kind::Color { among, .. } => PreferenceRange::Color {
                     colors: among
@@ -288,6 +296,7 @@ impl Preferences {
                         .map(|choice| ColorEntry {
                             id: choice.id.to_owned(),
                             name: catalog.text(&choice.name),
+                            access: catalog.access(&choice.name),
                             look: tokens.look(among, choice.id, mode),
                         })
                         .collect(),
@@ -307,13 +316,6 @@ impl Preferences {
 
     pub(crate) fn accent(&self) -> String {
         self.choice("appearance.accent")
-    }
-
-    pub(crate) fn transparency(&self) -> Transparency {
-        match self.value("appearance.transparency") {
-            Some(PreferenceValue::Switch(true)) => Transparency::On,
-            _ => Transparency::Off,
-        }
     }
 
     pub(crate) fn wheel(&self) -> Wheel {
@@ -374,10 +376,9 @@ impl Preferences {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{
-        CATEGORIES, Mode, PreferenceValue, Preferences, Refusal, Tokens, Transparency, every,
-    };
+    use super::{CATEGORIES, Mode, PreferenceValue, Preferences, Refusal, Tokens, every, lettered};
     use crate::catalog::Catalog;
+    use crate::input::Wheel;
     use crate::settings::{PREFERENCES_FILE, render};
     use crate::topics::PreferencesState;
 
@@ -429,15 +430,27 @@ mod tests {
             [
                 (
                     "Appearance",
-                    vec![
-                        vec!["appearance.theme", "appearance.accent"],
-                        vec!["appearance.transparency"]
-                    ]
+                    vec![vec!["appearance.theme"], vec!["appearance.accent"]]
                 ),
                 ("Tools", vec![vec!["tools.wheel-zoom"]]),
                 ("Memory", vec![vec!["memory.limit"]]),
             ]
         );
+    }
+
+    #[test]
+    fn each_name_by_a_control_of_a_page_has_a_letter_of_its_own() {
+        for category in &state().categories {
+            let mut entries = category.groups.concat();
+            let shown = entries.iter_mut().flat_map(lettered);
+            let letters = shown.map(|(name, access)| {
+                let letter = name.as_str().chars().nth(access.unwrap());
+                letter.unwrap().to_ascii_lowercase()
+            });
+            let letters: Vec<char> = letters.collect();
+            let distinct: std::collections::BTreeSet<_> = letters.iter().collect();
+            assert_eq!(distinct.len(), letters.len(), "{letters:?}");
+        }
     }
 
     #[test]
@@ -448,14 +461,7 @@ mod tests {
             .filter(|entry| entry.description.is_some())
             .map(|entry| entry.key.as_str())
             .collect();
-        assert_eq!(
-            described,
-            [
-                "appearance.transparency",
-                "tools.wheel-zoom",
-                "memory.limit"
-            ]
-        );
+        assert_eq!(described, ["tools.wheel-zoom", "memory.limit"]);
     }
 
     #[test]
@@ -502,16 +508,16 @@ mod tests {
     #[test]
     fn a_switch_is_stored_as_true_or_false() {
         let mut preferences = Preferences::default();
-        assert_eq!(preferences.transparency(), Transparency::Off);
+        assert_eq!(preferences.wheel(), Wheel::Scrolls);
         let on = PreferenceValue::Switch(true);
-        assert_eq!(preferences.set("appearance.transparency", on), Ok(true));
+        assert_eq!(preferences.set("tools.wheel-zoom", on), Ok(true));
         assert_eq!(
             render(&PREFERENCES_FILE, preferences.table()),
-            "version = 1\n\n[appearance]\ntransparency = true\n"
+            "version = 1\n\n[tools]\nwheel-zoom = true\n"
         );
-        assert_eq!(preferences.transparency(), Transparency::On);
+        assert_eq!(preferences.wheel(), Wheel::Zooms);
         assert_eq!(
-            preferences.set("appearance.transparency", number(1)),
+            preferences.set("tools.wheel-zoom", number(1)),
             Err(Refusal::OutOfRange)
         );
     }
@@ -538,6 +544,28 @@ mod tests {
             preferences.set("memory.speed", number(1)),
             Err(Refusal::UnknownKey)
         );
+    }
+
+    #[test]
+    fn a_search_finds_categories_by_their_names_and_what_they_hold() {
+        let state = state();
+        let found = |sought: &str| -> Vec<(String, Option<String>)> {
+            let found = state.search(sought).into_iter();
+            found
+                .map(|found| {
+                    let name = state.categories[found.place].name.as_str().to_owned();
+                    let preference = found.preference.map(|text| text.as_str().to_owned());
+                    (name, preference)
+                })
+                .collect()
+        };
+        assert_eq!(found("").len(), state.categories.len());
+        assert_eq!(found(" MEMORY "), [("Memory".to_owned(), None)]);
+        assert_eq!(
+            found("accent"),
+            [("Appearance".to_owned(), Some("Accent Color".to_owned()))]
+        );
+        assert_eq!(found("no such words"), []);
     }
 
     #[test]

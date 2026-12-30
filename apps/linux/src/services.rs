@@ -137,10 +137,8 @@ fn tag(name: &str) -> Option<String> {
     plain.then(|| name.replace('_', "-"))
 }
 
-/// GTK `gtk-xft-dpi` unit is 1/1024 DPI; 96 DPI is 1.0x text scale.
-const NORMAL_XFT_DPI: f64 = 96.0 * 1024.0;
-
-pub(crate) fn environment() -> Environment {
+/// `dark` says whether the desktop prefers dark.
+pub(crate) fn environment(dark: bool) -> Environment {
     let languages = glib::language_names()
         .iter()
         .filter_map(|name| tag(name))
@@ -149,24 +147,11 @@ pub(crate) fn environment() -> Environment {
         gtk::TextDirection::Rtl => Direction::RightToLeft,
         _ => Direction::LeftToRight,
     };
-    let style = adw::StyleManager::default();
-    let settings = gtk::Settings::default();
-    let reduced_motion = settings
-        .as_ref()
-        .is_some_and(|settings| !settings.is_gtk_enable_animations());
-    let dpi = settings.as_ref().map_or(0, gtk::Settings::gtk_xft_dpi);
-    let text_scale = if dpi > 0 {
-        f64::from(dpi) / NORMAL_XFT_DPI
-    } else {
-        1.0
-    };
     Environment {
         languages,
         direction,
-        dark: style.is_dark(),
-        high_contrast: style.is_high_contrast(),
-        reduced_motion,
-        text_scale,
+        dark,
+        high_contrast: adw::StyleManager::default().is_high_contrast(),
     }
 }
 
